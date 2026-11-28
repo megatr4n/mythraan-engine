@@ -8,7 +8,10 @@ use std::{
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-use crate::{Capabilities, FRAMES_IN_FLIGHT, submissions::Submissions};
+use crate::{Capabilities, FRAMES_IN_FLIGHT, slots::Slots, submissions::Submissions};
+
+mod resources;
+pub use resources::{BufferHandle, BufferKind};
 
 /// An owned window that can supply safe native handles.
 pub trait WindowHandle: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static {}
@@ -77,6 +80,15 @@ pub enum GpuError {
     /// The selected presentation mode is unavailable.
     #[error("the surface does not support {0:?} presentation")]
     PresentMode(PresentMode),
+    /// The resource descriptor is invalid for this device.
+    #[error("invalid GPU descriptor: {0}")]
+    InvalidDescriptor(&'static str),
+    /// A required capability is unavailable.
+    #[error("unsupported GPU capability: {0}")]
+    Unsupported(&'static str),
+    /// The handle is stale or belongs to a different device.
+    #[error("invalid GPU {0} handle")]
+    InvalidHandle(&'static str),
     /// The device's submission sequence was exhausted.
     #[error("GPU submission sequence exhausted")]
     SubmissionExhausted,
@@ -106,6 +118,7 @@ pub struct Gpu {
     device_lost: Arc<AtomicBool>,
     backend_error: Arc<Mutex<Option<String>>>,
     submissions: Submissions<wgpu::SubmissionIndex>,
+    buffers: Slots<wgpu::Buffer>,
 }
 
 impl Gpu {
@@ -156,6 +169,7 @@ impl Gpu {
                 device_lost,
                 backend_error,
                 submissions: Submissions::default(),
+                buffers: Slots::default(),
             },
             surface,
         ))
@@ -308,6 +322,7 @@ impl Gpu {
                 let wait_start = Instant::now();
                 self.wait_for_submission(submission)?;
                 self.submissions.finish_all();
+                self.buffers.collect(self.submissions.completed());
                 let done = Instant::now();
                 Some((done.duration_since(start), done.duration_since(wait_start)))
             }
@@ -328,6 +343,23 @@ impl Gpu {
         };
         Ok((status, timing))
     }
+    async fn checked<T>(&self, operation: impl FnOnce(&wgpu::Device) -> T) -> Result<T, GpuError> {
+        self.check_status()?;
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let value = operation(&self.device);
+        let validation = validation.pop();
+        let internal = internal.pop();
+        let memory = memory.pop();
+        let error = validation.await.or(internal.await).or(memory.await);
+        self.check_status()?;
+        match error {
+            Some(error) => Err(GpuError::Backend(error.to_string())),
+            None => Ok(value),
+        }
+    }
+
     fn check_status(&self) -> Result<(), GpuError> {
         if self.device_lost.load(Ordering::Relaxed) {
             return Err(GpuError::DeviceLost);
@@ -356,6 +388,7 @@ impl Gpu {
             self.submissions.finish_oldest();
         }
         self.check_status()?;
+        self.buffers.collect(self.submissions.completed());
         self.submissions.next().ok_or(GpuError::SubmissionExhausted)
     }
 

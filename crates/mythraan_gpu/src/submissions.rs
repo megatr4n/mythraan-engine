@@ -24,6 +24,14 @@ impl<F> Default for Submissions<F> {
 }
 
 impl<F> Submissions<F> {
+    pub(crate) fn latest(&self) -> u64 {
+        self.submitted
+    }
+
+    pub(crate) fn completed(&self) -> u64 {
+        self.completed
+    }
+
     pub(crate) fn next(&self) -> Option<u64> {
         self.submitted.checked_add(1)
     }
@@ -73,5 +81,7 @@ mod tests {
         assert_eq!(queue.finish_all(), 3);
         assert_eq!(queue.finish_oldest(), 3);
         assert_eq!(queue.next(), Some(4));
+        assert_eq!(queue.latest(), 3);
+        assert_eq!(queue.completed(), 3);
     }
 }
