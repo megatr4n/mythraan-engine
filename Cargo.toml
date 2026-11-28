@@ -13,6 +13,8 @@ cap-std = "3.4.6"
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 glam = "0.29.3"
 mythraan_ecs = { path = "crates/mythraan_ecs" }
+mythraan_gpu = { path = "crates/mythraan_gpu" }
+mythraan_render = { path = "crates/mythraan_render" }
 mythraan_math = { path = "crates/mythraan_math" }
 mythraan_reflect = { path = "crates/mythraan_reflect" }
 mythraan_reflect_derive = { path = "crates/mythraan_reflect_derive" }
