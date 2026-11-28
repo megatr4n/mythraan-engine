@@ -131,6 +131,18 @@ pub struct Gpu {
 impl Gpu {
     /// Opens a Metal device compatible with the supplied window.
     pub async fn open(window: Arc<impl WindowHandle>) -> Result<(Self, Surface), GpuError> {
+        let instance = Self::metal_instance()?;
+        let surface = Self::surface(&instance, window)?;
+        let gpu = Self::open_on(instance, Some(&surface)).await?;
+        Ok((gpu, surface))
+    }
+
+    /// Opens a Metal device without a window or surface.
+    pub async fn open_headless() -> Result<Self, GpuError> {
+        Self::open_on(Self::metal_instance()?, None).await
+    }
+
+    fn metal_instance() -> Result<wgpu::Instance, GpuError> {
         if !wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::METAL) {
             return Err(GpuError::NoAdapter(
                 "Metal is unavailable on this build".into(),
@@ -138,11 +150,16 @@ impl Gpu {
         }
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::METAL;
-        let instance = wgpu::Instance::new(descriptor);
-        let surface = Self::surface(&instance, window)?;
+        Ok(wgpu::Instance::new(descriptor))
+    }
+
+    async fn open_on(
+        instance: wgpu::Instance,
+        surface: Option<&Surface>,
+    ) -> Result<Self, GpuError> {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(&surface.inner),
+                compatible_surface: surface.map(|surface| &surface.inner),
                 ..Default::default()
             })
             .await
@@ -167,22 +184,19 @@ impl Gpu {
                 *slot = Some(error.to_string());
             }
         }));
-        Ok((
-            Self {
-                instance,
-                adapter,
-                device,
-                queue,
-                device_lost,
-                backend_error,
-                submissions: Submissions::default(),
-                buffers: Slots::default(),
-                textures: Slots::default(),
-                samplers: Slots::default(),
-                uploads: uploads::Uploads::default(),
-            },
-            surface,
-        ))
+        Ok(Self {
+            instance,
+            adapter,
+            device,
+            queue,
+            device_lost,
+            backend_error,
+            submissions: Submissions::default(),
+            buffers: Slots::default(),
+            textures: Slots::default(),
+            samplers: Slots::default(),
+            uploads: uploads::Uploads::default(),
+        })
     }
 
     /// Returns the capabilities of the selected adapter.
@@ -382,6 +396,19 @@ impl Gpu {
             Some(error) => Err(GpuError::Backend(error)),
             None => Ok(()),
         }
+    }
+
+    /// Waits for all submitted work and collects retired resources.
+    pub fn wait_idle(&mut self) -> Result<(), GpuError> {
+        let result = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(5)),
+        });
+        self.check_status()?;
+        result.map_err(|error| GpuError::Completion(error.to_string()))?;
+        self.submissions.finish_all();
+        self.collect_retired();
+        Ok(())
     }
 
     fn collect_retired(&mut self) {
