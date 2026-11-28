@@ -110,19 +110,21 @@ impl ApplicationHandler for WindowApp {
                 }
                 let started = Instant::now();
                 active.window.pre_present_notify();
-                match active.renderer.draw(CLEAR_COLOR) {
-                    Ok(FrameOutcome::Presented) => {
+                match active.renderer.draw_timed(CLEAR_COLOR) {
+                    Ok((FrameOutcome::Presented, Some(phases))) => {
                         let finished = Instant::now();
-                        if active
-                            .timing
-                            .presented(finished, finished.duration_since(started))
-                        {
+                        if active.timing.presented(
+                            finished,
+                            finished.duration_since(started),
+                            phases,
+                        ) {
                             event_loop.exit();
                         }
                     }
-                    Ok(FrameOutcome::Deferred | FrameOutcome::Recreated) => {
+                    Ok((FrameOutcome::Deferred | FrameOutcome::Recreated, _)) => {
                         active.retry_at = Some(Instant::now() + RETRY_DELAY);
                     }
+                    Ok((FrameOutcome::Presented, None)) => {}
                     Err(error) => self.fail(event_loop, error),
                 }
             }

@@ -1,13 +1,15 @@
 use std::time::{Duration, Instant};
 
-use crate::FrameStats;
+use mythraan_render::FrameTiming;
+
+use crate::{FrameStats, FrameSummary};
 
 const WARMUP: Duration = Duration::from_secs(20);
 const SAMPLE: Duration = Duration::from_secs(15);
 
 pub(super) struct Timing {
     interval_start: Instant,
-    interval: FrameStats,
+    interval: CpuStats,
     total_frames: u64,
     benchmark: Option<Benchmark>,
 }
@@ -17,40 +19,43 @@ impl Timing {
         let now = Instant::now();
         Self {
             interval_start: now,
-            interval: FrameStats::default(),
+            interval: CpuStats::default(),
             total_frames: 0,
             benchmark: benchmark.then(|| Benchmark::new(now)),
         }
     }
 
-    pub(super) fn presented(&mut self, finished: Instant, duration: Duration) -> bool {
+    pub(super) fn presented(
+        &mut self,
+        finished: Instant,
+        duration: Duration,
+        phases: FrameTiming,
+    ) -> bool {
         self.total_frames += 1;
-        self.interval.record(duration);
+        self.interval.record(duration, phases);
         if finished.duration_since(self.interval_start) >= Duration::from_secs(1) {
             if let Some(summary) = self.interval.take_summary() {
                 eprintln!(
-                    "frames={} total={} fps={:.1} CPU mean={:.3}ms p95={:.3}ms p99={:.3}ms",
+                    "frames={} total={} fps={:.1} {}",
                     summary.count,
                     self.total_frames,
                     summary.count as f64
                         / finished.duration_since(self.interval_start).as_secs_f64(),
-                    millis(summary.mean),
-                    millis(summary.p95),
-                    millis(summary.p99),
+                    summary.metrics,
                 );
             }
             self.interval_start = finished;
         }
         self.benchmark
             .as_mut()
-            .is_some_and(|benchmark| benchmark.presented(finished, duration))
+            .is_some_and(|benchmark| benchmark.presented(finished, duration, phases))
     }
 }
 
 struct Benchmark {
     start: Instant,
     last: Option<Instant>,
-    cpu: FrameStats,
+    cpu: CpuStats,
     intervals: FrameStats,
 }
 
@@ -59,16 +64,16 @@ impl Benchmark {
         Self {
             start: now + WARMUP,
             last: None,
-            cpu: FrameStats::default(),
+            cpu: CpuStats::default(),
             intervals: FrameStats::default(),
         }
     }
 
-    fn presented(&mut self, finished: Instant, duration: Duration) -> bool {
+    fn presented(&mut self, finished: Instant, duration: Duration, phases: FrameTiming) -> bool {
         if finished < self.start {
             return false;
         }
-        self.cpu.record(duration);
+        self.cpu.record(duration, phases);
         if let Some(last) = self.last.replace(finished) {
             self.intervals.record(finished.duration_since(last));
         }
@@ -80,22 +85,62 @@ impl Benchmark {
             (self.cpu.take_summary(), self.intervals.take_summary())
         {
             eprintln!(
-                "benchmark seconds={:.3} frames={} fps={:.1} cpu_ms={:.4}/{:.4}/{:.4} interval_ms={:.4}/{:.4}/{:.4}",
+                "benchmark seconds={:.3} frames={} fps={:.1} {} interval_ms={}",
                 elapsed.as_secs_f64(),
                 cpu.count,
                 cpu.count as f64 / elapsed.as_secs_f64(),
-                millis(cpu.mean),
-                millis(cpu.p95),
-                millis(cpu.p99),
-                millis(interval.mean),
-                millis(interval.p95),
-                millis(interval.p99),
+                cpu.metrics,
+                triplet(&interval),
             );
         }
         true
     }
 }
 
-fn millis(duration: Duration) -> f64 {
-    duration.as_secs_f64() * 1_000.0
+#[derive(Default)]
+struct CpuStats {
+    total: FrameStats,
+    drawable_wait: FrameStats,
+    command_preparation: FrameStats,
+    submit_present: FrameStats,
+}
+
+struct CpuSummary {
+    count: usize,
+    metrics: String,
+}
+
+impl CpuStats {
+    fn record(&mut self, total: Duration, phases: FrameTiming) {
+        self.total.record(total);
+        self.drawable_wait.record(phases.drawable_wait);
+        self.command_preparation.record(phases.command_preparation);
+        self.submit_present.record(phases.submit_present);
+    }
+
+    fn take_summary(&mut self) -> Option<CpuSummary> {
+        let total = self.total.take_summary()?;
+        let drawable_wait = self.drawable_wait.take_summary()?;
+        let command_preparation = self.command_preparation.take_summary()?;
+        let submit_present = self.submit_present.take_summary()?;
+        Some(CpuSummary {
+            count: total.count,
+            metrics: format!(
+                "cpu_ms={} drawable_wait_ms={} prepare_ms={} submit_present_ms={}",
+                triplet(&total),
+                triplet(&drawable_wait),
+                triplet(&command_preparation),
+                triplet(&submit_present),
+            ),
+        })
+    }
+}
+
+fn triplet(summary: &FrameSummary) -> String {
+    format!(
+        "{:.4}/{:.4}/{:.4}",
+        summary.mean.as_secs_f64() * 1_000.0,
+        summary.p95.as_secs_f64() * 1_000.0,
+        summary.p99.as_secs_f64() * 1_000.0
+    )
 }
