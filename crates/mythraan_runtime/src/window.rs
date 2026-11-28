@@ -5,7 +5,8 @@ use std::{
 
 use mythraan_render::{FrameOutcome, PresentMode, Renderer};
 
-use crate::FrameStats;
+mod timing;
+use timing::Timing;
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
@@ -68,7 +69,7 @@ impl WindowApp {
             renderer,
             occluded: false,
             retry_at: None,
-            timing: Timing::new(),
+            timing: Timing::new(self.settings.benchmark),
         })
     }
 }
@@ -110,7 +111,15 @@ impl ApplicationHandler for WindowApp {
                 let started = Instant::now();
                 active.window.pre_present_notify();
                 match active.renderer.draw(CLEAR_COLOR) {
-                    Ok(FrameOutcome::Presented) => active.timing.presented(started.elapsed()),
+                    Ok(FrameOutcome::Presented) => {
+                        let finished = Instant::now();
+                        if active
+                            .timing
+                            .presented(finished, finished.duration_since(started))
+                        {
+                            event_loop.exit();
+                        }
+                    }
                     Ok(FrameOutcome::Deferred | FrameOutcome::Recreated) => {
                         active.retry_at = Some(Instant::now() + RETRY_DELAY);
                     }
@@ -161,6 +170,8 @@ impl ActiveWindow {
 pub struct WindowSettings {
     /// Disable display synchronization for measurement.
     pub no_vsync: bool,
+    /// Warm up, collect a fixed-duration sample, then exit.
+    pub benchmark: bool,
 }
 
 /// Failure to start or run a windowed renderer.
@@ -197,45 +208,4 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
             Poll::Pending => std::thread::park(),
         }
     }
-}
-
-struct Timing {
-    interval_start: Instant,
-    interval: FrameStats,
-    total_frames: u64,
-}
-
-impl Timing {
-    fn new() -> Self {
-        Self {
-            interval_start: Instant::now(),
-            interval: FrameStats::default(),
-            total_frames: 0,
-        }
-    }
-
-    fn presented(&mut self, duration: Duration) {
-        let finished = Instant::now();
-        self.total_frames += 1;
-        self.interval.record(duration);
-        if finished.duration_since(self.interval_start) >= Duration::from_secs(1) {
-            if let Some(summary) = self.interval.take_summary() {
-                eprintln!(
-                    "frames={} total={} fps={:.1} CPU mean={:.3}ms p95={:.3}ms p99={:.3}ms",
-                    summary.count,
-                    self.total_frames,
-                    summary.count as f64
-                        / finished.duration_since(self.interval_start).as_secs_f64(),
-                    millis(summary.mean),
-                    millis(summary.p95),
-                    millis(summary.p99),
-                );
-            }
-            self.interval_start = finished;
-        }
-    }
-}
-
-fn millis(duration: Duration) -> f64 {
-    duration.as_secs_f64() * 1_000.0
 }

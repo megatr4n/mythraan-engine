@@ -10,8 +10,9 @@ fn main() -> std::process::ExitCode {
     for argument in std::env::args_os().skip(1) {
         match argument.to_str() {
             Some("--no-vsync") => settings.no_vsync = true,
+            Some("--benchmark") => settings.benchmark = true,
             Some("--help" | "-h") => {
-                println!("Usage: empty_frame [--no-vsync]");
+                println!("Usage: empty_frame [--no-vsync] [--benchmark]");
                 return ExitCode::SUCCESS;
             }
             _ => {
