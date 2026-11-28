@@ -64,12 +64,11 @@ fn validates_wgsl_caches_pipelines_and_dispatches() -> Result<(), GpuError> {
             gpu.create_shader("invalid WGSL").await,
             Err(GpuError::Backend(_))
         ));
-        let shader = gpu.create_shader(
-            "@group(0) @binding(0) var<storage, read_write> output: array<u32>;\n\
+        let source = "@group(0) @binding(0) var<storage, read_write> output: array<u32>;\n\
              @compute @workgroup_size(1) fn run() { output[0] = 42u; }\n\
              @vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n\
-             @fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }"
-        ).await?;
+             @fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }";
+        let shader = gpu.create_shader(source).await?;
 
         let render = RenderPipelineDesc {
             shader: shader.clone(),
@@ -80,7 +79,10 @@ fn validates_wgsl_caches_pipelines_and_dispatches() -> Result<(), GpuError> {
             target: ColorFormat::Bgra8Srgb,
         };
         let first_render = gpu.create_render_pipeline(render.clone()).await?;
-        assert_eq!(first_render, gpu.create_render_pipeline(render).await?);
+        assert_eq!(
+            first_render,
+            gpu.create_render_pipeline(render.clone()).await?
+        );
         assert!(matches!(
             gpu.destroy_shader(&shader),
             Err(GpuError::ResourceInUse("shader"))
@@ -99,7 +101,10 @@ fn validates_wgsl_caches_pipelines_and_dispatches() -> Result<(), GpuError> {
             entry: "run".into(),
         };
         let first_compute = gpu.create_compute_pipeline(compute.clone()).await?;
-        assert_eq!(first_compute, gpu.create_compute_pipeline(compute).await?);
+        assert_eq!(
+            first_compute,
+            gpu.create_compute_pipeline(compute.clone()).await?
+        );
         assert!(matches!(
             gpu.destroy_bind_group_layout(&layout),
             Err(GpuError::ResourceInUse("bind group layout"))
@@ -115,6 +120,22 @@ fn validates_wgsl_caches_pipelines_and_dispatches() -> Result<(), GpuError> {
                 }],
             )
             .await?;
+        gpu.dispatch(&first_compute, &[&group], [1, 1, 1])?;
+        assert!(matches!(
+            gpu.replace_shader(&shader, "invalid WGSL").await,
+            Err(GpuError::Backend(_))
+        ));
+        let missing_compute_entry = source.replace("fn run()", "fn other()");
+        assert!(matches!(
+            gpu.replace_shader(&shader, &missing_compute_entry).await,
+            Err(GpuError::Backend(_))
+        ));
+        gpu.dispatch(&first_compute, &[&group], [1, 1, 1])?;
+
+        let updated = source.replace("42u", "43u");
+        gpu.replace_shader(&shader, &updated).await?;
+        assert_eq!(first_render, gpu.create_render_pipeline(render).await?);
+        assert_eq!(first_compute, gpu.create_compute_pipeline(compute).await?);
         gpu.dispatch(&first_compute, &[&group], [1, 1, 1])?;
         gpu.destroy_compute_pipeline(&first_compute)?;
         gpu.destroy_render_pipeline(&first_render)?;
