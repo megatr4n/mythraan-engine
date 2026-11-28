@@ -3,6 +3,8 @@ use mythraan_gpu::{
     RenderPipelineHandle, ShaderHandle, SurfaceDraw, VertexAttribute, VertexFormat, VertexLayout,
 };
 
+pub(crate) const TRIANGLE_WGSL: &str = include_str!("../shaders/triangle.wgsl");
+
 pub(crate) struct Triangle {
     shader: ShaderHandle,
     pipeline: RenderPipelineHandle,
@@ -11,9 +13,7 @@ pub(crate) struct Triangle {
 
 impl Triangle {
     pub(crate) async fn new(gpu: &mut Gpu, target: ColorFormat) -> Result<Self, GpuError> {
-        let shader = gpu
-            .create_shader(include_str!("../shaders/triangle.wgsl"))
-            .await?;
+        let shader = gpu.create_shader(TRIANGLE_WGSL).await?;
         let pipeline = gpu
             .create_render_pipeline(RenderPipelineDesc {
                 shader: shader.clone(),

@@ -23,6 +23,8 @@ pub struct Renderer<W> {
     size: [u32; 2],
     mode: PresentMode,
     triangle: Option<Triangle>,
+    #[cfg(feature = "shader-hot-reload")]
+    shader_watch: Option<crate::shader_watch::ShaderWatch>,
 }
 
 impl<W: WindowHandle> Renderer<W> {
@@ -36,6 +38,8 @@ impl<W: WindowHandle> Renderer<W> {
             size: [0; 2],
             mode,
             triangle: None,
+            #[cfg(feature = "shader-hot-reload")]
+            shader_watch: None,
         };
         renderer.resize(size)?;
         Ok(renderer)
@@ -66,6 +70,30 @@ impl<W: WindowHandle> Renderer<W> {
             .as_ref()
             .ok_or(GpuError::InvalidDescriptor("triangle is disabled"))?;
         triangle.reload(&mut self.gpu, source).await
+    }
+
+    /// Watches a directory for edits to `triangle.wgsl`.
+    ///
+    /// The embedded program remains active until a replacement succeeds.
+    #[cfg(feature = "shader-hot-reload")]
+    pub fn watch_triangle_shader(&mut self, directory: &std::path::Path) -> std::io::Result<()> {
+        if self.triangle.is_none() {
+            return Err(std::io::Error::other("triangle is disabled"));
+        }
+        self.shader_watch = Some(crate::shader_watch::ShaderWatch::new(
+            directory,
+            crate::triangle::TRIANGLE_WGSL,
+        )?);
+        Ok(())
+    }
+
+    /// Reads a changed shader through the renderer's virtual filesystem.
+    #[cfg(feature = "shader-hot-reload")]
+    pub fn poll_triangle_shader(&mut self) -> std::io::Result<Option<String>> {
+        match &mut self.shader_watch {
+            Some(watch) => watch.poll(),
+            None => Ok(None),
+        }
     }
 
     /// Updates the drawable size. A zero-sized drawable stops presenting.
