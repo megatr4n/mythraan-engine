@@ -48,6 +48,82 @@ fn creates_uploads_reuses_and_retires_resources() -> Result<(), GpuError> {
     })
 }
 
+#[test]
+#[ignore = "requires a native Metal adapter with compute"]
+fn validates_wgsl_caches_pipelines_and_dispatches() -> Result<(), GpuError> {
+    use mythraan_gpu::{
+        BindGroupEntry, Binding, BindingKind, BindingLayout, ComputePipelineDesc,
+        RenderPipelineDesc, Visibility,
+    };
+
+    block_on(async {
+        let mut gpu = Gpu::open_headless().await?;
+        assert!(matches!(
+            gpu.create_shader("invalid WGSL").await,
+            Err(GpuError::Backend(_))
+        ));
+        let shader = gpu.create_shader(
+            "@group(0) @binding(0) var<storage, read_write> output: array<u32>;\n\
+             @compute @workgroup_size(1) fn run() { output[0] = 42u; }\n\
+             @vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n\
+             @fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }"
+        ).await?;
+
+        let render = RenderPipelineDesc {
+            shader: shader.clone(),
+            groups: vec![],
+            vertex_entry: "vs".into(),
+            fragment_entry: "fs".into(),
+            vertex_buffers: vec![],
+            target: ColorFormat::Bgra8Srgb,
+        };
+        let first_render = gpu.create_render_pipeline(render.clone()).await?;
+        assert_eq!(first_render, gpu.create_render_pipeline(render).await?);
+        assert!(matches!(
+            gpu.destroy_shader(&shader),
+            Err(GpuError::ResourceInUse("shader"))
+        ));
+
+        let entries = [BindingLayout {
+            binding: 0,
+            kind: BindingKind::StorageReadWrite,
+            visibility: Visibility::Compute,
+        }];
+        let layout = gpu.create_bind_group_layout(&entries).await?;
+        assert_eq!(layout, gpu.create_bind_group_layout(&entries).await?);
+        let compute = ComputePipelineDesc {
+            shader: shader.clone(),
+            groups: vec![layout.clone()],
+            entry: "run".into(),
+        };
+        let first_compute = gpu.create_compute_pipeline(compute.clone()).await?;
+        assert_eq!(first_compute, gpu.create_compute_pipeline(compute).await?);
+        assert!(matches!(
+            gpu.destroy_bind_group_layout(&layout),
+            Err(GpuError::ResourceInUse("bind group layout"))
+        ));
+
+        let output = gpu.create_buffer(4, BufferKind::Storage).await?;
+        let group = gpu
+            .create_bind_group(
+                &layout,
+                &[BindGroupEntry {
+                    binding: 0,
+                    resource: Binding::Buffer(&output),
+                }],
+            )
+            .await?;
+        gpu.dispatch(&first_compute, &[&group], [1, 1, 1])?;
+        gpu.destroy_compute_pipeline(&first_compute)?;
+        gpu.destroy_render_pipeline(&first_render)?;
+        gpu.destroy_shader(&shader)?;
+        gpu.destroy_bind_group(&group)?;
+        gpu.destroy_bind_group_layout(&layout)?;
+        gpu.destroy_buffer(&output)?;
+        gpu.wait_idle()
+    })
+}
+
 fn block_on<F: Future>(future: F) -> F::Output {
     struct ThreadWake(std::thread::Thread);
     impl Wake for ThreadWake {
