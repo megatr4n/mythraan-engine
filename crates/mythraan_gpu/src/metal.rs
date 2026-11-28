@@ -1,6 +1,9 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -35,6 +38,17 @@ pub enum FrameStatus {
     Outdated,
     /// The surface must be recreated before retrying.
     Lost,
+}
+
+/// CPU-side durations for the three contiguous phases of a presented frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrameTiming {
+    /// Elapsed time in drawable acquisition.
+    pub drawable_wait: Duration,
+    /// Elapsed time creating the view and encoding and finishing commands.
+    pub command_preparation: Duration,
+    /// Elapsed time calling submit and present.
+    pub submit_present: Duration,
 }
 
 /// Failure to initialize or use the GPU.
@@ -202,6 +216,24 @@ impl Gpu {
         surface: &mut Surface,
         [r, g, b, a]: [f64; 4],
     ) -> Result<FrameStatus, GpuError> {
+        self.clear_inner::<false>(surface, [r, g, b, a])
+            .map(|(status, _)| status)
+    }
+
+    /// Clears and presents, returning CPU timings when a frame was presented.
+    pub fn clear_timed(
+        &mut self,
+        surface: &mut Surface,
+        color: [f64; 4],
+    ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
+        self.clear_inner::<true>(surface, color)
+    }
+
+    fn clear_inner<const TIMED: bool>(
+        &mut self,
+        surface: &mut Surface,
+        [r, g, b, a]: [f64; 4],
+    ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
         if self.device_lost.load(Ordering::Relaxed) {
             return Err(GpuError::DeviceLost);
         }
@@ -209,17 +241,19 @@ impl Gpu {
             return Err(GpuError::UnconfiguredSurface);
         }
         use wgpu::CurrentSurfaceTexture as Texture;
+        let acquire_start = TIMED.then(Instant::now);
         let (frame, status) = match surface.inner.get_current_texture() {
             Texture::Success(frame) => (frame, FrameStatus::Presented),
             Texture::Suboptimal(frame) => (frame, FrameStatus::Suboptimal),
-            Texture::Timeout | Texture::Occluded => return Ok(FrameStatus::Unavailable),
-            Texture::Outdated => return Ok(FrameStatus::Outdated),
+            Texture::Timeout | Texture::Occluded => return Ok((FrameStatus::Unavailable, None)),
+            Texture::Outdated => return Ok((FrameStatus::Outdated, None)),
             Texture::Lost if self.device_lost.load(Ordering::Relaxed) => {
                 return Err(GpuError::DeviceLost);
             }
-            Texture::Lost => return Ok(FrameStatus::Lost),
+            Texture::Lost => return Ok((FrameStatus::Lost, None)),
             Texture::Validation => return Err(GpuError::Acquire),
         };
+        let prepare_start = TIMED.then(Instant::now);
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
@@ -236,8 +270,18 @@ impl Gpu {
                 ..Default::default()
             });
         }
-        self.queue.submit([encoder.finish()]);
+        let commands = encoder.finish();
+        let submit_start = TIMED.then(Instant::now);
+        self.queue.submit([commands]);
         self.queue.present(frame);
-        Ok(status)
+        let timing = match (acquire_start, prepare_start, submit_start) {
+            (Some(acquire), Some(prepare), Some(submit)) => Some(FrameTiming {
+                drawable_wait: prepare.duration_since(acquire),
+                command_preparation: submit.duration_since(prepare),
+                submit_present: submit.elapsed(),
+            }),
+            _ => None,
+        };
+        Ok((status, timing))
     }
 }

@@ -4,5 +4,5 @@
 
 mod renderer;
 
-pub use mythraan_gpu::{GpuError, PresentMode};
+pub use mythraan_gpu::{FrameTiming, GpuError, PresentMode};
 pub use renderer::{FrameOutcome, Renderer};

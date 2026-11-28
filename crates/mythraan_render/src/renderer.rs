@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use mythraan_gpu::{FrameStatus, Gpu, GpuError, PresentMode, Surface, WindowHandle};
+use mythraan_gpu::{FrameStatus, FrameTiming, Gpu, GpuError, PresentMode, Surface, WindowHandle};
 
 /// Per-frame outcome from the window renderer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,20 +48,41 @@ impl<W: WindowHandle> Renderer<W> {
 
     /// Clears and presents the next available frame.
     pub fn draw(&mut self, color: [f64; 4]) -> Result<FrameOutcome, GpuError> {
+        self.draw_inner(color, false).map(|(outcome, _)| outcome)
+    }
+
+    /// Clears and presents the next frame with timings for the GPU calls.
+    pub fn draw_timed(
+        &mut self,
+        color: [f64; 4],
+    ) -> Result<(FrameOutcome, Option<FrameTiming>), GpuError> {
+        self.draw_inner(color, true)
+    }
+
+    fn draw_inner(
+        &mut self,
+        color: [f64; 4],
+        timed: bool,
+    ) -> Result<(FrameOutcome, Option<FrameTiming>), GpuError> {
         if self.size.contains(&0) {
-            return Ok(FrameOutcome::Deferred);
+            return Ok((FrameOutcome::Deferred, None));
         }
         if let Some(surface) = self.surface.as_mut() {
-            match self.gpu.clear(surface, color)? {
-                FrameStatus::Presented => return Ok(FrameOutcome::Presented),
+            let (status, timing) = if timed {
+                self.gpu.clear_timed(surface, color)?
+            } else {
+                (self.gpu.clear(surface, color)?, None)
+            };
+            match status {
+                FrameStatus::Presented => return Ok((FrameOutcome::Presented, timing)),
                 FrameStatus::Suboptimal => {
                     self.configure(self.size)?;
-                    return Ok(FrameOutcome::Presented);
+                    return Ok((FrameOutcome::Presented, timing));
                 }
-                FrameStatus::Unavailable => return Ok(FrameOutcome::Deferred),
+                FrameStatus::Unavailable => return Ok((FrameOutcome::Deferred, None)),
                 FrameStatus::Outdated => {
                     self.configure(self.size)?;
-                    return Ok(FrameOutcome::Deferred);
+                    return Ok((FrameOutcome::Deferred, None));
                 }
                 FrameStatus::Lost => {}
             }
@@ -70,7 +91,7 @@ impl<W: WindowHandle> Renderer<W> {
         let mut surface = self.gpu.create_surface(Arc::clone(&self.window))?;
         self.gpu.configure(&mut surface, self.size, self.mode)?;
         self.surface = Some(surface);
-        Ok(FrameOutcome::Recreated)
+        Ok((FrameOutcome::Recreated, None))
     }
 
     fn configure(&mut self, size: [u32; 2]) -> Result<(), GpuError> {

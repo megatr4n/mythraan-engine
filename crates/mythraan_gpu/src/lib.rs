@@ -7,4 +7,4 @@ mod capabilities;
 mod metal;
 pub use capabilities::{Capabilities, QualityTier};
 #[cfg(feature = "metal")]
-pub use metal::{FrameStatus, Gpu, GpuError, PresentMode, Surface, WindowHandle};
+pub use metal::{FrameStatus, FrameTiming, Gpu, GpuError, PresentMode, Surface, WindowHandle};
