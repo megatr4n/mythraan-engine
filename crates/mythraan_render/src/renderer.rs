@@ -48,28 +48,34 @@ impl<W: WindowHandle> Renderer<W> {
 
     /// Clears and presents the next available frame.
     pub fn draw(&mut self, color: [f64; 4]) -> Result<FrameOutcome, GpuError> {
-        self.draw_inner(color, false).map(|(outcome, _)| outcome)
+        self.draw_inner(color, false, false)
+            .map(|(outcome, _)| outcome)
     }
 
     /// Clears and presents the next frame with timings for the GPU calls.
+    ///
+    /// Enable completion timing for a separate diagnostic because it waits
+    /// for GPU execution before presentation.
     pub fn draw_timed(
         &mut self,
         color: [f64; 4],
+        measure_completion: bool,
     ) -> Result<(FrameOutcome, Option<FrameTiming>), GpuError> {
-        self.draw_inner(color, true)
+        self.draw_inner(color, true, measure_completion)
     }
 
     fn draw_inner(
         &mut self,
         color: [f64; 4],
         timed: bool,
+        measure_completion: bool,
     ) -> Result<(FrameOutcome, Option<FrameTiming>), GpuError> {
         if self.size.contains(&0) {
             return Ok((FrameOutcome::Deferred, None));
         }
         if let Some(surface) = self.surface.as_mut() {
             let (status, timing) = if timed {
-                self.gpu.clear_timed(surface, color)?
+                self.gpu.clear_timed(surface, color, measure_completion)?
             } else {
                 (self.gpu.clear(surface, color)?, None)
             };

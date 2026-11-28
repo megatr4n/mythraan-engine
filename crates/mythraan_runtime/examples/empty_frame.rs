@@ -13,6 +13,7 @@ fn main() -> std::process::ExitCode {
         match argument.to_str() {
             Some("--no-vsync") => settings.no_vsync = true,
             Some("--benchmark") => settings.benchmark = true,
+            Some("--gpu-timing") => measurements.gpu_completion = true,
             Some("--trace") => {
                 let Some(path) = arguments.next() else {
                     eprintln!("--trace requires a file path");
@@ -21,7 +22,9 @@ fn main() -> std::process::ExitCode {
                 measurements.trace = Some(path.into());
             }
             Some("--help" | "-h") => {
-                println!("Usage: empty_frame [--no-vsync] [--benchmark [--trace PATH]]");
+                println!(
+                    "Usage: empty_frame [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
+                );
                 return ExitCode::SUCCESS;
             }
             _ => {

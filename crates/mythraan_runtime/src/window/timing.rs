@@ -140,17 +140,20 @@ impl Trace {
         let mut output = BufWriter::new(File::create(&self.path)?);
         writeln!(
             output,
-            "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns"
+            "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns,gpu_completion_ns"
         )?;
         for row in &self.rows {
             writeln!(
                 output,
-                "{},{},{},{},{}",
+                "{},{},{},{},{},{}",
                 row.elapsed.as_nanos(),
                 row.duration.as_nanos(),
                 row.phases.drawable_wait.as_nanos(),
                 row.phases.command_preparation.as_nanos(),
-                row.phases.submit_present.as_nanos()
+                row.phases.submit_present.as_nanos(),
+                row.phases
+                    .gpu_completion
+                    .map_or_else(String::new, |time| time.as_nanos().to_string()),
             )?;
         }
         output.flush()
@@ -163,6 +166,7 @@ struct CpuStats {
     drawable_wait: FrameStats,
     command_preparation: FrameStats,
     submit_present: FrameStats,
+    gpu_completion: Option<FrameStats>,
 }
 
 struct CpuSummary {
@@ -176,6 +180,11 @@ impl CpuStats {
         self.drawable_wait.record(phases.drawable_wait);
         self.command_preparation.record(phases.command_preparation);
         self.submit_present.record(phases.submit_present);
+        if let Some(completion) = phases.gpu_completion {
+            self.gpu_completion
+                .get_or_insert_with(FrameStats::default)
+                .record(completion);
+        }
     }
 
     fn take_summary(&mut self) -> Option<CpuSummary> {
@@ -183,15 +192,24 @@ impl CpuStats {
         let drawable_wait = self.drawable_wait.take_summary()?;
         let command_preparation = self.command_preparation.take_summary()?;
         let submit_present = self.submit_present.take_summary()?;
+        let mut metrics = format!(
+            "cpu_ms={} drawable_wait_ms={} prepare_ms={} submit_present_ms={}",
+            triplet(&total),
+            triplet(&drawable_wait),
+            triplet(&command_preparation),
+            triplet(&submit_present),
+        );
+        if let Some(summary) = self
+            .gpu_completion
+            .as_mut()
+            .and_then(FrameStats::take_summary)
+        {
+            use std::fmt::Write;
+            let _ = write!(metrics, " gpu_completion_ms={}", triplet(&summary));
+        }
         Some(CpuSummary {
             count: total.count,
-            metrics: format!(
-                "cpu_ms={} drawable_wait_ms={} prepare_ms={} submit_present_ms={}",
-                triplet(&total),
-                triplet(&drawable_wait),
-                triplet(&command_preparation),
-                triplet(&submit_present),
-            ),
+            metrics,
         })
     }
 }

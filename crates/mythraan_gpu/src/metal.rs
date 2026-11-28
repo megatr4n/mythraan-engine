@@ -49,6 +49,8 @@ pub struct FrameTiming {
     pub command_preparation: Duration,
     /// Elapsed time calling submit and present.
     pub submit_present: Duration,
+    /// Observed time from submit to execution completion in diagnostic mode.
+    pub gpu_completion: Option<Duration>,
 }
 
 /// Failure to initialize or use the GPU.
@@ -72,6 +74,9 @@ pub enum GpuError {
     /// The selected presentation mode is unavailable.
     #[error("the surface does not support {0:?} presentation")]
     PresentMode(PresentMode),
+    /// Waiting for a GPU submission failed.
+    #[error("could not wait for GPU submission completion: {0}")]
+    Completion(String),
     /// The surface has no current configuration.
     #[error("configure the window surface before drawing")]
     UnconfiguredSurface,
@@ -216,23 +221,28 @@ impl Gpu {
         surface: &mut Surface,
         [r, g, b, a]: [f64; 4],
     ) -> Result<FrameStatus, GpuError> {
-        self.clear_inner::<false>(surface, [r, g, b, a])
+        self.clear_inner::<false>(surface, [r, g, b, a], false)
             .map(|(status, _)| status)
     }
 
     /// Clears and presents, returning CPU timings when a frame was presented.
+    ///
+    /// When measuring completion, waits for this submission before presenting.
+    /// This serializes GPU work and is only suitable for a separate diagnostic.
     pub fn clear_timed(
         &mut self,
         surface: &mut Surface,
         color: [f64; 4],
+        measure_completion: bool,
     ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
-        self.clear_inner::<true>(surface, color)
+        self.clear_inner::<true>(surface, color, measure_completion)
     }
 
     fn clear_inner<const TIMED: bool>(
         &mut self,
         surface: &mut Surface,
         [r, g, b, a]: [f64; 4],
+        measure_completion: bool,
     ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
         if self.device_lost.load(Ordering::Relaxed) {
             return Err(GpuError::DeviceLost);
@@ -272,16 +282,39 @@ impl Gpu {
         }
         let commands = encoder.finish();
         let submit_start = TIMED.then(Instant::now);
-        self.queue.submit([commands]);
+        let submission = self.queue.submit([commands]);
+        let completion = match submit_start.filter(|_| measure_completion) {
+            Some(start) => {
+                let wait_start = Instant::now();
+                self.wait_for_submission(submission)?;
+                let done = Instant::now();
+                Some((done.duration_since(start), done.duration_since(wait_start)))
+            }
+            None => None,
+        };
         self.queue.present(frame);
         let timing = match (acquire_start, prepare_start, submit_start) {
             (Some(acquire), Some(prepare), Some(submit)) => Some(FrameTiming {
                 drawable_wait: prepare.duration_since(acquire),
                 command_preparation: submit.duration_since(prepare),
-                submit_present: submit.elapsed(),
+                submit_present: submit
+                    .elapsed()
+                    .saturating_sub(completion.map_or(Duration::ZERO, |(_, wait)| wait)),
+                gpu_completion: completion.map(|(elapsed, _)| elapsed),
             }),
             _ => None,
         };
         Ok((status, timing))
+    }
+    fn wait_for_submission(&self, submission: wgpu::SubmissionIndex) -> Result<(), GpuError> {
+        let result = self.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(Duration::from_secs(5)),
+        });
+        if self.device_lost.load(Ordering::Relaxed) {
+            return Err(GpuError::DeviceLost);
+        }
+        result.map_err(|error| GpuError::Completion(error.to_string()))?;
+        Ok(())
     }
 }

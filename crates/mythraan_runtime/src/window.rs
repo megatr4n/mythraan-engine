@@ -29,7 +29,7 @@ pub fn run_measured(
     settings: WindowSettings,
     measurements: MeasurementOptions,
 ) -> Result<(), WindowError> {
-    if measurements.trace.is_some() && !settings.benchmark {
+    if (measurements.trace.is_some() || measurements.gpu_completion) && !settings.benchmark {
         return Err(WindowError::MeasurementsRequireBenchmark);
     }
     let event_loop = EventLoop::new().map_err(|error| WindowError::EventLoop(error.to_string()))?;
@@ -124,7 +124,10 @@ impl ApplicationHandler for WindowApp {
                 }
                 let started = Instant::now();
                 active.window.pre_present_notify();
-                match active.renderer.draw_timed(CLEAR_COLOR) {
+                match active
+                    .renderer
+                    .draw_timed(CLEAR_COLOR, self.measurements.gpu_completion)
+                {
                     Ok((FrameOutcome::Presented, Some(phases))) => {
                         let finished = Instant::now();
                         match active.timing.presented(
@@ -197,6 +200,8 @@ pub struct WindowSettings {
 pub struct MeasurementOptions {
     /// Destination of the per-frame CSV, written after the sample completes.
     pub trace: Option<PathBuf>,
+    /// Wait after each submit to estimate GPU execution latency.
+    pub gpu_completion: bool,
 }
 
 /// Failure to start or run a windowed renderer.
