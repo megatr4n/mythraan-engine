@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use mythraan_gpu::{FrameStatus, FrameTiming, Gpu, GpuError, PresentMode, Surface, WindowHandle};
 
+use crate::triangle::Triangle;
+
 /// Per-frame outcome from the window renderer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FrameOutcome {
@@ -20,6 +22,7 @@ pub struct Renderer<W> {
     window: Arc<W>,
     size: [u32; 2],
     mode: PresentMode,
+    triangle: Option<Triangle>,
 }
 
 impl<W: WindowHandle> Renderer<W> {
@@ -32,9 +35,37 @@ impl<W: WindowHandle> Renderer<W> {
             window,
             size: [0; 2],
             mode,
+            triangle: None,
         };
         renderer.resize(size)?;
         Ok(renderer)
+    }
+
+    /// Opens a renderer that draws the verification triangle.
+    pub async fn new_triangle(
+        window: Arc<W>,
+        size: [u32; 2],
+        mode: PresentMode,
+    ) -> Result<Self, GpuError> {
+        let mut renderer = Self::new(window, size, mode).await?;
+        let surface = renderer
+            .surface
+            .as_ref()
+            .ok_or(GpuError::UnconfiguredSurface)?;
+        let format = renderer.gpu.surface_color_format(surface)?;
+        renderer.triangle = Some(Triangle::new(&mut renderer.gpu, format).await?);
+        Ok(renderer)
+    }
+
+    /// Replaces the triangle's shader while preserving all live handles.
+    ///
+    /// Errors keep the previous program active.
+    pub async fn reload_triangle_shader(&mut self, source: &str) -> Result<(), GpuError> {
+        let triangle = self
+            .triangle
+            .as_ref()
+            .ok_or(GpuError::InvalidDescriptor("triangle is disabled"))?;
+        triangle.reload(&mut self.gpu, source).await
     }
 
     /// Updates the drawable size. A zero-sized drawable stops presenting.
@@ -74,7 +105,15 @@ impl<W: WindowHandle> Renderer<W> {
             return Ok((FrameOutcome::Deferred, None));
         }
         if let Some(surface) = self.surface.as_mut() {
-            let (status, timing) = if timed {
+            let (status, timing) = if let Some(triangle) = &self.triangle {
+                let buffers = [triangle.vertex_buffer()];
+                self.gpu.draw_surface(
+                    surface,
+                    color,
+                    triangle.draw(&buffers),
+                    measure_completion,
+                )?
+            } else if timed {
                 self.gpu.clear_timed(surface, color, measure_completion)?
             } else {
                 (self.gpu.clear(surface, color)?, None)
