@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -62,6 +62,9 @@ pub enum GpuError {
     /// The adapter could not open a device and queue.
     #[error("could not open the GPU device: {0}")]
     Device(String),
+    /// The GPU backend reported a validation, allocation or internal error.
+    #[error("GPU backend error: {0}")]
+    Backend(String),
     /// The device was lost and its resources must be recreated.
     #[error("the GPU device was lost")]
     DeviceLost,
@@ -101,6 +104,7 @@ pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     device_lost: Arc<AtomicBool>,
+    backend_error: Arc<Mutex<Option<String>>>,
     submissions: Submissions<wgpu::SubmissionIndex>,
 }
 
@@ -133,6 +137,16 @@ impl Gpu {
         let device_lost = Arc::new(AtomicBool::new(false));
         let lost = Arc::clone(&device_lost);
         device.set_device_lost_callback(move |_, _| lost.store(true, Ordering::Relaxed));
+        let backend_error = Arc::new(Mutex::new(None));
+        let error_slot = Arc::clone(&backend_error);
+        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+            let mut slot = error_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if slot.is_none() {
+                *slot = Some(error.to_string());
+            }
+        }));
         Ok((
             Self {
                 instance,
@@ -140,6 +154,7 @@ impl Gpu {
                 device,
                 queue,
                 device_lost,
+                backend_error,
                 submissions: Submissions::default(),
             },
             surface,
@@ -180,9 +195,7 @@ impl Gpu {
         [width, height]: [u32; 2],
         mode: PresentMode,
     ) -> Result<(), GpuError> {
-        if self.device_lost.load(Ordering::Relaxed) {
-            return Err(GpuError::DeviceLost);
-        }
+        self.check_status()?;
         let maximum = self.device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width > maximum || height > maximum {
             return Err(GpuError::SurfaceExtent(width, height, maximum));
@@ -202,6 +215,7 @@ impl Gpu {
             .find(wgpu::TextureFormat::is_srgb)
             .or_else(|| caps.formats.first().copied())
             .ok_or_else(|| GpuError::Surface("adapter has no supported surface formats".into()))?;
+        surface.configured = false;
         surface.inner.configure(
             &self.device,
             &wgpu::SurfaceConfiguration {
@@ -216,6 +230,7 @@ impl Gpu {
                 desired_maximum_frame_latency: FRAMES_IN_FLIGHT as u32,
             },
         );
+        self.check_status()?;
         surface.configured = true;
         Ok(())
     }
@@ -249,9 +264,7 @@ impl Gpu {
         [r, g, b, a]: [f64; 4],
         measure_completion: bool,
     ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
-        if self.device_lost.load(Ordering::Relaxed) {
-            return Err(GpuError::DeviceLost);
-        }
+        self.check_status()?;
         if !surface.configured {
             return Err(GpuError::UnconfiguredSurface);
         }
@@ -301,6 +314,7 @@ impl Gpu {
             None => None,
         };
         self.queue.present(frame);
+        self.check_status()?;
         let timing = match (acquire_start, prepare_start, submit_start) {
             (Some(acquire), Some(prepare), Some(submit)) => Some(FrameTiming {
                 drawable_wait: prepare.duration_since(acquire),
@@ -314,6 +328,20 @@ impl Gpu {
         };
         Ok((status, timing))
     }
+    fn check_status(&self) -> Result<(), GpuError> {
+        if self.device_lost.load(Ordering::Relaxed) {
+            return Err(GpuError::DeviceLost);
+        }
+        let mut slot = self
+            .backend_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match slot.take() {
+            Some(error) => Err(GpuError::Backend(error)),
+            None => Ok(()),
+        }
+    }
+
     fn prepare_submission(&mut self) -> Result<u64, GpuError> {
         if self
             .device
@@ -327,9 +355,7 @@ impl Gpu {
             self.wait_for_submission(oldest)?;
             self.submissions.finish_oldest();
         }
-        if self.device_lost.load(Ordering::Relaxed) {
-            return Err(GpuError::DeviceLost);
-        }
+        self.check_status()?;
         self.submissions.next().ok_or(GpuError::SubmissionExhausted)
     }
 
@@ -338,9 +364,7 @@ impl Gpu {
             submission_index: Some(submission),
             timeout: Some(Duration::from_secs(5)),
         });
-        if self.device_lost.load(Ordering::Relaxed) {
-            return Err(GpuError::DeviceLost);
-        }
+        self.check_status()?;
         result.map_err(|error| GpuError::Completion(error.to_string()))?;
         Ok(())
     }
