@@ -8,17 +8,21 @@ use std::{
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-use crate::{Capabilities, FRAMES_IN_FLIGHT, slots::Slots, submissions::Submissions};
+use crate::{
+    BindGroupLayoutHandle, Capabilities, FRAMES_IN_FLIGHT, RenderPipelineDesc, slots::Slots,
+    submissions::Submissions,
+};
 
 mod bindings;
+mod pipelines;
 mod resources;
 mod shaders;
 mod textures;
 mod uploads;
-pub use bindings::{BindGroupEntry, BindGroupHandle, BindGroupLayoutHandle, Binding};
+pub use bindings::{BindGroupEntry, BindGroupHandle, Binding};
+pub use pipelines::RenderPipelineHandle;
 pub use resources::{BufferHandle, BufferKind};
-pub use shaders::ShaderHandle;
-pub use textures::{ColorFormat, SamplerHandle, Sampling, TextureHandle, TextureKind};
+pub use textures::{SamplerHandle, Sampling, TextureHandle, TextureKind};
 pub use uploads::BufferUpload;
 
 /// An owned window that can supply safe native handles.
@@ -97,6 +101,9 @@ pub enum GpuError {
     /// The handle is stale or belongs to a different device.
     #[error("invalid GPU {0} handle")]
     InvalidHandle(&'static str),
+    /// A live pipeline still needs the resource.
+    #[error("GPU {0} is still referenced by a pipeline")]
+    ResourceInUse(&'static str),
     /// The device's submission sequence was exhausted.
     #[error("GPU submission sequence exhausted")]
     SubmissionExhausted,
@@ -129,6 +136,8 @@ pub struct Gpu {
     buffers: Slots<wgpu::Buffer>,
     layouts: Slots<wgpu::BindGroupLayout>,
     bind_groups: Slots<wgpu::BindGroup>,
+    render_pipelines: Slots<wgpu::RenderPipeline>,
+    render_cache: crate::cache::Cache<RenderPipelineDesc, RenderPipelineHandle>,
     layout_cache: crate::cache::Cache<crate::cache::LayoutKey, BindGroupLayoutHandle>,
     shaders: Slots<wgpu::ShaderModule>,
     textures: Slots<wgpu::Texture>,
@@ -203,6 +212,8 @@ impl Gpu {
             buffers: Slots::default(),
             layouts: Slots::default(),
             bind_groups: Slots::default(),
+            render_pipelines: Slots::default(),
+            render_cache: crate::cache::Cache::default(),
             layout_cache: crate::cache::Cache::default(),
             shaders: Slots::default(),
             textures: Slots::default(),
@@ -428,6 +439,7 @@ impl Gpu {
         self.buffers.collect(completed);
         self.layouts.collect(completed);
         self.bind_groups.collect(completed);
+        self.render_pipelines.collect(completed);
         self.shaders.collect(completed);
         self.textures.collect(completed);
         self.samplers.collect(completed);

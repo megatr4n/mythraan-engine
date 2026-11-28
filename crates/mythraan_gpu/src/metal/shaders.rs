@@ -1,10 +1,6 @@
-use crate::slots::Key;
+use crate::ShaderHandle;
 
 use super::{Gpu, GpuError};
-
-/// Identifies a validated WGSL module on a GPU device.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct ShaderHandle(pub(super) Key);
 
 impl Gpu {
     /// Validates WGSL and creates a shader module.
@@ -14,8 +10,17 @@ impl Gpu {
     }
 
     /// Invalidates a shader module handle and defers GPU release.
+    ///
+    /// Destroy dependent pipelines before destroying their shader.
     pub fn destroy_shader(&mut self, handle: &ShaderHandle) -> Result<(), GpuError> {
         self.check_status()?;
+        if self
+            .render_cache
+            .entries()
+            .any(|(desc, _)| &desc.shader == handle)
+        {
+            return Err(GpuError::ResourceInUse("shader"));
+        }
         if !self.shaders.retire(&handle.0, self.submissions.latest()) {
             return Err(GpuError::InvalidHandle("shader"));
         }

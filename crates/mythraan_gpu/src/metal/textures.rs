@@ -1,4 +1,4 @@
-use crate::slots::Key;
+use crate::{ColorFormat, slots::Key};
 
 use super::{Gpu, GpuError};
 
@@ -9,19 +9,6 @@ pub struct TextureHandle(pub(super) Key);
 /// Identifies a sampler owned by one GPU device.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SamplerHandle(pub(super) Key);
-
-/// Color formats supported by the renderer API.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum ColorFormat {
-    /// Linear RGBA with eight bits per channel.
-    Rgba8,
-    /// sRGB RGBA with eight bits per channel.
-    Rgba8Srgb,
-    /// Linear BGRA with eight bits per channel.
-    Bgra8,
-    /// sRGB BGRA with eight bits per channel.
-    Bgra8Srgb,
-}
 
 impl ColorFormat {
     pub(super) fn backend(self) -> wgpu::TextureFormat {

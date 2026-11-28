@@ -68,6 +68,10 @@ impl<K: Eq + Hash, V: Eq> Cache<K, V> {
         self.0.insert(key, value);
     }
 
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.0.iter()
+    }
+
     pub(crate) fn remove_value(&mut self, value: &V) {
         self.0.retain(|_, cached| cached != value);
     }
@@ -128,5 +132,6 @@ mod tests {
         cache.remove_value(&7);
         assert_eq!(cache.get(&reordered), None);
         assert_eq!(cache.get(&distinct), Some(&8));
+        assert_eq!(cache.entries().count(), 1);
     }
 }

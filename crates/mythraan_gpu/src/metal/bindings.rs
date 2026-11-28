@@ -1,10 +1,8 @@
-use crate::{BindingKind, BindingLayout, Visibility, cache::LayoutKey, slots::Key};
+use crate::{
+    BindGroupLayoutHandle, BindingKind, BindingLayout, Visibility, cache::LayoutKey, slots::Key,
+};
 
 use super::{BufferHandle, Gpu, GpuError, SamplerHandle, TextureHandle};
-
-/// Identifies a cached bind-group layout.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct BindGroupLayoutHandle(pub(super) Key);
 
 /// Identifies bindings for one shader group.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -117,6 +115,13 @@ impl Gpu {
         handle: &BindGroupLayoutHandle,
     ) -> Result<(), GpuError> {
         self.check_status()?;
+        if self
+            .render_cache
+            .entries()
+            .any(|(desc, _)| desc.groups.contains(handle))
+        {
+            return Err(GpuError::ResourceInUse("bind group layout"));
+        }
         if !self.layouts.retire(&handle.0, self.submissions.latest()) {
             return Err(GpuError::InvalidHandle("bind group layout"));
         }

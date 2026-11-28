@@ -1,0 +1,169 @@
+use crate::{ColorFormat, RenderPipelineDesc, VertexFormat, slots::Key};
+
+use super::{BindGroupLayoutHandle, Gpu, GpuError, Surface};
+
+/// Identifies a cached render pipeline.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct RenderPipelineHandle(pub(super) Key);
+
+impl Gpu {
+    /// Returns the format of a configured surface's color attachment.
+    pub fn surface_color_format(&self, surface: &Surface) -> Result<ColorFormat, GpuError> {
+        if !surface.configured {
+            return Err(GpuError::UnconfiguredSurface);
+        }
+        let format = surface
+            .inner
+            .get_configuration()
+            .ok_or(GpuError::UnconfiguredSurface)?
+            .format;
+        match format {
+            wgpu::TextureFormat::Rgba8Unorm => Ok(ColorFormat::Rgba8),
+            wgpu::TextureFormat::Rgba8UnormSrgb => Ok(ColorFormat::Rgba8Srgb),
+            wgpu::TextureFormat::Bgra8Unorm => Ok(ColorFormat::Bgra8),
+            wgpu::TextureFormat::Bgra8UnormSrgb => Ok(ColorFormat::Bgra8Srgb),
+            _ => Err(GpuError::Unsupported("surface color format")),
+        }
+    }
+
+    /// Returns a cached triangle-list pipeline or creates and validates it.
+    pub async fn create_render_pipeline(
+        &mut self,
+        mut desc: RenderPipelineDesc,
+    ) -> Result<RenderPipelineHandle, GpuError> {
+        self.check_status()?;
+        desc.canonicalize();
+        if let Some(handle) = self.render_cache.get(&desc) {
+            return Ok(handle.clone());
+        }
+        let shader = self
+            .shaders
+            .get(&desc.shader.0)
+            .ok_or(GpuError::InvalidHandle("shader"))?;
+        let value = self.build_render_pipeline(&desc, shader).await?;
+        let handle = RenderPipelineHandle(self.render_pipelines.insert(value));
+        self.render_cache.insert(desc, handle.clone());
+        Ok(handle)
+    }
+
+    /// Invalidates aliases of this cached render pipeline and defers release.
+    pub fn destroy_render_pipeline(
+        &mut self,
+        handle: &RenderPipelineHandle,
+    ) -> Result<(), GpuError> {
+        self.check_status()?;
+        if !self
+            .render_pipelines
+            .retire(&handle.0, self.submissions.latest())
+        {
+            return Err(GpuError::InvalidHandle("render pipeline"));
+        }
+        self.render_cache.remove_value(handle);
+        self.collect_retired();
+        Ok(())
+    }
+
+    pub(super) async fn build_render_pipeline(
+        &self,
+        desc: &RenderPipelineDesc,
+        shader: &wgpu::ShaderModule,
+    ) -> Result<wgpu::RenderPipeline, GpuError> {
+        let limits = self.device.limits();
+        if desc.vertex_buffers.len() > limits.max_vertex_buffers as usize
+            || desc
+                .vertex_buffers
+                .iter()
+                .any(|buffer| buffer.stride > u64::from(limits.max_vertex_buffer_array_stride))
+        {
+            return Err(GpuError::InvalidDescriptor(
+                "vertex layout outside device limits",
+            ));
+        }
+        let target = desc.target.backend();
+        if !self
+            .adapter
+            .get_texture_format_features(target)
+            .allowed_usages
+            .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+        {
+            return Err(GpuError::Unsupported("render target format"));
+        }
+        let groups = self.pipeline_groups(&desc.groups)?;
+        let attributes: Vec<Vec<_>> = desc
+            .vertex_buffers
+            .iter()
+            .map(|buffer| {
+                buffer
+                    .attributes
+                    .iter()
+                    .map(|attribute| wgpu::VertexAttribute {
+                        offset: attribute.offset,
+                        shader_location: attribute.location,
+                        format: match attribute.format {
+                            VertexFormat::Float32x2 => wgpu::VertexFormat::Float32x2,
+                            VertexFormat::Float32x3 => wgpu::VertexFormat::Float32x3,
+                            VertexFormat::Float32x4 => wgpu::VertexFormat::Float32x4,
+                        },
+                    })
+                    .collect()
+            })
+            .collect();
+        let buffers: Vec<_> = desc
+            .vertex_buffers
+            .iter()
+            .zip(&attributes)
+            .map(|(buffer, attributes)| {
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: buffer.stride,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes,
+                })
+            })
+            .collect();
+        self.checked(|device| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                bind_group_layouts: &groups,
+                ..Default::default()
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some(&desc.vertex_entry),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(&desc.fragment_entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        })
+        .await
+    }
+
+    fn pipeline_groups(
+        &self,
+        groups: &[BindGroupLayoutHandle],
+    ) -> Result<Vec<Option<&wgpu::BindGroupLayout>>, GpuError> {
+        if groups.len() > self.device.limits().max_bind_groups as usize {
+            return Err(GpuError::InvalidDescriptor("too many pipeline bind groups"));
+        }
+        groups
+            .iter()
+            .map(|handle| self.layout(handle).map(Some))
+            .collect()
+    }
+}
