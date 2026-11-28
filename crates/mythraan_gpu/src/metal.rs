@@ -11,7 +11,9 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use crate::{Capabilities, FRAMES_IN_FLIGHT, slots::Slots, submissions::Submissions};
 
 mod resources;
+mod uploads;
 pub use resources::{BufferHandle, BufferKind};
+pub use uploads::BufferUpload;
 
 /// An owned window that can supply safe native handles.
 pub trait WindowHandle: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static {}
@@ -119,6 +121,7 @@ pub struct Gpu {
     backend_error: Arc<Mutex<Option<String>>>,
     submissions: Submissions<wgpu::SubmissionIndex>,
     buffers: Slots<wgpu::Buffer>,
+    uploads: uploads::Uploads,
 }
 
 impl Gpu {
@@ -170,6 +173,7 @@ impl Gpu {
                 backend_error,
                 submissions: Submissions::default(),
                 buffers: Slots::default(),
+                uploads: uploads::Uploads::default(),
             },
             surface,
         ))

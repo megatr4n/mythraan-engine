@@ -76,6 +76,17 @@ impl<T> Slots<T> {
         }
     }
 
+    pub(crate) fn get(&self, key: &Key) -> Option<&T> {
+        if !Arc::ptr_eq(&self.owner, &key.owner) {
+            return None;
+        }
+        self.entries
+            .get(key.slot)
+            .filter(|entry| entry.generation == key.generation)?
+            .value
+            .as_ref()
+    }
+
     /// Invalidate the handle immediately. The caller supplies monotonically
     /// increasing retirement serials from the device's submission queue.
     pub(crate) fn retire(&mut self, key: &Key, after: u64) -> bool {
@@ -127,6 +138,8 @@ mod tests {
         let replacement = slots.insert(Resource(Arc::new(())));
         assert_eq!(original.slot, replacement.slot);
         assert_eq!(original.generation + 1, replacement.generation);
+        assert!(slots.get(&original).is_none());
+        assert!(slots.get(&replacement).is_some());
         assert!(!slots.retire(&original, 2));
         slots.collect(1);
         assert_eq!(Arc::strong_count(&lifetime), 2);
