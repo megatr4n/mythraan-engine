@@ -1,4 +1,9 @@
-use std::time::{Duration, Instant};
+use std::{
+    fs::File,
+    io::{self, BufWriter, Write},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use mythraan_render::FrameTiming;
 
@@ -15,13 +20,13 @@ pub(super) struct Timing {
 }
 
 impl Timing {
-    pub(super) fn new(benchmark: bool) -> Self {
+    pub(super) fn new(benchmark: bool, trace: Option<PathBuf>) -> Self {
         let now = Instant::now();
         Self {
             interval_start: now,
             interval: CpuStats::default(),
             total_frames: 0,
-            benchmark: benchmark.then(|| Benchmark::new(now)),
+            benchmark: benchmark.then(|| Benchmark::new(now, trace)),
         }
     }
 
@@ -30,7 +35,7 @@ impl Timing {
         finished: Instant,
         duration: Duration,
         phases: FrameTiming,
-    ) -> bool {
+    ) -> io::Result<bool> {
         self.total_frames += 1;
         self.interval.record(duration, phases);
         if finished.duration_since(self.interval_start) >= Duration::from_secs(1) {
@@ -46,9 +51,11 @@ impl Timing {
             }
             self.interval_start = finished;
         }
-        self.benchmark
-            .as_mut()
-            .is_some_and(|benchmark| benchmark.presented(finished, duration, phases))
+        if let Some(benchmark) = &mut self.benchmark {
+            benchmark.presented(finished, duration, phases)
+        } else {
+            Ok(false)
+        }
     }
 }
 
@@ -57,29 +64,46 @@ struct Benchmark {
     last: Option<Instant>,
     cpu: CpuStats,
     intervals: FrameStats,
+    trace: Option<Trace>,
 }
 
 impl Benchmark {
-    fn new(now: Instant) -> Self {
+    fn new(now: Instant, trace: Option<PathBuf>) -> Self {
         Self {
             start: now + WARMUP,
             last: None,
             cpu: CpuStats::default(),
             intervals: FrameStats::default(),
+            trace: trace.map(|path| Trace {
+                path,
+                rows: Vec::with_capacity(16_384),
+            }),
         }
     }
 
-    fn presented(&mut self, finished: Instant, duration: Duration, phases: FrameTiming) -> bool {
+    fn presented(
+        &mut self,
+        finished: Instant,
+        duration: Duration,
+        phases: FrameTiming,
+    ) -> io::Result<bool> {
         if finished < self.start {
-            return false;
+            return Ok(false);
         }
         self.cpu.record(duration, phases);
         if let Some(last) = self.last.replace(finished) {
             self.intervals.record(finished.duration_since(last));
         }
         let elapsed = finished.duration_since(self.start);
+        if let Some(trace) = &mut self.trace {
+            trace.rows.push(TraceRow {
+                elapsed,
+                duration,
+                phases,
+            });
+        }
         if elapsed < SAMPLE {
-            return false;
+            return Ok(false);
         }
         if let (Some(cpu), Some(interval)) =
             (self.cpu.take_summary(), self.intervals.take_summary())
@@ -93,7 +117,43 @@ impl Benchmark {
                 triplet(&interval),
             );
         }
-        true
+        if let Some(trace) = &self.trace {
+            trace.write()?;
+        }
+        Ok(true)
+    }
+}
+
+struct Trace {
+    path: PathBuf,
+    rows: Vec<TraceRow>,
+}
+
+struct TraceRow {
+    elapsed: Duration,
+    duration: Duration,
+    phases: FrameTiming,
+}
+
+impl Trace {
+    fn write(&self) -> io::Result<()> {
+        let mut output = BufWriter::new(File::create(&self.path)?);
+        writeln!(
+            output,
+            "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns"
+        )?;
+        for row in &self.rows {
+            writeln!(
+                output,
+                "{},{},{},{},{}",
+                row.elapsed.as_nanos(),
+                row.duration.as_nanos(),
+                row.phases.drawable_wait.as_nanos(),
+                row.phases.command_preparation.as_nanos(),
+                row.phases.submit_present.as_nanos()
+            )?;
+        }
+        output.flush()
     }
 }
 

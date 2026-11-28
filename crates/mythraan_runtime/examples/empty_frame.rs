@@ -7,12 +7,21 @@ fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
 
     let mut settings = mythraan_runtime::WindowSettings::default();
-    for argument in std::env::args_os().skip(1) {
+    let mut measurements = mythraan_runtime::MeasurementOptions::default();
+    let mut arguments = std::env::args_os().skip(1);
+    while let Some(argument) = arguments.next() {
         match argument.to_str() {
             Some("--no-vsync") => settings.no_vsync = true,
             Some("--benchmark") => settings.benchmark = true,
+            Some("--trace") => {
+                let Some(path) = arguments.next() else {
+                    eprintln!("--trace requires a file path");
+                    return ExitCode::FAILURE;
+                };
+                measurements.trace = Some(path.into());
+            }
             Some("--help" | "-h") => {
-                println!("Usage: empty_frame [--no-vsync] [--benchmark]");
+                println!("Usage: empty_frame [--no-vsync] [--benchmark [--trace PATH]]");
                 return ExitCode::SUCCESS;
             }
             _ => {
@@ -21,7 +30,7 @@ fn main() -> std::process::ExitCode {
             }
         }
     }
-    match mythraan_runtime::run(settings) {
+    match mythraan_runtime::run_measured(settings, measurements) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

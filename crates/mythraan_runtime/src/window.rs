@@ -1,4 +1,5 @@
 use std::{
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -20,9 +21,21 @@ const CLEAR_COLOR: [f64; 4] = [0.04, 0.09, 0.18, 1.0];
 
 /// Runs the native window event loop on the calling main thread.
 pub fn run(settings: WindowSettings) -> Result<(), WindowError> {
+    run_measured(settings, MeasurementOptions::default())
+}
+
+/// Runs the window event loop with optional benchmark instrumentation.
+pub fn run_measured(
+    settings: WindowSettings,
+    measurements: MeasurementOptions,
+) -> Result<(), WindowError> {
+    if measurements.trace.is_some() && !settings.benchmark {
+        return Err(WindowError::MeasurementsRequireBenchmark);
+    }
     let event_loop = EventLoop::new().map_err(|error| WindowError::EventLoop(error.to_string()))?;
     let mut app = WindowApp {
         settings,
+        measurements,
         active: None,
         error: None,
     };
@@ -34,6 +47,7 @@ pub fn run(settings: WindowSettings) -> Result<(), WindowError> {
 
 struct WindowApp {
     settings: WindowSettings,
+    measurements: MeasurementOptions,
     active: Option<ActiveWindow>,
     error: Option<WindowError>,
 }
@@ -69,7 +83,7 @@ impl WindowApp {
             renderer,
             occluded: false,
             retry_at: None,
-            timing: Timing::new(self.settings.benchmark),
+            timing: Timing::new(self.settings.benchmark, self.measurements.trace.clone()),
         })
     }
 }
@@ -113,12 +127,14 @@ impl ApplicationHandler for WindowApp {
                 match active.renderer.draw_timed(CLEAR_COLOR) {
                     Ok((FrameOutcome::Presented, Some(phases))) => {
                         let finished = Instant::now();
-                        if active.timing.presented(
+                        match active.timing.presented(
                             finished,
                             finished.duration_since(started),
                             phases,
                         ) {
-                            event_loop.exit();
+                            Ok(true) => event_loop.exit(),
+                            Ok(false) => {}
+                            Err(error) => self.fail(event_loop, error),
                         }
                     }
                     Ok((FrameOutcome::Deferred | FrameOutcome::Recreated, _)) => {
@@ -176,6 +192,13 @@ pub struct WindowSettings {
     pub benchmark: bool,
 }
 
+/// Optional instrumentation for an empty-frame benchmark.
+#[derive(Clone, Debug, Default)]
+pub struct MeasurementOptions {
+    /// Destination of the per-frame CSV, written after the sample completes.
+    pub trace: Option<PathBuf>,
+}
+
 /// Failure to start or run a windowed renderer.
 #[derive(Debug, thiserror::Error)]
 pub enum WindowError {
@@ -185,6 +208,12 @@ pub enum WindowError {
     /// The OS rejected window creation.
     #[error("window creation failed: {0}")]
     Window(String),
+    /// Detailed measurement options only apply during a benchmark.
+    #[error("frame measurement options require --benchmark")]
+    MeasurementsRequireBenchmark,
+    /// The benchmark could not write its measurement trace.
+    #[error("could not write the frame benchmark trace: {0}")]
+    Trace(#[from] std::io::Error),
     /// The GPU renderer could not complete an operation.
     #[error(transparent)]
     Gpu(#[from] mythraan_render::GpuError),
