@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Opens a window and presents a solid color.
+//! Opens a window and presents a solid color or a verification triangle.
 
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
@@ -8,9 +8,11 @@ fn main() -> std::process::ExitCode {
 
     let mut settings = mythraan_runtime::WindowSettings::default();
     let mut measurements = mythraan_runtime::MeasurementOptions::default();
+    let mut triangle = false;
     let mut arguments = std::env::args_os().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
+            Some("--triangle") => triangle = true,
             Some("--no-vsync") => settings.no_vsync = true,
             Some("--benchmark") => settings.benchmark = true,
             Some("--gpu-timing") => measurements.gpu_completion = true,
@@ -23,7 +25,7 @@ fn main() -> std::process::ExitCode {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: empty_frame [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
+                    "Usage: empty_frame [--triangle] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
                 );
                 return ExitCode::SUCCESS;
             }
@@ -33,7 +35,12 @@ fn main() -> std::process::ExitCode {
             }
         }
     }
-    match mythraan_runtime::run_measured(settings, measurements) {
+    let result = if triangle {
+        mythraan_runtime::run_triangle(settings, measurements)
+    } else {
+        mythraan_runtime::run_measured(settings, measurements)
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

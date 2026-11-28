@@ -29,6 +29,22 @@ pub fn run_measured(
     settings: WindowSettings,
     measurements: MeasurementOptions,
 ) -> Result<(), WindowError> {
+    run_window(settings, measurements, false)
+}
+
+/// Runs the verification triangle with the same frame measurement path.
+pub fn run_triangle(
+    settings: WindowSettings,
+    measurements: MeasurementOptions,
+) -> Result<(), WindowError> {
+    run_window(settings, measurements, true)
+}
+
+fn run_window(
+    settings: WindowSettings,
+    measurements: MeasurementOptions,
+    triangle: bool,
+) -> Result<(), WindowError> {
     if (measurements.trace.is_some() || measurements.gpu_completion) && !settings.benchmark {
         return Err(WindowError::MeasurementsRequireBenchmark);
     }
@@ -36,6 +52,7 @@ pub fn run_measured(
     let mut app = WindowApp {
         settings,
         measurements,
+        triangle,
         active: None,
         error: None,
     };
@@ -48,6 +65,7 @@ pub fn run_measured(
 struct WindowApp {
     settings: WindowSettings,
     measurements: MeasurementOptions,
+    triangle: bool,
     active: Option<ActiveWindow>,
     error: Option<WindowError>,
 }
@@ -60,7 +78,11 @@ impl WindowApp {
 
     fn open(&self, event_loop: &ActiveEventLoop) -> Result<ActiveWindow, WindowError> {
         let attributes = Window::default_attributes()
-            .with_title("Mythraan")
+            .with_title(if self.triangle {
+                "Mythraan Triangle"
+            } else {
+                "Mythraan"
+            })
             .with_inner_size(PhysicalSize::new(960, 540));
         let window = event_loop
             .create_window(attributes)
@@ -72,11 +94,12 @@ impl WindowApp {
         } else {
             PresentMode::Vsync
         };
-        let renderer = block_on(Renderer::new(
-            Arc::clone(&window),
-            [size.width, size.height],
-            mode,
-        ))?;
+        let extent = [size.width, size.height];
+        let renderer = if self.triangle {
+            block_on(Renderer::new_triangle(Arc::clone(&window), extent, mode))?
+        } else {
+            block_on(Renderer::new(Arc::clone(&window), extent, mode))?
+        };
         eprintln!("drawable={}x{} present={mode:?}", size.width, size.height);
         Ok(ActiveWindow {
             window,

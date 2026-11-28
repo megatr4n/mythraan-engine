@@ -9,4 +9,6 @@ pub use frame_stats::{FrameStats, FrameSummary};
 #[cfg(target_os = "macos")]
 mod window;
 #[cfg(target_os = "macos")]
-pub use window::{MeasurementOptions, WindowError, WindowSettings, run, run_measured};
+pub use window::{
+    MeasurementOptions, WindowError, WindowSettings, run, run_measured, run_triangle,
+};
