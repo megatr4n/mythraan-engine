@@ -8,10 +8,21 @@ fn main() -> std::process::ExitCode {
 
     let mut settings = mythraan_runtime::WindowSettings::default();
     let mut measurements = mythraan_runtime::MeasurementOptions::default();
+    #[cfg(feature = "shader-hot-reload")]
+    let mut shader_directory = None;
     let mut triangle = false;
     let mut arguments = std::env::args_os().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
+            #[cfg(feature = "shader-hot-reload")]
+            Some("--watch-shader") => {
+                let Some(path) = arguments.next() else {
+                    eprintln!("--watch-shader requires a directory");
+                    return ExitCode::FAILURE;
+                };
+                shader_directory = Some(path.into());
+                triangle = true;
+            }
             Some("--triangle") => triangle = true,
             Some("--no-vsync") => settings.no_vsync = true,
             Some("--benchmark") => settings.benchmark = true,
@@ -27,6 +38,8 @@ fn main() -> std::process::ExitCode {
                 println!(
                     "Usage: empty_frame [--triangle] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
                 );
+                #[cfg(feature = "shader-hot-reload")]
+                println!("  --watch-shader DIR  Watch DIR/triangle.wgsl for the triangle");
                 return ExitCode::SUCCESS;
             }
             _ => {
@@ -36,7 +49,14 @@ fn main() -> std::process::ExitCode {
         }
     }
     let result = if triangle {
-        mythraan_runtime::run_triangle(settings, measurements)
+        let launch_triangle = || {
+            #[cfg(feature = "shader-hot-reload")]
+            if let Some(directory) = shader_directory {
+                return mythraan_runtime::run_triangle_watched(settings, measurements, directory);
+            }
+            mythraan_runtime::run_triangle(settings, measurements)
+        };
+        launch_triangle()
     } else {
         mythraan_runtime::run_measured(settings, measurements)
     };

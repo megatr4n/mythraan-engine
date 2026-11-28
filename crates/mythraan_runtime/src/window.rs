@@ -29,7 +29,7 @@ pub fn run_measured(
     settings: WindowSettings,
     measurements: MeasurementOptions,
 ) -> Result<(), WindowError> {
-    run_window(settings, measurements, false)
+    run_window(settings, measurements, false, None)
 }
 
 /// Runs the verification triangle with the same frame measurement path.
@@ -37,14 +37,27 @@ pub fn run_triangle(
     settings: WindowSettings,
     measurements: MeasurementOptions,
 ) -> Result<(), WindowError> {
-    run_window(settings, measurements, true)
+    run_window(settings, measurements, true, None)
+}
+
+/// Runs the triangle with a development shader watcher.
+#[cfg(feature = "shader-hot-reload")]
+pub fn run_triangle_watched(
+    settings: WindowSettings,
+    measurements: MeasurementOptions,
+    directory: PathBuf,
+) -> Result<(), WindowError> {
+    run_window(settings, measurements, true, Some(directory))
 }
 
 fn run_window(
     settings: WindowSettings,
     measurements: MeasurementOptions,
     triangle: bool,
+    shader_directory: Option<PathBuf>,
 ) -> Result<(), WindowError> {
+    #[cfg(not(feature = "shader-hot-reload"))]
+    let _ = shader_directory;
     if (measurements.trace.is_some() || measurements.gpu_completion) && !settings.benchmark {
         return Err(WindowError::MeasurementsRequireBenchmark);
     }
@@ -53,6 +66,8 @@ fn run_window(
         settings,
         measurements,
         triangle,
+        #[cfg(feature = "shader-hot-reload")]
+        shader_directory,
         active: None,
         error: None,
     };
@@ -66,6 +81,8 @@ struct WindowApp {
     settings: WindowSettings,
     measurements: MeasurementOptions,
     triangle: bool,
+    #[cfg(feature = "shader-hot-reload")]
+    shader_directory: Option<PathBuf>,
     active: Option<ActiveWindow>,
     error: Option<WindowError>,
 }
@@ -99,6 +116,16 @@ impl WindowApp {
             block_on(Renderer::new_triangle(Arc::clone(&window), extent, mode))?
         } else {
             block_on(Renderer::new(Arc::clone(&window), extent, mode))?
+        };
+        #[cfg(feature = "shader-hot-reload")]
+        let renderer = {
+            let mut renderer = renderer;
+            if let Some(directory) = &self.shader_directory {
+                renderer
+                    .watch_triangle_shader(directory)
+                    .map_err(WindowError::ShaderWatch)?;
+            }
+            renderer
         };
         eprintln!("drawable={}x{} present={mode:?}", size.width, size.height);
         Ok(ActiveWindow {
@@ -146,6 +173,10 @@ impl ApplicationHandler for WindowApp {
                     return;
                 }
                 let started = Instant::now();
+                #[cfg(feature = "shader-hot-reload")]
+                if self.shader_directory.is_some() {
+                    active.reload_shader();
+                }
                 active.window.pre_present_notify();
                 match active
                     .renderer
@@ -201,6 +232,25 @@ struct ActiveWindow {
 }
 
 impl ActiveWindow {
+    #[cfg(feature = "shader-hot-reload")]
+    fn reload_shader(&mut self) {
+        match self.renderer.poll_triangle_shader() {
+            Ok(Some(source)) => {
+                let started = Instant::now();
+                let result = block_on(self.renderer.reload_triangle_shader(&source));
+                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                match result {
+                    Ok(()) => eprintln!("shader_reload_ms={elapsed_ms:.4} status=ok"),
+                    Err(error) => {
+                        eprintln!("shader_reload_ms={elapsed_ms:.4} status=rejected {error}")
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("shader_watch_error={error}"),
+        }
+    }
+
     fn visible(&self) -> bool {
         let size = self.window.inner_size();
         !self.occluded
@@ -242,6 +292,10 @@ pub enum WindowError {
     /// The benchmark could not write its measurement trace.
     #[error("could not write the frame benchmark trace: {0}")]
     Trace(#[from] std::io::Error),
+    /// The development shader directory could not be watched.
+    #[cfg(feature = "shader-hot-reload")]
+    #[error("could not watch triangle shader: {0}")]
+    ShaderWatch(#[source] std::io::Error),
     /// The GPU renderer could not complete an operation.
     #[error(transparent)]
     Gpu(#[from] mythraan_render::GpuError),

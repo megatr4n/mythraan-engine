@@ -12,3 +12,6 @@ mod window;
 pub use window::{
     MeasurementOptions, WindowError, WindowSettings, run, run_measured, run_triangle,
 };
+
+#[cfg(all(target_os = "macos", feature = "shader-hot-reload"))]
+pub use window::run_triangle_watched;
