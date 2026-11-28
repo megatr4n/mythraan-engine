@@ -11,8 +11,10 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use crate::{Capabilities, FRAMES_IN_FLIGHT, slots::Slots, submissions::Submissions};
 
 mod resources;
+mod textures;
 mod uploads;
 pub use resources::{BufferHandle, BufferKind};
+pub use textures::{ColorFormat, SamplerHandle, Sampling, TextureHandle, TextureKind};
 pub use uploads::BufferUpload;
 
 /// An owned window that can supply safe native handles.
@@ -121,6 +123,8 @@ pub struct Gpu {
     backend_error: Arc<Mutex<Option<String>>>,
     submissions: Submissions<wgpu::SubmissionIndex>,
     buffers: Slots<wgpu::Buffer>,
+    textures: Slots<wgpu::Texture>,
+    samplers: Slots<wgpu::Sampler>,
     uploads: uploads::Uploads,
 }
 
@@ -173,6 +177,8 @@ impl Gpu {
                 backend_error,
                 submissions: Submissions::default(),
                 buffers: Slots::default(),
+                textures: Slots::default(),
+                samplers: Slots::default(),
                 uploads: uploads::Uploads::default(),
             },
             surface,
@@ -326,7 +332,7 @@ impl Gpu {
                 let wait_start = Instant::now();
                 self.wait_for_submission(submission)?;
                 self.submissions.finish_all();
-                self.buffers.collect(self.submissions.completed());
+                self.collect_retired();
                 let done = Instant::now();
                 Some((done.duration_since(start), done.duration_since(wait_start)))
             }
@@ -378,6 +384,13 @@ impl Gpu {
         }
     }
 
+    fn collect_retired(&mut self) {
+        let completed = self.submissions.completed();
+        self.buffers.collect(completed);
+        self.textures.collect(completed);
+        self.samplers.collect(completed);
+    }
+
     fn prepare_submission(&mut self) -> Result<u64, GpuError> {
         if self
             .device
@@ -392,7 +405,7 @@ impl Gpu {
             self.submissions.finish_oldest();
         }
         self.check_status()?;
-        self.buffers.collect(self.submissions.completed());
+        self.collect_retired();
         self.submissions.next().ok_or(GpuError::SubmissionExhausted)
     }
 
