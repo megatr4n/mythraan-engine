@@ -8,7 +8,7 @@ use std::{
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-use crate::Capabilities;
+use crate::{Capabilities, FRAMES_IN_FLIGHT, submissions::Submissions};
 
 /// An owned window that can supply safe native handles.
 pub trait WindowHandle: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static {}
@@ -74,6 +74,9 @@ pub enum GpuError {
     /// The selected presentation mode is unavailable.
     #[error("the surface does not support {0:?} presentation")]
     PresentMode(PresentMode),
+    /// The device's submission sequence was exhausted.
+    #[error("GPU submission sequence exhausted")]
+    SubmissionExhausted,
     /// Waiting for a GPU submission failed.
     #[error("could not wait for GPU submission completion: {0}")]
     Completion(String),
@@ -98,6 +101,7 @@ pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     device_lost: Arc<AtomicBool>,
+    submissions: Submissions<wgpu::SubmissionIndex>,
 }
 
 impl Gpu {
@@ -136,6 +140,7 @@ impl Gpu {
                 device,
                 queue,
                 device_lost,
+                submissions: Submissions::default(),
             },
             surface,
         ))
@@ -208,7 +213,7 @@ impl Gpu {
                 present_mode,
                 alpha_mode: wgpu::CompositeAlphaMode::Auto,
                 view_formats: Vec::new(),
-                desired_maximum_frame_latency: 2,
+                desired_maximum_frame_latency: FRAMES_IN_FLIGHT as u32,
             },
         );
         surface.configured = true;
@@ -250,6 +255,7 @@ impl Gpu {
         if !surface.configured {
             return Err(GpuError::UnconfiguredSurface);
         }
+        let serial = self.prepare_submission()?;
         use wgpu::CurrentSurfaceTexture as Texture;
         let acquire_start = TIMED.then(Instant::now);
         let (frame, status) = match surface.inner.get_current_texture() {
@@ -283,10 +289,12 @@ impl Gpu {
         let commands = encoder.finish();
         let submit_start = TIMED.then(Instant::now);
         let submission = self.queue.submit([commands]);
+        self.submissions.record(serial, submission.clone());
         let completion = match submit_start.filter(|_| measure_completion) {
             Some(start) => {
                 let wait_start = Instant::now();
                 self.wait_for_submission(submission)?;
+                self.submissions.finish_all();
                 let done = Instant::now();
                 Some((done.duration_since(start), done.duration_since(wait_start)))
             }
@@ -306,6 +314,25 @@ impl Gpu {
         };
         Ok((status, timing))
     }
+    fn prepare_submission(&mut self) -> Result<u64, GpuError> {
+        if self
+            .device
+            .poll(wgpu::PollType::Poll)
+            .map_err(|error| GpuError::Completion(error.to_string()))?
+            .is_queue_empty()
+        {
+            self.submissions.finish_all();
+        }
+        if let Some(oldest) = self.submissions.full().cloned() {
+            self.wait_for_submission(oldest)?;
+            self.submissions.finish_oldest();
+        }
+        if self.device_lost.load(Ordering::Relaxed) {
+            return Err(GpuError::DeviceLost);
+        }
+        self.submissions.next().ok_or(GpuError::SubmissionExhausted)
+    }
+
     fn wait_for_submission(&self, submission: wgpu::SubmissionIndex) -> Result<(), GpuError> {
         let result = self.device.poll(wgpu::PollType::Wait {
             submission_index: Some(submission),

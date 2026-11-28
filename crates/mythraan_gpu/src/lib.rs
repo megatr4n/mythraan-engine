@@ -5,6 +5,10 @@
 mod capabilities;
 #[cfg(feature = "metal")]
 mod metal;
+#[cfg(any(feature = "metal", test))]
+mod submissions;
 pub use capabilities::{Capabilities, QualityTier};
 #[cfg(feature = "metal")]
 pub use metal::{FrameStatus, FrameTiming, Gpu, GpuError, PresentMode, Surface, WindowHandle};
+#[cfg(any(feature = "metal", test))]
+pub use submissions::FRAMES_IN_FLIGHT;
