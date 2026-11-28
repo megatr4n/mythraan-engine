@@ -9,6 +9,7 @@ pub struct RenderPipelineHandle(pub(super) Key);
 impl Gpu {
     /// Returns the format of a configured surface's color attachment.
     pub fn surface_color_format(&self, surface: &Surface) -> Result<ColorFormat, GpuError> {
+        self.check_surface(surface)?;
         if !surface.configured {
             return Err(GpuError::UnconfiguredSurface);
         }

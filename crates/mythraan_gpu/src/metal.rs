@@ -123,12 +123,14 @@ pub enum GpuError {
 /// A window surface owned independently of its window event loop.
 pub struct Surface {
     inner: wgpu::Surface<'static>,
+    owner: Arc<()>,
     configured: bool,
 }
 
 /// A selected adapter, device and submission queue.
 pub struct Gpu {
     instance: wgpu::Instance,
+    surface_owner: Arc<()>,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -153,7 +155,7 @@ impl Gpu {
     /// Opens a Metal device compatible with the supplied window.
     pub async fn open(window: Arc<impl WindowHandle>) -> Result<(Self, Surface), GpuError> {
         let instance = Self::metal_instance()?;
-        let surface = Self::surface(&instance, window)?;
+        let surface = Self::surface(&instance, Arc::new(()), window)?;
         let gpu = Self::open_on(instance, Some(&surface)).await?;
         Ok((gpu, surface))
     }
@@ -207,6 +209,8 @@ impl Gpu {
         }));
         Ok(Self {
             instance,
+            surface_owner: surface
+                .map_or_else(|| Arc::new(()), |surface| Arc::clone(&surface.owner)),
             adapter,
             device,
             queue,
@@ -239,20 +243,30 @@ impl Gpu {
 
     /// Creates a new surface for an existing window and device.
     pub fn create_surface(&self, window: Arc<impl WindowHandle>) -> Result<Surface, GpuError> {
-        Self::surface(&self.instance, window)
+        Self::surface(&self.instance, Arc::clone(&self.surface_owner), window)
     }
 
     fn surface(
         instance: &wgpu::Instance,
+        owner: Arc<()>,
         window: Arc<impl WindowHandle>,
     ) -> Result<Surface, GpuError> {
         instance
             .create_surface(window)
             .map(|inner| Surface {
                 inner,
+                owner,
                 configured: false,
             })
             .map_err(|error| GpuError::Surface(error.to_string()))
+    }
+
+    fn check_surface(&self, surface: &Surface) -> Result<(), GpuError> {
+        if Arc::ptr_eq(&self.surface_owner, &surface.owner) {
+            Ok(())
+        } else {
+            Err(GpuError::InvalidHandle("surface"))
+        }
     }
 
     /// Configures a surface at a nonzero physical pixel size.
@@ -262,6 +276,7 @@ impl Gpu {
         [width, height]: [u32; 2],
         mode: PresentMode,
     ) -> Result<(), GpuError> {
+        self.check_surface(surface)?;
         self.check_status()?;
         let maximum = self.device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width > maximum || height > maximum {
@@ -331,6 +346,7 @@ impl Gpu {
         [r, g, b, a]: [f64; 4],
         measure_completion: bool,
     ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
+        self.check_surface(surface)?;
         self.check_status()?;
         if !surface.configured {
             return Err(GpuError::UnconfiguredSurface);
