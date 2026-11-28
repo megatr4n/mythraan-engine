@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
@@ -9,30 +12,77 @@ pub trait WindowHandle: HasWindowHandle + HasDisplayHandle + Send + Sync + 'stat
 
 impl<T: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> WindowHandle for T {}
 
+/// Controls whether presentation waits for the display refresh.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PresentMode {
+    /// Synchronize to the display refresh.
+    #[default]
+    Vsync,
+    /// Present immediately for performance measurement.
+    Immediate,
+}
+
+/// Outcome of acquiring and presenting a frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FrameStatus {
+    /// The frame was submitted and presented.
+    Presented,
+    /// The frame was presented and the surface needs reconfiguration.
+    Suboptimal,
+    /// Surface acquisition should be retried later.
+    Unavailable,
+    /// The surface configuration must be refreshed before retrying.
+    Outdated,
+    /// The surface must be recreated before retrying.
+    Lost,
+}
+
 /// Failure to initialize or use the GPU.
 #[derive(Debug, thiserror::Error)]
 pub enum GpuError {
     /// The Metal adapter could not be selected.
     #[error("no compatible Metal adapter: {0}")]
     NoAdapter(String),
+    /// The adapter could not open a device and queue.
+    #[error("could not open the GPU device: {0}")]
+    Device(String),
+    /// The device was lost and its resources must be recreated.
+    #[error("the GPU device was lost")]
+    DeviceLost,
     /// The window surface could not be created.
     #[error("could not create the window surface: {0}")]
     Surface(String),
+    /// The size is outside the device's supported range.
+    #[error("invalid surface extent {0}x{1} (device maximum {2})")]
+    SurfaceExtent(u32, u32, u32),
+    /// The selected presentation mode is unavailable.
+    #[error("the surface does not support {0:?} presentation")]
+    PresentMode(PresentMode),
+    /// The surface has no current configuration.
+    #[error("configure the window surface before drawing")]
+    UnconfiguredSurface,
+    /// The surface rejected frame acquisition.
+    #[error("the surface rejected frame acquisition")]
+    Acquire,
 }
 
 /// A window surface owned independently of its window event loop.
 pub struct Surface {
     inner: wgpu::Surface<'static>,
+    configured: bool,
 }
 
-/// A selected adapter and its GPU backend.
+/// A selected adapter, device and submission queue.
 pub struct Gpu {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    device_lost: Arc<AtomicBool>,
 }
 
 impl Gpu {
-    /// Selects a Metal adapter compatible with the supplied window.
+    /// Opens a Metal device compatible with the supplied window.
     pub async fn open(window: Arc<impl WindowHandle>) -> Result<(Self, Surface), GpuError> {
         if !wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::METAL) {
             return Err(GpuError::NoAdapter(
@@ -50,7 +100,26 @@ impl Gpu {
             })
             .await
             .map_err(|error| GpuError::NoAdapter(error.to_string()))?;
-        Ok((Self { instance, adapter }, surface))
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Mythraan"),
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| GpuError::Device(error.to_string()))?;
+        let device_lost = Arc::new(AtomicBool::new(false));
+        let lost = Arc::clone(&device_lost);
+        device.set_device_lost_callback(move |_, _| lost.store(true, Ordering::Relaxed));
+        Ok((
+            Self {
+                instance,
+                adapter,
+                device,
+                queue,
+                device_lost,
+            },
+            surface,
+        ))
     }
 
     /// Returns the capabilities of the selected adapter.
@@ -62,7 +131,7 @@ impl Gpu {
         }
     }
 
-    /// Creates a new surface for an existing window and adapter.
+    /// Creates a new surface for an existing window and device.
     pub fn create_surface(&self, window: Arc<impl WindowHandle>) -> Result<Surface, GpuError> {
         Self::surface(&self.instance, window)
     }
@@ -73,7 +142,102 @@ impl Gpu {
     ) -> Result<Surface, GpuError> {
         instance
             .create_surface(window)
-            .map(|inner| Surface { inner })
+            .map(|inner| Surface {
+                inner,
+                configured: false,
+            })
             .map_err(|error| GpuError::Surface(error.to_string()))
+    }
+
+    /// Configures a surface at a nonzero physical pixel size.
+    pub fn configure(
+        &mut self,
+        surface: &mut Surface,
+        [width, height]: [u32; 2],
+        mode: PresentMode,
+    ) -> Result<(), GpuError> {
+        if self.device_lost.load(Ordering::Relaxed) {
+            return Err(GpuError::DeviceLost);
+        }
+        let maximum = self.device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > maximum || height > maximum {
+            return Err(GpuError::SurfaceExtent(width, height, maximum));
+        }
+        let caps = surface.inner.get_capabilities(&self.adapter);
+        let present_mode = match mode {
+            PresentMode::Vsync => wgpu::PresentMode::Fifo,
+            PresentMode::Immediate => wgpu::PresentMode::Immediate,
+        };
+        if !caps.present_modes.contains(&present_mode) {
+            return Err(GpuError::PresentMode(mode));
+        }
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(wgpu::TextureFormat::is_srgb)
+            .or_else(|| caps.formats.first().copied())
+            .ok_or_else(|| GpuError::Surface("adapter has no supported surface formats".into()))?;
+        surface.inner.configure(
+            &self.device,
+            &wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format,
+                color_space: wgpu::SurfaceColorSpace::Auto,
+                width,
+                height,
+                present_mode,
+                alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                view_formats: Vec::new(),
+                desired_maximum_frame_latency: 2,
+            },
+        );
+        surface.configured = true;
+        Ok(())
+    }
+
+    /// Clears and presents the window with a linear RGBA color.
+    pub fn clear(
+        &mut self,
+        surface: &mut Surface,
+        [r, g, b, a]: [f64; 4],
+    ) -> Result<FrameStatus, GpuError> {
+        if self.device_lost.load(Ordering::Relaxed) {
+            return Err(GpuError::DeviceLost);
+        }
+        if !surface.configured {
+            return Err(GpuError::UnconfiguredSurface);
+        }
+        use wgpu::CurrentSurfaceTexture as Texture;
+        let (frame, status) = match surface.inner.get_current_texture() {
+            Texture::Success(frame) => (frame, FrameStatus::Presented),
+            Texture::Suboptimal(frame) => (frame, FrameStatus::Suboptimal),
+            Texture::Timeout | Texture::Occluded => return Ok(FrameStatus::Unavailable),
+            Texture::Outdated => return Ok(FrameStatus::Outdated),
+            Texture::Lost if self.device_lost.load(Ordering::Relaxed) => {
+                return Err(GpuError::DeviceLost);
+            }
+            Texture::Lost => return Ok(FrameStatus::Lost),
+            Texture::Validation => return Err(GpuError::Acquire),
+        };
+        let view = frame.texture.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        }
+        self.queue.submit([encoder.finish()]);
+        self.queue.present(frame);
+        Ok(status)
     }
 }

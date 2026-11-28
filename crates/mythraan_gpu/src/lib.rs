@@ -5,7 +5,7 @@
 #[cfg(feature = "metal")]
 mod metal;
 #[cfg(feature = "metal")]
-pub use metal::{Gpu, GpuError, Surface, WindowHandle};
+pub use metal::{FrameStatus, Gpu, GpuError, PresentMode, Surface, WindowHandle};
 
 /// Rendering capabilities reported by the selected adapter.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
