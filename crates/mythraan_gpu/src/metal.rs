@@ -70,6 +70,18 @@ pub struct FrameTiming {
     pub gpu_completion: Option<Duration>,
 }
 
+/// One triangle-list draw into a window surface.
+pub struct SurfaceDraw<'a> {
+    /// Validated pipeline for the surface's color format.
+    pub pipeline: &'a RenderPipelineHandle,
+    /// Vertex buffers in pipeline slot order.
+    pub vertex_buffers: &'a [&'a BufferHandle],
+    /// Bind groups in WGSL group order.
+    pub groups: &'a [&'a BindGroupHandle],
+    /// Contiguous vertex range to draw.
+    pub vertices: std::ops::Range<u32>,
+}
+
 /// Failure to initialize or use the GPU.
 #[derive(Debug, thiserror::Error)]
 pub enum GpuError {
@@ -323,7 +335,7 @@ impl Gpu {
         surface: &mut Surface,
         [r, g, b, a]: [f64; 4],
     ) -> Result<FrameStatus, GpuError> {
-        self.clear_inner::<false>(surface, [r, g, b, a], false)
+        self.paint::<false>(surface, [r, g, b, a], false, None)
             .map(|(status, _)| status)
     }
 
@@ -337,14 +349,29 @@ impl Gpu {
         color: [f64; 4],
         measure_completion: bool,
     ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
-        self.clear_inner::<true>(surface, color, measure_completion)
+        self.paint::<true>(surface, color, measure_completion, None)
     }
 
-    fn clear_inner<const TIMED: bool>(
+    /// Clears, draws, and presents using device-local handles.
+    ///
+    /// Enable completion timing only in a separate diagnostic. It waits
+    /// for execution before presentation.
+    pub fn draw_surface(
+        &mut self,
+        surface: &mut Surface,
+        color: [f64; 4],
+        draw: SurfaceDraw<'_>,
+        measure_completion: bool,
+    ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
+        self.paint::<true>(surface, color, measure_completion, Some(draw))
+    }
+
+    fn paint<const TIMED: bool>(
         &mut self,
         surface: &mut Surface,
         [r, g, b, a]: [f64; 4],
         measure_completion: bool,
+        draw: Option<SurfaceDraw<'_>>,
     ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
         self.check_surface(surface)?;
         self.check_status()?;
@@ -369,7 +396,7 @@ impl Gpu {
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     depth_slice: None,
@@ -381,8 +408,12 @@ impl Gpu {
                 })],
                 ..Default::default()
             });
+            if let Some(draw) = draw {
+                self.encode_surface_draw(&mut pass, draw)?;
+            }
         }
         let commands = encoder.finish();
+        self.check_status()?;
         let submit_start = TIMED.then(Instant::now);
         let submission = self.queue.submit([commands]);
         self.submissions.record(serial, submission.clone());
@@ -412,6 +443,38 @@ impl Gpu {
         };
         Ok((status, timing))
     }
+    fn encode_surface_draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        draw: SurfaceDraw<'_>,
+    ) -> Result<(), GpuError> {
+        let limits = self.device.limits();
+        if draw.vertex_buffers.len() > limits.max_vertex_buffers as usize
+            || draw.groups.len() > limits.max_bind_groups as usize
+            || draw.vertices.start > draw.vertices.end
+        {
+            return Err(GpuError::InvalidDescriptor("surface draw outside limits"));
+        }
+        let pipeline = self
+            .render_pipelines
+            .get(&draw.pipeline.0)
+            .ok_or(GpuError::InvalidHandle("render pipeline"))?;
+        pass.set_pipeline(pipeline);
+        for (slot, handle) in draw.vertex_buffers.iter().enumerate() {
+            let buffer = self.buffer(handle)?;
+            pass.set_vertex_buffer(slot as u32, buffer.slice(..));
+        }
+        for (slot, group) in draw.groups.iter().enumerate() {
+            let group = self
+                .bind_groups
+                .get(&group.0)
+                .ok_or(GpuError::InvalidHandle("bind group"))?;
+            pass.set_bind_group(slot as u32, group, &[]);
+        }
+        pass.draw(draw.vertices, 0..1);
+        Ok(())
+    }
+
     async fn checked<T>(&self, operation: impl FnOnce(&wgpu::Device) -> T) -> Result<T, GpuError> {
         self.check_status()?;
         let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
