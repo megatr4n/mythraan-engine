@@ -9,17 +9,19 @@ use std::{
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use crate::{
-    BindGroupLayoutHandle, Capabilities, FRAMES_IN_FLIGHT, RenderPipelineDesc, slots::Slots,
-    submissions::Submissions,
+    BindGroupLayoutHandle, Capabilities, ComputePipelineDesc, FRAMES_IN_FLIGHT, RenderPipelineDesc,
+    slots::Slots, submissions::Submissions,
 };
 
 mod bindings;
+mod compute;
 mod pipelines;
 mod resources;
 mod shaders;
 mod textures;
 mod uploads;
 pub use bindings::{BindGroupEntry, BindGroupHandle, Binding};
+pub use compute::ComputePipelineHandle;
 pub use pipelines::RenderPipelineHandle;
 pub use resources::{BufferHandle, BufferKind};
 pub use textures::{SamplerHandle, Sampling, TextureHandle, TextureKind};
@@ -137,6 +139,8 @@ pub struct Gpu {
     layouts: Slots<wgpu::BindGroupLayout>,
     bind_groups: Slots<wgpu::BindGroup>,
     render_pipelines: Slots<wgpu::RenderPipeline>,
+    compute_pipelines: Slots<wgpu::ComputePipeline>,
+    compute_cache: crate::cache::Cache<ComputePipelineDesc, ComputePipelineHandle>,
     render_cache: crate::cache::Cache<RenderPipelineDesc, RenderPipelineHandle>,
     layout_cache: crate::cache::Cache<crate::cache::LayoutKey, BindGroupLayoutHandle>,
     shaders: Slots<wgpu::ShaderModule>,
@@ -213,6 +217,8 @@ impl Gpu {
             layouts: Slots::default(),
             bind_groups: Slots::default(),
             render_pipelines: Slots::default(),
+            compute_pipelines: Slots::default(),
+            compute_cache: crate::cache::Cache::default(),
             render_cache: crate::cache::Cache::default(),
             layout_cache: crate::cache::Cache::default(),
             shaders: Slots::default(),
@@ -440,6 +446,7 @@ impl Gpu {
         self.layouts.collect(completed);
         self.bind_groups.collect(completed);
         self.render_pipelines.collect(completed);
+        self.compute_pipelines.collect(completed);
         self.shaders.collect(completed);
         self.textures.collect(completed);
         self.samplers.collect(completed);

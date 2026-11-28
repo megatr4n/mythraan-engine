@@ -79,6 +79,17 @@ impl RenderPipelineDesc {
     }
 }
 
+/// Descriptor for one compute entry point with explicit group layouts.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct ComputePipelineDesc {
+    /// Validated shader module.
+    pub shader: ShaderHandle,
+    /// Layouts in WGSL group order.
+    pub groups: Vec<BindGroupLayoutHandle>,
+    /// Compute entry point.
+    pub entry: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -18,6 +18,10 @@ impl Gpu {
             .render_cache
             .entries()
             .any(|(desc, _)| &desc.shader == handle)
+            || self
+                .compute_cache
+                .entries()
+                .any(|(desc, _)| &desc.shader == handle)
         {
             return Err(GpuError::ResourceInUse("shader"));
         }

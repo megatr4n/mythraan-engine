@@ -154,7 +154,7 @@ impl Gpu {
         .await
     }
 
-    fn pipeline_groups(
+    pub(super) fn pipeline_groups(
         &self,
         groups: &[BindGroupLayoutHandle],
     ) -> Result<Vec<Option<&wgpu::BindGroupLayout>>, GpuError> {

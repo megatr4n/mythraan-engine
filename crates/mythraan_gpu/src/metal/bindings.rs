@@ -119,6 +119,10 @@ impl Gpu {
             .render_cache
             .entries()
             .any(|(desc, _)| desc.groups.contains(handle))
+            || self
+                .compute_cache
+                .entries()
+                .any(|(desc, _)| desc.groups.contains(handle))
         {
             return Err(GpuError::ResourceInUse("bind group layout"));
         }
