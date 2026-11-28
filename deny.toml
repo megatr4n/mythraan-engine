@@ -19,6 +19,62 @@ exceptions = [
 [bans]
 multiple-versions = "deny"
 
+[[bans.skip]]
+crate = "bitflags@=1.3.2"
+reason = "winit via core-graphics and redox_syscall; review on winit update"
+
+[[bans.skip]]
+crate = "block2@=0.5.1"
+reason = "winit's Apple bindings; review on winit update"
+
+[[bans.skip]]
+crate = "jni-sys@=0.3.1"
+reason = "winit via ndk and ndk-sys; review on winit update"
+
+[[bans.skip]]
+crate = "linux-raw-sys@=0.4.15"
+reason = "winit's rustix 0.38; review on winit update"
+
+[[bans.skip]]
+crate = "objc2@=0.5.3"
+reason = "winit's Apple bindings; review on winit update"
+
+[[bans.skip]]
+crate = "objc2-foundation@=0.2.2"
+reason = "winit's Apple bindings; review on winit update"
+
+[[bans.skip]]
+crate = "redox_syscall@=0.4.1"
+reason = "winit's Redox dependency; review on winit update"
+
+[[bans.skip]]
+crate = "redox_syscall@=0.5.18"
+reason = "wgpu via parking_lot_core; review on wgpu update"
+
+[[bans.skip]]
+crate = "rustix@=0.38.44"
+reason = "winit and its calloop; review on winit update"
+
+[[bans.skip]]
+crate = "syn@=2.0.119"
+reason = "winit's JNI and thiserror 1 proc macros; review on winit update"
+
+[[bans.skip]]
+crate = "thiserror@=1.0.69"
+reason = "winit via calloop and ndk; review on winit update"
+
+[[bans.skip]]
+crate = "thiserror-impl@=1.0.69"
+reason = "winit's transitive thiserror 1 proc macro; review on winit update"
+
+[[bans.skip]]
+crate = "windows-sys@=0.52.0"
+reason = "winit's Windows dependency; review on winit update"
+
+[[bans.skip]]
+crate = "windows-sys@=0.61.2"
+reason = "winit via calloop and polling; review on winit update"
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"

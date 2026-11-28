@@ -35,6 +35,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 trybuild = "1.0.122"
 uuid = { version = "1.29.3", default-features = false, features = ["serde"] }
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "metal", "wgsl"] }
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
 
 [patch.crates-io]
 # Carries the upstream pointer-provenance fix until it ships in a compatible release.

@@ -7,3 +7,8 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mythraan_render.workspace = true
+thiserror.workspace = true
+winit.workspace = true
