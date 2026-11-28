@@ -7,3 +7,12 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+default = ["metal"]
+metal = ["dep:raw-window-handle", "dep:thiserror", "dep:wgpu"]
+
+[dependencies]
+raw-window-handle = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }

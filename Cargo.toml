@@ -17,6 +17,7 @@ mythraan_math = { path = "crates/mythraan_math" }
 mythraan_reflect = { path = "crates/mythraan_reflect" }
 mythraan_reflect_derive = { path = "crates/mythraan_reflect_derive" }
 notify = "=8.0.0"
+raw-window-handle = "=0.6.2"
 proc-macro2 = "1.0.107"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 puffin = { version = "0.20.0", default-features = false }
@@ -31,6 +32,7 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 trybuild = "1.0.122"
 uuid = { version = "1.29.3", default-features = false, features = ["serde"] }
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "metal", "wgsl"] }
 
 [patch.crates-io]
 # Carries the upstream pointer-provenance fix until it ships in a compatible release.

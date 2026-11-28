@@ -2,6 +2,11 @@
 
 //! GPU capabilities and backend-independent rendering choices.
 
+#[cfg(feature = "metal")]
+mod metal;
+#[cfg(feature = "metal")]
+pub use metal::{Gpu, GpuError, Surface, WindowHandle};
+
 /// Rendering capabilities reported by the selected adapter.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Capabilities {
