@@ -1,6 +1,9 @@
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use mythraan_render::{PresentMode, Renderer};
+use mythraan_render::{FrameOutcome, PresentMode, Renderer};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
@@ -9,6 +12,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
+const RETRY_DELAY: Duration = Duration::from_millis(16);
 const CLEAR_COLOR: [f64; 4] = [0.04, 0.09, 0.18, 1.0];
 
 /// Runs the native window event loop on the calling main thread.
@@ -57,7 +61,12 @@ impl WindowApp {
             mode,
         ))?;
         eprintln!("drawable={}x{} present={mode:?}", size.width, size.height);
-        Ok(ActiveWindow { window, renderer })
+        Ok(ActiveWindow {
+            window,
+            renderer,
+            occluded: false,
+            retry_at: None,
+        })
     }
 }
 
@@ -85,10 +94,23 @@ impl ApplicationHandler for WindowApp {
         };
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::RedrawRequested => {
-                active.window.pre_present_notify();
-                if let Err(error) = active.renderer.draw(CLEAR_COLOR) {
+            WindowEvent::Resized(size) => {
+                if let Err(error) = active.renderer.resize([size.width, size.height]) {
                     self.fail(event_loop, error);
+                }
+            }
+            WindowEvent::Occluded(occluded) => active.occluded = occluded,
+            WindowEvent::RedrawRequested => {
+                if !active.visible() {
+                    return;
+                }
+                active.window.pre_present_notify();
+                match active.renderer.draw(CLEAR_COLOR) {
+                    Ok(FrameOutcome::Presented) => {}
+                    Ok(FrameOutcome::Deferred | FrameOutcome::Recreated) => {
+                        active.retry_at = Some(Instant::now() + RETRY_DELAY);
+                    }
+                    Err(error) => self.fail(event_loop, error),
                 }
             }
             _ => {}
@@ -97,8 +119,18 @@ impl ApplicationHandler for WindowApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         event_loop.set_control_flow(ControlFlow::Wait);
-        if let Some(active) = &self.active {
-            active.window.request_redraw();
+        if let Some(active) = &mut self.active
+            && active.visible()
+        {
+            match active.retry_at {
+                Some(retry_at) if retry_at > Instant::now() => {
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(retry_at));
+                }
+                _ => {
+                    active.retry_at = None;
+                    active.window.request_redraw();
+                }
+            }
         }
     }
 }
@@ -106,9 +138,20 @@ impl ApplicationHandler for WindowApp {
 struct ActiveWindow {
     window: Arc<Window>,
     renderer: Renderer<Window>,
+    occluded: bool,
+    retry_at: Option<Instant>,
 }
 
-/// Presentation options for the empty frame.
+impl ActiveWindow {
+    fn visible(&self) -> bool {
+        let size = self.window.inner_size();
+        !self.occluded
+            && self.window.is_minimized() != Some(true)
+            && size.width != 0
+            && size.height != 0
+    }
+}
+/// Presentation and sampling options for the empty frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WindowSettings {
     /// Disable display synchronization for measurement.
