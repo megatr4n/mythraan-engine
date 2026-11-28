@@ -87,17 +87,28 @@ impl<T> Slots<T> {
             .as_ref()
     }
 
+    pub(crate) fn replace(&mut self, key: &Key, value: T, after: u64) -> bool {
+        let Some(current) = self.entry_mut(key).and_then(|entry| entry.value.as_mut()) else {
+            return false;
+        };
+        let old = std::mem::replace(current, value);
+        self.retired.push_back((after, old));
+        true
+    }
+
+    fn entry_mut(&mut self, key: &Key) -> Option<&mut Entry<T>> {
+        if !Arc::ptr_eq(&self.owner, &key.owner) {
+            return None;
+        }
+        self.entries
+            .get_mut(key.slot)
+            .filter(|entry| entry.generation == key.generation)
+    }
+
     /// Invalidate the handle immediately. The caller supplies monotonically
     /// increasing retirement serials from the device's submission queue.
     pub(crate) fn retire(&mut self, key: &Key, after: u64) -> bool {
-        if !Arc::ptr_eq(&self.owner, &key.owner) {
-            return false;
-        }
-        let Some(entry) = self
-            .entries
-            .get_mut(key.slot)
-            .filter(|entry| entry.generation == key.generation)
-        else {
+        let Some(entry) = self.entry_mut(key) else {
             return false;
         };
         let Some(value) = entry.value.take() else {
@@ -147,6 +158,24 @@ mod tests {
         assert_eq!(Arc::strong_count(&lifetime), 1);
         assert!(slots.retire(&replacement, 3));
         assert_eq!(Arc::strong_count(&slots.retired.front().unwrap().1.0), 1);
+    }
+
+    #[test]
+    fn replacement_preserves_handle_and_retires_old_value_at_its_fence() {
+        let old = Arc::new(());
+        let new = Arc::new(());
+        let mut slots = Slots::default();
+        let handle = slots.insert(Arc::clone(&old));
+
+        assert!(slots.replace(&handle, Arc::clone(&new), 3));
+        assert!(Arc::ptr_eq(slots.get(&handle).unwrap(), &new));
+        slots.collect(2);
+        assert_eq!(Arc::strong_count(&old), 2);
+        slots.collect(3);
+        assert_eq!(Arc::strong_count(&old), 1);
+
+        assert!(slots.retire(&handle, 4));
+        assert!(!slots.replace(&handle, Arc::clone(&old), 4));
     }
 
     #[test]
