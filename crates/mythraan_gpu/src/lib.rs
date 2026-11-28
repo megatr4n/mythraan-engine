@@ -2,6 +2,8 @@
 
 //! GPU capabilities and backend-independent rendering choices.
 
+#[cfg(any(feature = "metal", test))]
+mod cache;
 mod capabilities;
 #[cfg(feature = "metal")]
 mod metal;
@@ -9,12 +11,14 @@ mod metal;
 mod slots;
 #[cfg(any(feature = "metal", test))]
 mod submissions;
+#[cfg(any(feature = "metal", test))]
+pub use cache::{BindingKind, BindingLayout, Visibility};
 pub use capabilities::{Capabilities, QualityTier};
 #[cfg(feature = "metal")]
 pub use metal::{
-    BufferHandle, BufferKind, BufferUpload, ColorFormat, FrameStatus, FrameTiming, Gpu, GpuError,
-    PresentMode, SamplerHandle, Sampling, ShaderHandle, Surface, TextureHandle, TextureKind,
-    WindowHandle,
+    BindGroupEntry, BindGroupHandle, BindGroupLayoutHandle, Binding, BufferHandle, BufferKind,
+    BufferUpload, ColorFormat, FrameStatus, FrameTiming, Gpu, GpuError, PresentMode, SamplerHandle,
+    Sampling, ShaderHandle, Surface, TextureHandle, TextureKind, WindowHandle,
 };
 #[cfg(any(feature = "metal", test))]
 pub use submissions::FRAMES_IN_FLIGHT;

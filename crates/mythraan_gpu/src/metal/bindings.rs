@@ -1,0 +1,197 @@
+use crate::{BindingKind, BindingLayout, Visibility, cache::LayoutKey, slots::Key};
+
+use super::{BufferHandle, Gpu, GpuError, SamplerHandle, TextureHandle};
+
+/// Identifies a cached bind-group layout.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct BindGroupLayoutHandle(pub(super) Key);
+
+/// Identifies bindings for one shader group.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct BindGroupHandle(pub(super) Key);
+
+/// Resource bound to a shader binding.
+#[derive(Clone, Copy, Debug)]
+pub enum Binding<'a> {
+    /// The entire buffer.
+    Buffer(&'a BufferHandle),
+    /// The texture's sole mip level and layer.
+    Texture(&'a TextureHandle),
+    /// A sampler.
+    Sampler(&'a SamplerHandle),
+}
+
+/// Resource assigned to one binding number.
+#[derive(Clone, Copy, Debug)]
+pub struct BindGroupEntry<'a> {
+    /// The WGSL binding number.
+    pub binding: u32,
+    /// Resource to expose at this binding.
+    pub resource: Binding<'a>,
+}
+
+enum ResolvedBinding<'a> {
+    Buffer(&'a wgpu::Buffer),
+    Texture(wgpu::TextureView),
+    Sampler(&'a wgpu::Sampler),
+}
+
+impl Gpu {
+    /// Returns the shared layout for the given entries.
+    ///
+    /// Entry order does not change layout identity.
+    pub async fn create_bind_group_layout(
+        &mut self,
+        entries: &[BindingLayout],
+    ) -> Result<BindGroupLayoutHandle, GpuError> {
+        self.check_status()?;
+        if entries
+            .iter()
+            .any(|entry| entry.visibility == Visibility::Compute)
+            && !self.capabilities().compute
+        {
+            return Err(GpuError::Unsupported("compute bindings"));
+        }
+        if entries.len() > self.device.limits().max_bindings_per_bind_group as usize {
+            return Err(GpuError::InvalidDescriptor(
+                "too many bindings in a bind group",
+            ));
+        }
+        let key = LayoutKey::new(entries)
+            .ok_or(GpuError::InvalidDescriptor("duplicate binding number"))?;
+        if let Some(handle) = self.layout_cache.get(&key) {
+            return Ok(handle.clone());
+        }
+        let entries: Vec<_> = key.entries().iter().map(backend_layout).collect();
+        let layout = self
+            .checked(|device| {
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: None,
+                    entries: &entries,
+                })
+            })
+            .await?;
+        let handle = BindGroupLayoutHandle(self.layouts.insert(layout));
+        self.layout_cache.insert(key, handle.clone());
+        Ok(handle)
+    }
+
+    /// Creates bindings against an existing layout.
+    pub async fn create_bind_group(
+        &mut self,
+        layout: &BindGroupLayoutHandle,
+        entries: &[BindGroupEntry<'_>],
+    ) -> Result<BindGroupHandle, GpuError> {
+        let layout = self.layout(layout)?;
+        let bindings = entries
+            .iter()
+            .map(|entry| self.resolve_binding(entry.resource))
+            .collect::<Result<Vec<_>, _>>()?;
+        let entries: Vec<_> = entries
+            .iter()
+            .zip(&bindings)
+            .map(|(entry, resolved)| wgpu::BindGroupEntry {
+                binding: entry.binding,
+                resource: match resolved {
+                    ResolvedBinding::Buffer(buffer) => buffer.as_entire_binding(),
+                    ResolvedBinding::Texture(view) => wgpu::BindingResource::TextureView(view),
+                    ResolvedBinding::Sampler(sampler) => wgpu::BindingResource::Sampler(sampler),
+                },
+            })
+            .collect();
+        let group = self
+            .checked(|device| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout,
+                    entries: &entries,
+                })
+            })
+            .await?;
+        Ok(BindGroupHandle(self.bind_groups.insert(group)))
+    }
+
+    /// Invalidates aliases of this cached layout and defers release.
+    pub fn destroy_bind_group_layout(
+        &mut self,
+        handle: &BindGroupLayoutHandle,
+    ) -> Result<(), GpuError> {
+        self.check_status()?;
+        if !self.layouts.retire(&handle.0, self.submissions.latest()) {
+            return Err(GpuError::InvalidHandle("bind group layout"));
+        }
+        self.layout_cache.remove_value(handle);
+        self.collect_retired();
+        Ok(())
+    }
+
+    /// Invalidates a bind group and defers release.
+    pub fn destroy_bind_group(&mut self, handle: &BindGroupHandle) -> Result<(), GpuError> {
+        self.check_status()?;
+        if !self
+            .bind_groups
+            .retire(&handle.0, self.submissions.latest())
+        {
+            return Err(GpuError::InvalidHandle("bind group"));
+        }
+        self.collect_retired();
+        Ok(())
+    }
+
+    pub(super) fn layout(
+        &self,
+        handle: &BindGroupLayoutHandle,
+    ) -> Result<&wgpu::BindGroupLayout, GpuError> {
+        self.layouts
+            .get(&handle.0)
+            .ok_or(GpuError::InvalidHandle("bind group layout"))
+    }
+
+    fn resolve_binding(&self, binding: Binding<'_>) -> Result<ResolvedBinding<'_>, GpuError> {
+        match binding {
+            Binding::Buffer(handle) => self.buffer(handle).map(ResolvedBinding::Buffer),
+            Binding::Texture(handle) => self
+                .textures
+                .get(&handle.0)
+                .map(|texture| ResolvedBinding::Texture(texture.create_view(&Default::default())))
+                .ok_or(GpuError::InvalidHandle("texture")),
+            Binding::Sampler(handle) => self
+                .samplers
+                .get(&handle.0)
+                .map(ResolvedBinding::Sampler)
+                .ok_or(GpuError::InvalidHandle("sampler")),
+        }
+    }
+}
+
+fn backend_layout(entry: &BindingLayout) -> wgpu::BindGroupLayoutEntry {
+    use wgpu::{BindingType as Kind, BufferBindingType as Buffer, ShaderStages};
+    let ty = match entry.kind {
+        BindingKind::Uniform => buffer_layout(Buffer::Uniform),
+        BindingKind::StorageReadOnly => buffer_layout(Buffer::Storage { read_only: true }),
+        BindingKind::StorageReadWrite => buffer_layout(Buffer::Storage { read_only: false }),
+        BindingKind::Texture => Kind::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        BindingKind::Sampler => Kind::Sampler(wgpu::SamplerBindingType::Filtering),
+    };
+    wgpu::BindGroupLayoutEntry {
+        binding: entry.binding,
+        visibility: match entry.visibility {
+            Visibility::Graphics => ShaderStages::VERTEX_FRAGMENT,
+            Visibility::Compute => ShaderStages::COMPUTE,
+        },
+        ty,
+        count: None,
+    }
+}
+
+fn buffer_layout(ty: wgpu::BufferBindingType) -> wgpu::BindingType {
+    wgpu::BindingType::Buffer {
+        ty,
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    }
+}

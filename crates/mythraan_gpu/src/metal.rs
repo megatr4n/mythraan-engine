@@ -10,10 +10,12 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use crate::{Capabilities, FRAMES_IN_FLIGHT, slots::Slots, submissions::Submissions};
 
+mod bindings;
 mod resources;
 mod shaders;
 mod textures;
 mod uploads;
+pub use bindings::{BindGroupEntry, BindGroupHandle, BindGroupLayoutHandle, Binding};
 pub use resources::{BufferHandle, BufferKind};
 pub use shaders::ShaderHandle;
 pub use textures::{ColorFormat, SamplerHandle, Sampling, TextureHandle, TextureKind};
@@ -125,6 +127,9 @@ pub struct Gpu {
     backend_error: Arc<Mutex<Option<String>>>,
     submissions: Submissions<wgpu::SubmissionIndex>,
     buffers: Slots<wgpu::Buffer>,
+    layouts: Slots<wgpu::BindGroupLayout>,
+    bind_groups: Slots<wgpu::BindGroup>,
+    layout_cache: crate::cache::Cache<crate::cache::LayoutKey, BindGroupLayoutHandle>,
     shaders: Slots<wgpu::ShaderModule>,
     textures: Slots<wgpu::Texture>,
     samplers: Slots<wgpu::Sampler>,
@@ -196,6 +201,9 @@ impl Gpu {
             backend_error,
             submissions: Submissions::default(),
             buffers: Slots::default(),
+            layouts: Slots::default(),
+            bind_groups: Slots::default(),
+            layout_cache: crate::cache::Cache::default(),
             shaders: Slots::default(),
             textures: Slots::default(),
             samplers: Slots::default(),
@@ -418,6 +426,8 @@ impl Gpu {
     fn collect_retired(&mut self) {
         let completed = self.submissions.completed();
         self.buffers.collect(completed);
+        self.layouts.collect(completed);
+        self.bind_groups.collect(completed);
         self.shaders.collect(completed);
         self.textures.collect(completed);
         self.samplers.collect(completed);
