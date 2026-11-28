@@ -75,6 +75,16 @@ reason = "winit's Windows dependency; review on winit update"
 crate = "windows-sys@=0.61.2"
 reason = "winit via calloop and polling; review on winit update"
 
+[[bans.deny]]
+crate = "wgpu"
+wrappers = ["mythraan_gpu"]
+reason = "Keep the GPU backend behind mythraan_gpu"
+
+[[bans.deny]]
+crate = "winit"
+wrappers = ["mythraan_runtime"]
+reason = "Keep the window system in mythraan_runtime"
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
