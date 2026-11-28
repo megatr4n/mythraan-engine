@@ -85,6 +85,75 @@ impl Gpu {
         self.finish_upload(serial, encoder)
     }
 
+    /// Uploads all tightly packed pixels of a single-mip color texture.
+    ///
+    /// Channel order follows the texture's format. Staging adds the row
+    /// alignment required by the backend.
+    pub async fn write_texture(
+        &mut self,
+        handle: &super::TextureHandle,
+        bytes: &[u8],
+    ) -> Result<(), GpuError> {
+        let extent = self
+            .textures
+            .get(&handle.0)
+            .ok_or(GpuError::InvalidHandle("texture"))?
+            .size();
+        let row = extent
+            .width
+            .checked_mul(4)
+            .ok_or(GpuError::InvalidDescriptor("texture row size overflow"))?;
+        let pitch = row
+            .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            .ok_or(GpuError::InvalidDescriptor("texture row pitch overflow"))?;
+        let expected = u64::from(row) * u64::from(extent.height);
+        if bytes.len() as u64 != expected {
+            return Err(GpuError::InvalidDescriptor(
+                "texture byte length does not match extent",
+            ));
+        }
+
+        let size = u64::from(pitch) * u64::from(extent.height);
+        let (serial, mut encoder) = self.begin_upload(size).await?;
+        let staging = self.uploads.staging()?;
+        let mut mapped = staging
+            .buffer
+            .get_mapped_range_mut(..)
+            .map_err(|error| GpuError::Backend(error.to_string()))?;
+        for (index, line) in bytes.chunks_exact(row as usize).enumerate() {
+            let offset = index * pitch as usize;
+            let end = offset + line.len();
+            if end > mapped.len() {
+                return Err(GpuError::InvalidDescriptor(
+                    "staging texture write out of bounds",
+                ));
+            }
+            mapped.slice(offset..end).copy_from_slice(line);
+        }
+        drop(mapped);
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging.buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: Some(extent.height),
+                },
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: self
+                    .textures
+                    .get(&handle.0)
+                    .ok_or(GpuError::InvalidHandle("texture"))?,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            extent,
+        );
+        self.finish_upload(serial, encoder)
+    }
+
     pub(super) fn buffer(&self, handle: &BufferHandle) -> Result<&wgpu::Buffer, GpuError> {
         self.buffers
             .get(&handle.0)
