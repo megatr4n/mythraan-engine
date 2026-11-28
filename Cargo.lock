@@ -556,6 +556,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mythraan_gpu"
+version = "0.1.0"
+
+[[package]]
 name = "mythraan_math"
 version = "0.1.0"
 dependencies = [
