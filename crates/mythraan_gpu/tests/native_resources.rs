@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 #![cfg(feature = "metal")]
 
+//! Native tests that require a Metal adapter.
+
 use std::{
     future::Future,
     sync::Arc,
