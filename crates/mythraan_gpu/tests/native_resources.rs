@@ -269,6 +269,78 @@ fn reload_checks_buffer_sizes_for_cached_render_entry_points() -> Result<(), Gpu
     })
 }
 
+#[test]
+#[ignore = "requires a native Metal adapter with compute"]
+fn dispatch_rejects_a_bind_group_after_its_buffer_slot_is_reused() -> Result<(), GpuError> {
+    use mythraan_gpu::{
+        BindGroupEntry, Binding, BindingKind, BindingLayout, ComputePipelineDesc, Visibility,
+    };
+
+    block_on(async {
+        let mut gpu = Gpu::open_headless().await?;
+        let shader = gpu
+            .create_shader(
+                "@group(0) @binding(0) var<storage, read_write> output: u32;\n\
+                 @compute @workgroup_size(1) fn run() { output = 42u; }",
+            )
+            .await?;
+        let layout = gpu
+            .create_bind_group_layout(&[BindingLayout {
+                binding: 0,
+                kind: BindingKind::StorageReadWrite,
+                visibility: Visibility::Compute,
+            }])
+            .await?;
+        let pipeline = gpu
+            .create_compute_pipeline(ComputePipelineDesc {
+                shader,
+                groups: vec![layout.clone()],
+                entry: "run".into(),
+            })
+            .await?;
+        let buffer = gpu.create_buffer(4, BufferKind::Storage).await?;
+        let entries = |buffer| {
+            [BindGroupEntry {
+                binding: 0,
+                resource: Binding::Buffer(buffer),
+            }]
+        };
+        let group = gpu.create_bind_group(&layout, &entries(&buffer)).await?;
+        gpu.dispatch(&pipeline, &[&group], [1, 1, 1])?;
+        gpu.destroy_buffer(&buffer)?;
+        let replacement = gpu.create_buffer(4, BufferKind::Storage).await?;
+
+        assert!(matches!(
+            gpu.write_buffers(&[BufferUpload {
+                buffer: &buffer,
+                offset: 0,
+                bytes: &[0; 4],
+            }])
+            .await,
+            Err(GpuError::InvalidHandle("buffer"))
+        ));
+        let dispatch = gpu.dispatch(&pipeline, &[&group], [1, 1, 1]);
+        assert!(
+            matches!(dispatch, Err(GpuError::InvalidHandle(_))),
+            "dispatch used the old buffer after destruction: {dispatch:?}"
+        );
+
+        gpu.destroy_bind_group(&group)?;
+        let new_group = gpu
+            .create_bind_group(&layout, &entries(&replacement))
+            .await?;
+        assert!(matches!(
+            gpu.dispatch(&pipeline, &[&group], [1, 1, 1]),
+            Err(GpuError::InvalidHandle("bind group"))
+        ));
+        gpu.dispatch(&pipeline, &[&new_group], [1, 1, 1])?;
+        gpu.destroy_bind_group(&new_group)?;
+        gpu.wait_idle()?;
+        assert_eq!(gpu.retired_resource_count(), 0);
+        Ok(())
+    })
+}
+
 fn block_on<F: Future>(future: F) -> F::Output {
     struct ThreadWake(std::thread::Thread);
     impl Wake for ThreadWake {
