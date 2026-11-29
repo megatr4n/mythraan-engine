@@ -2,6 +2,8 @@
 
 //! Rendering operations built on the Mythraan GPU boundary.
 
+#[cfg(test)]
+mod cube_mesh;
 mod renderer;
 #[cfg(feature = "shader-hot-reload")]
 mod shader_watch;
