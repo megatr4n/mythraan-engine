@@ -171,6 +171,26 @@ impl Cube {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) async fn capture(
+        &self,
+        gpu: &mut Gpu,
+        target: &mythraan_gpu::TextureHandle,
+        size: [u32; 2],
+    ) -> Result<Vec<u8>, GpuError> {
+        let depth = self
+            .depth
+            .as_ref()
+            .ok_or(GpuError::InvalidDescriptor("cube capture needs depth"))?;
+        let matrices = self.matrices(size)?;
+        gpu.capture_indexed_rgba8(
+            target,
+            CLEAR_COLOR,
+            self.draw_call(depth, &[&self.vertices], &[&self.group], &matrices),
+        )
+        .await
+    }
+
     fn matrices(&self, [width, height]: [u32; 2]) -> Result<[u8; cube_uniform::SIZE], GpuError> {
         let model = Transform {
             rotation: Quat::from_rotation_y(15.0_f32.to_radians()),

@@ -1,0 +1,212 @@
+use std::{fs, io, path::Path, time::SystemTime};
+
+use mythraan_gpu::{ColorFormat, Gpu, GpuError};
+
+use crate::cube::Cube;
+
+#[path = "golden_compare.rs"]
+mod compare;
+
+const SIZE: [u32; 2] = [96, 96];
+const PIXELS: usize = 96 * 96;
+const HEADER: &[u8] = b"P7\nWIDTH 96\nHEIGHT 96\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n";
+const METADATA: &str = concat!(
+    "format_version=1\n",
+    "scene=cube-r3\n",
+    "width=96\nheight=96\n",
+    "encoding=srgb-rgba8\n",
+    "sample_count=1\n",
+    "tier=0\n",
+    "backend=Metal\n",
+    "adapter=Intel Iris Plus Graphics 640\n",
+);
+
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    use std::{
+        pin::pin,
+        sync::Arc,
+        task::{Context, Poll, Wake, Waker},
+        thread,
+    };
+    struct ThreadWake(thread::Thread);
+    impl Wake for ThreadWake {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(ThreadWake(thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => thread::park(),
+        }
+    }
+}
+
+async fn render(reverse: bool) -> Result<Vec<u8>, GpuError> {
+    let mut gpu = Gpu::open_headless().await?;
+    let target = gpu.create_readback_target(SIZE).await?;
+    let mut cube = Cube::new(&mut gpu, ColorFormat::Rgba8Srgb, reverse).await?;
+    cube.depth = cube.prepare_depth(&mut gpu, SIZE)?;
+    cube.capture(&mut gpu, &target, SIZE).await
+}
+
+fn pam(pixels: &[u8]) -> Vec<u8> {
+    [HEADER, pixels].concat()
+}
+
+fn valid_revision(revision: &str) -> bool {
+    revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn validate_metadata(text: &str) -> io::Result<()> {
+    if text
+        .strip_prefix(METADATA)
+        .and_then(|rest| rest.strip_prefix("renderer_revision="))
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .is_some_and(valid_revision)
+    {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected cube golden metadata",
+        ))
+    }
+}
+
+fn compare_pixels(expected: &[u8], actual: &[u8], label: &str) -> io::Result<()> {
+    if expected.len() != PIXELS * 4 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected cube pixel count",
+        ));
+    }
+    let difference = compare::measure(expected, actual).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "cube golden dimensions differ")
+    })?;
+    if difference.passes(PIXELS) {
+        return Ok(());
+    }
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    let dir = std::env::temp_dir().join(format!(
+        "mythraan-r3-diff-{}-{}",
+        std::process::id(),
+        stamp.as_nanos()
+    ));
+    outside_checkout(
+        dir.parent()
+            .ok_or_else(|| io::Error::other("missing artifact parent"))?,
+    )?;
+    fs::create_dir(&dir)?;
+    fs::write(dir.join("expected.pam"), pam(expected))?;
+    fs::write(dir.join("actual.pam"), pam(actual))?;
+    let diff: Vec<_> = expected
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(actual.as_chunks::<4>().0)
+        .flat_map(|(e, a)| {
+            let d = (0..3).map(|i| e[i].abs_diff(a[i])).max().unwrap_or(0);
+            [
+                d.saturating_mul(16),
+                0,
+                if e[3] == a[3] { 0 } else { 255 },
+                255,
+            ]
+        })
+        .collect();
+    fs::write(dir.join("diff.pam"), pam(&diff))?;
+    Err(io::Error::other(format!(
+        "{label} {difference:?}, artifacts at {}",
+        dir.display()
+    )))
+}
+
+fn outside_checkout(dir: &Path) -> io::Result<()> {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    if dir.canonicalize()?.starts_with(checkout) {
+        return Err(io::Error::other(
+            "golden artifacts must be outside the checkout",
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn cube_matches_golden_in_both_triangle_orders() -> Result<(), Box<dyn std::error::Error>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/r3");
+    validate_metadata(&fs::read_to_string(root.join("cube.meta"))?)?;
+    let reference = fs::read(root.join("cube.pam"))?;
+    let expected = reference
+        .strip_prefix(HEADER)
+        .filter(|bytes| bytes.len() == PIXELS * 4)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid cube PAM reference"))?;
+    let forward = block_on(render(false))?;
+    let reverse = block_on(render(true))?;
+    compare_pixels(expected, &forward, "reference vs forward")?;
+    compare_pixels(expected, &reverse, "reference vs reversed")?;
+    compare_pixels(&forward, &reverse, "forward vs reversed")?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native Metal adapter and an external reference output directory"]
+fn generate_cube_reference() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::var_os("MYTHRAAN_R3_GOLDEN_DIR").ok_or_else(|| {
+        io::Error::other("set MYTHRAAN_R3_GOLDEN_DIR to an existing external directory")
+    })?;
+    let dir = Path::new(&dir);
+    outside_checkout(dir)?;
+    let revision = std::env::var("MYTHRAAN_R3_GOLDEN_REVISION")?;
+    let metadata = format!("{METADATA}renderer_revision={revision}\n");
+    validate_metadata(&metadata)?;
+    let forward = block_on(render(false))?;
+    let reverse = block_on(render(true))?;
+    compare_pixels(&forward, &reverse, "generated triangle order")?;
+    let background = forward
+        .get(..4)
+        .ok_or_else(|| io::Error::other("missing background pixel"))?;
+    let foreground = forward
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| *pixel != background)
+        .count();
+    if !(PIXELS / 50..PIXELS / 2).contains(&foreground) {
+        return Err(
+            io::Error::other(format!("unexpected cube coverage {foreground}/{PIXELS}")).into(),
+        );
+    }
+    fs::write(dir.join("cube.pam"), pam(&forward))?;
+    fs::write(dir.join("cube.meta"), metadata)?;
+    Ok(())
+}
+
+#[cfg(feature = "shader-hot-reload")]
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn rejected_cube_shader_keeps_the_drawable_pipeline() -> Result<(), Box<dyn std::error::Error>> {
+    block_on(async {
+        let mut gpu = Gpu::open_headless().await?;
+        let target = gpu.create_readback_target(SIZE).await?;
+        let mut cube = Cube::new(&mut gpu, ColorFormat::Rgba8Srgb, false).await?;
+        cube.depth = cube.prepare_depth(&mut gpu, SIZE)?;
+        let original = cube.capture(&mut gpu, &target, SIZE).await?;
+        assert!(cube.reload(&mut gpu, "invalid shader").await.is_err());
+        let kept = cube.capture(&mut gpu, &target, SIZE).await?;
+        compare_pixels(&original, &kept, "rejected cube shader")?;
+        let source = cube.active_source.replace("vec3f(0.05)", "vec3f(0.12)");
+        cube.reload(&mut gpu, &source).await?;
+        let updated = cube.capture(&mut gpu, &target, SIZE).await?;
+        assert_ne!(original, updated);
+        Ok(())
+    })
+}

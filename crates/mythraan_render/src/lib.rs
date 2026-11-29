@@ -6,6 +6,8 @@ mod cube;
 mod cube_mesh;
 mod cube_uniform;
 mod depth_key;
+#[cfg(test)]
+mod golden;
 mod renderer;
 #[cfg(feature = "shader-hot-reload")]
 mod shader_watch;
