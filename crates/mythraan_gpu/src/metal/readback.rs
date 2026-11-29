@@ -1,6 +1,6 @@
 use crate::readback_rows::RgbaRows;
 
-use super::{Gpu, GpuError, IndexedDraw, TextureHandle};
+use super::{Gpu, GpuError, IndexedDraw, IndexedPass, TextureHandle};
 
 impl Gpu {
     /// Clears and draws to a readback target, then returns tightly packed RGBA8.
@@ -11,8 +11,27 @@ impl Gpu {
     pub async fn capture_indexed_rgba8(
         &mut self,
         target: &TextureHandle,
-        [r, g, b, a]: [f64; 4],
+        clear: [f64; 4],
         draw: IndexedDraw<'_>,
+    ) -> Result<Vec<u8>, GpuError> {
+        self.capture_indexed_passes_rgba8(
+            target,
+            &[IndexedPass {
+                color: None,
+                clear,
+                draw,
+            }],
+        )
+        .await
+    }
+
+    /// Encodes the indexed passes, reads back the frame output, and waits for completion.
+    ///
+    /// Passes follow the same ordering and upload rules as the window path.
+    pub async fn capture_indexed_passes_rgba8(
+        &mut self,
+        target: &TextureHandle,
+        passes: &[IndexedPass<'_>],
     ) -> Result<Vec<u8>, GpuError> {
         self.check_status()?;
         let texture = self
@@ -57,13 +76,7 @@ impl Gpu {
             .ok_or(GpuError::InvalidHandle("texture"))?;
         let view = texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let staging = self.encode_indexed_frame(
-            &mut encoder,
-            &view,
-            wgpu::Color { r, g, b, a },
-            draw,
-            serial,
-        )?;
+        let staging = self.encode_indexed_frame(&mut encoder, &view, passes, serial)?;
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture,

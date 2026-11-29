@@ -28,7 +28,7 @@ pub use crate::error::{GpuError, PresentMode};
 pub use bindings::{BindGroupEntry, BindGroupHandle, Binding};
 pub use compute::ComputePipelineHandle;
 pub use depth::DepthTextureHandle;
-pub use indexed::IndexedDraw;
+pub use indexed::{IndexedDraw, IndexedPass};
 pub use pipelines::RenderPipelineHandle;
 pub use resources::{BufferHandle, BufferKind};
 pub use textures::{SamplerHandle, Sampling, TextureHandle, TextureKind};
@@ -81,7 +81,7 @@ pub struct SurfaceDraw<'a> {
 
 enum WindowDraw<'a> {
     Linear(SurfaceDraw<'a>),
-    Indexed(IndexedDraw<'a>),
+    Indexed(&'a [IndexedPass<'a>]),
 }
 
 /// A window surface owned independently of its window event loop.
@@ -330,11 +330,32 @@ impl Gpu {
         draw: IndexedDraw<'_>,
         measure_completion: bool,
     ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
+        self.draw_indexed_passes(
+            surface,
+            &[IndexedPass {
+                color: None,
+                clear: color,
+                draw,
+            }],
+            measure_completion,
+        )
+    }
+
+    /// Encodes the given indexed passes in order and presents with one submission.
+    ///
+    /// A pass must target the frame output. At most one pass can provide a
+    /// staged uniform upload, copied before any pass begins.
+    pub fn draw_indexed_passes(
+        &mut self,
+        surface: &mut Surface,
+        passes: &[IndexedPass<'_>],
+        measure_completion: bool,
+    ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
         self.paint::<true>(
             surface,
-            color,
+            [0.0; 4],
             measure_completion,
-            Some(WindowDraw::Indexed(draw)),
+            Some(WindowDraw::Indexed(passes)),
         )
     }
 
@@ -367,14 +388,8 @@ impl Gpu {
         let prepare_start = TIMED.then(Instant::now);
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let staging = if let Some(WindowDraw::Indexed(draw)) = draw {
-            self.encode_indexed_frame(
-                &mut encoder,
-                &view,
-                wgpu::Color { r, g, b, a },
-                draw,
-                serial,
-            )?
+        let staging = if let Some(WindowDraw::Indexed(passes)) = draw {
+            self.encode_indexed_frame(&mut encoder, &view, passes, serial)?
         } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

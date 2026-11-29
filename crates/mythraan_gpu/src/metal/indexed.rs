@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use super::{
     BindGroupHandle, BufferHandle, BufferUpload, DepthTextureHandle, Gpu, GpuError,
-    RenderPipelineHandle,
+    RenderPipelineHandle, TextureHandle,
 };
 
 /// A single triangle-list draw with a 16-bit index buffer and reversed-Z depth.
@@ -23,33 +23,71 @@ pub struct IndexedDraw<'a> {
     pub uniform: Option<BufferUpload<'a>>,
 }
 
+/// One indexed color/depth pass in submission order.
+pub struct IndexedPass<'a> {
+    /// The frame output when absent, or a separate color attachment.
+    pub color: Option<&'a TextureHandle>,
+    /// Linear clear color.
+    pub clear: [f64; 4],
+    /// The indexed draw and its attachments.
+    pub draw: IndexedDraw<'a>,
+}
+
 impl Gpu {
     pub(super) fn encode_indexed_frame(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        color: &wgpu::TextureView,
-        clear: wgpu::Color,
-        draw: IndexedDraw<'_>,
+        output: &wgpu::TextureView,
+        passes: &[IndexedPass<'_>],
         serial: u64,
     ) -> Result<Option<&super::uploads::Staging>, GpuError> {
-        let staging = draw
-            .uniform
-            .as_ref()
+        let mut uniforms = passes.iter().filter_map(|pass| pass.draw.uniform.as_ref());
+        let uniform = uniforms.next();
+        if uniforms.next().is_some() || !passes.iter().any(|pass| pass.color.is_none()) {
+            return Err(GpuError::InvalidDescriptor(
+                "indexed frame needs an output pass and at most one uniform upload",
+            ));
+        }
+        let staging = uniform
             .map(|upload| self.stage_frame_uniform(encoder, serial, upload))
             .transpose()?;
-        self.encode_indexed_draw(encoder, color, clear, draw)?;
+        for pass in passes {
+            let [r, g, b, a] = pass.clear;
+            let target = pass
+                .color
+                .map(|handle| self.color_attachment(handle))
+                .transpose()?;
+            let view = target.as_ref().unwrap_or(output);
+            self.encode_indexed_draw(encoder, view, wgpu::Color { r, g, b, a }, &pass.draw)?;
+        }
         if let Some(staging) = staging {
             staging.schedule_remap(encoder);
         }
         Ok(staging)
     }
 
-    pub(super) fn encode_indexed_draw(
+    fn color_attachment(&self, handle: &TextureHandle) -> Result<wgpu::TextureView, GpuError> {
+        let texture = self
+            .textures
+            .get(&handle.0)
+            .ok_or(GpuError::InvalidHandle("texture"))?;
+        if !texture
+            .usage()
+            .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+        {
+            return Err(GpuError::InvalidDescriptor(
+                "texture is not a color attachment",
+            ));
+        }
+        Ok(texture.create_view(&Default::default()))
+    }
+
+    fn encode_indexed_draw(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         color: &wgpu::TextureView,
         clear: wgpu::Color,
-        draw: IndexedDraw<'_>,
+        draw: &IndexedDraw<'_>,
     ) -> Result<(), GpuError> {
         let depth = self
             .depths
@@ -93,7 +131,7 @@ impl Gpu {
         });
         self.bind_draw_inputs(&mut pass, draw.pipeline, draw.vertex_buffers, draw.groups)?;
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
-        pass.draw_indexed(draw.indices, 0, 0..1);
+        pass.draw_indexed(draw.indices.clone(), 0, 0..1);
         Ok(())
     }
 }

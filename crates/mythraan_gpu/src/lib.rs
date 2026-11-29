@@ -67,8 +67,8 @@ pub use capabilities::{Capabilities, QualityTier};
 pub use metal::{
     BindGroupEntry, BindGroupHandle, Binding, BufferHandle, BufferKind, BufferUpload,
     ComputePipelineHandle, DepthTextureHandle, FrameStatus, FrameTiming, Gpu, GpuError,
-    IndexedDraw, PresentMode, RenderPipelineHandle, SamplerHandle, Sampling, Surface, SurfaceDraw,
-    TextureHandle, TextureKind, WindowHandle,
+    IndexedDraw, IndexedPass, PresentMode, RenderPipelineHandle, SamplerHandle, Sampling, Surface,
+    SurfaceDraw, TextureHandle, TextureKind, WindowHandle,
 };
 #[cfg(any(feature = "metal", test))]
 pub use pipeline_desc::{
