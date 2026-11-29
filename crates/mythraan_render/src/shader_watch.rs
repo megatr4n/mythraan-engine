@@ -52,3 +52,63 @@ impl ShaderWatch {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        path::PathBuf,
+        thread,
+        time::{Instant, SystemTime},
+    };
+
+    use super::*;
+
+    #[test]
+    #[ignore = "requires native filesystem watcher events"]
+    fn restored_file_offers_the_same_unapplied_candidate() -> io::Result<()> {
+        struct TestDir(PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let root = std::env::temp_dir().join(format!(
+            "mythraan-shader-restore-{}-{}",
+            std::process::id(),
+            stamp.as_nanos()
+        ));
+        fs::create_dir(&root)?;
+        let root = TestDir(root);
+        let path = root.0.join(SHADER_FILE);
+        fs::write(&path, "candidate")?;
+        let mut watch = ShaderWatch::new(&root.0)?;
+        assert_eq!(watch.poll("active")?.as_deref(), Some("candidate"));
+
+        fs::remove_file(&path)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match watch.poll("active") {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                result => assert_eq!(result?, None),
+            }
+            assert!(Instant::now() < deadline, "watcher missed the removal");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        fs::write(&path, "candidate")?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while watch.poll("active")?.is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "watcher suppressed the restored file"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+}
