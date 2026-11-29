@@ -1,3 +1,5 @@
+pub(crate) mod adapter;
+mod fake;
 mod reference;
 mod trace;
 
@@ -92,6 +94,7 @@ pub(super) type Reply = Result<Option<Id>, Failure>;
 #[derive(Debug, Eq, PartialEq)]
 pub(super) struct Snapshot {
     pub(super) live: Vec<Id>,
+    pub(super) usable_groups: Vec<Id>,
     pub(super) retired: Result<usize, Failure>,
     pub(super) submitted: u64,
     pub(super) completed: u64,

@@ -86,14 +86,7 @@ impl Model {
                 assert!(self.submitted - completed < 2);
                 self.collect(completed);
                 self.live(pipeline)?;
-                self.live(group)?;
-                let Spec::Group { layout, bindings } = self.spec(group) else {
-                    unreachable!();
-                };
-                self.live(layout)?;
-                for name in bindings {
-                    self.live(name)?;
-                }
+                self.check_group(group)?;
                 self.submitted += 1;
                 Ok(None)
             }
@@ -103,6 +96,18 @@ impl Model {
             }
             Op::Lose => unreachable!(),
         }
+    }
+
+    fn check_group(&self, group: Id) -> Result<(), Failure> {
+        self.live(group)?;
+        let Spec::Group { layout, bindings } = self.spec(group) else {
+            unreachable!();
+        };
+        self.live(layout)?;
+        for name in bindings {
+            self.live(name)?;
+        }
+        Ok(())
     }
 
     fn create(&mut self, name: Id, mut spec: Spec) -> Result<Id, Failure> {
@@ -163,6 +168,15 @@ impl Model {
             live: self
                 .handles()
                 .filter_map(|(id, _, live)| (live && !self.lost).then_some(id))
+                .collect(),
+            usable_groups: self
+                .handles()
+                .filter_map(|(id, spec, _)| {
+                    (!self.lost
+                        && matches!(spec, Spec::Group { .. })
+                        && self.check_group(id).is_ok())
+                    .then_some(id)
+                })
                 .collect(),
             retired: if self.lost {
                 Err(Failure::Lost)
