@@ -209,6 +209,41 @@ mod tests {
 
     #[test]
     #[ignore = "requires a native Metal adapter"]
+    fn stale_sampler_destruction_collects_completed_retirements() -> Result<(), GpuError> {
+        use crate::Sampling;
+
+        block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let sampler = gpu.create_sampler(Sampling::Nearest).await?;
+            let buffer = gpu.create_buffer(4, BufferKind::Vertex).await?;
+            gpu.write_buffers(&[BufferUpload {
+                buffer: &buffer,
+                offset: 0,
+                bytes: &[1, 2, 3, 4],
+            }])
+            .await?;
+            // Enqueue against the tracked fence without racing the GPU to
+            // finish the upload before the first destroy can poll it.
+            assert!(gpu.submissions.completed() < gpu.submissions.latest());
+            assert!(gpu.samplers.retire(&sampler.0, gpu.submissions.latest()));
+            gpu.device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(Duration::from_secs(5)),
+                })
+                .map_err(|error| GpuError::Completion(error.to_string()))?;
+            assert_eq!(gpu.retired_resource_count()?, 1);
+            assert!(matches!(
+                gpu.destroy_sampler(&sampler),
+                Err(GpuError::InvalidHandle("sampler"))
+            ));
+            assert_eq!(gpu.retired_resource_count()?, 0);
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
     fn draw_rejects_destroyed_sampler_and_group_releases_backend_bindings() -> Result<(), GpuError>
     {
         use crate::{
