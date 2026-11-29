@@ -123,6 +123,139 @@ mod tests {
         })
     }
 
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn draw_rejects_destroyed_sampler_and_group_releases_backend_bindings() -> Result<(), GpuError>
+    {
+        use crate::{
+            BindGroupEntry, Binding, BindingKind, BindingLayout, ColorFormat, RenderPipelineDesc,
+            Sampling, SurfaceDraw, TextureKind, Visibility,
+        };
+
+        block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let shader = gpu
+                .create_shader(
+                    "
+                @group(0) @binding(0) var image: texture_2d<f32>;
+                @group(0) @binding(1) var image_sampler: sampler;
+                @vertex fn vs() -> @builtin(position) vec4<f32> {
+                    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+                }
+                @fragment fn fs() -> @location(0) vec4<f32> {
+                    return textureSample(image, image_sampler, vec2<f32>(0.5));
+                }",
+                )
+                .await?;
+            let layout = gpu
+                .create_bind_group_layout(&[
+                    BindingLayout {
+                        binding: 0,
+                        kind: BindingKind::Texture,
+                        visibility: Visibility::Graphics,
+                    },
+                    BindingLayout {
+                        binding: 1,
+                        kind: BindingKind::Sampler,
+                        visibility: Visibility::Graphics,
+                    },
+                ])
+                .await?;
+            let pipeline = gpu
+                .create_render_pipeline(RenderPipelineDesc {
+                    shader,
+                    groups: vec![layout.clone()],
+                    vertex_entry: "vs".into(),
+                    fragment_entry: "fs".into(),
+                    vertex_buffers: vec![],
+                    target: ColorFormat::Rgba8,
+                })
+                .await?;
+            let texture = gpu
+                .create_texture([1, 1], ColorFormat::Rgba8, TextureKind::Sampled)
+                .await?;
+            let sampler = gpu.create_sampler(Sampling::Linear).await?;
+            let group = gpu
+                .create_bind_group(
+                    &layout,
+                    &[
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: Binding::Texture(&texture),
+                        },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: Binding::Sampler(&sampler),
+                        },
+                    ],
+                )
+                .await?;
+            let target = gpu
+                .create_texture([1, 1], ColorFormat::Rgba8, TextureKind::ColorTarget)
+                .await?;
+            let view = gpu
+                .textures
+                .get(&target.0)
+                .unwrap()
+                .create_view(&Default::default());
+            let encode = |gpu: &Gpu| {
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    });
+                    gpu.encode_surface_draw(
+                        &mut pass,
+                        SurfaceDraw {
+                            pipeline: &pipeline,
+                            vertex_buffers: &[],
+                            groups: &[&group],
+                            vertices: 0..3,
+                        },
+                    )?;
+                }
+                let commands = encoder.finish();
+                gpu.check_status()?;
+                Ok::<_, GpuError>(commands)
+            };
+
+            let serial = gpu.prepare_submission()?;
+            let fence = gpu.queue.submit([encode(&gpu)?]);
+            gpu.submissions.record(serial, fence);
+            gpu.check_status()?;
+            gpu.destroy_sampler(&sampler)?;
+            let replacement = gpu.create_sampler(Sampling::Linear).await?;
+            assert!(matches!(
+                encode(&gpu),
+                Err(GpuError::InvalidHandle("sampler"))
+            ));
+
+            let backend_groups = |gpu: &Gpu| {
+                gpu.instance
+                    .generate_report()
+                    .unwrap()
+                    .hub
+                    .bind_groups
+                    .num_kept_from_user
+            };
+            assert_eq!(backend_groups(&gpu), 1);
+            gpu.destroy_bind_group(&group)?;
+            gpu.wait_idle()?;
+            assert_eq!(backend_groups(&gpu), 0);
+            assert_eq!(gpu.retired_resource_count(), 0);
+            gpu.destroy_sampler(&replacement)
+        })
+    }
+
     fn block_on<F: Future>(future: F) -> F::Output {
         struct ThreadWake(thread::Thread);
 
