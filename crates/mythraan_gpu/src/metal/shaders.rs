@@ -82,16 +82,18 @@ impl Gpu {
             .ok_or(GpuError::InvalidHandle("shader"))?;
         let shader = self.compile_shader(source).await?;
         let mut render = Vec::new();
-        for (desc, pipeline) in self
+        for ((desc, depth), pipeline) in self
             .render_cache
             .entries()
-            .filter(|(desc, _)| &desc.shader == handle)
+            .filter(|((desc, _), _)| &desc.shader == handle)
         {
             let current = self
                 .render_pipelines
                 .get(&pipeline.0)
                 .ok_or(GpuError::InvalidHandle("render pipeline"))?;
-            let module = self.build_render_pipeline(desc, &shader.module).await?;
+            let module = self
+                .build_render_pipeline(desc, *depth, &shader.module)
+                .await?;
             let sizes = shader.pipeline_buffer_sizes(&render_stages(desc))?;
             render.push((pipeline.clone(), current.replacement(module, sizes)?));
         }
@@ -132,7 +134,7 @@ impl Gpu {
         if self
             .render_cache
             .entries()
-            .any(|(desc, _)| &desc.shader == handle)
+            .any(|((desc, _), _)| &desc.shader == handle)
             || self
                 .compute_cache
                 .entries()

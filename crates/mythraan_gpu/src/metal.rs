@@ -6,7 +6,8 @@ use std::{
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use crate::{
-    BindGroupLayoutHandle, Capabilities, ComputePipelineDesc, FRAMES_IN_FLIGHT, RenderPipelineDesc,
+    BindGroupLayoutHandle, Capabilities, ComputePipelineDesc, DepthFormat, FRAMES_IN_FLIGHT,
+    RenderPipelineDesc,
     device_status::{DeviceStatus, DeviceStatusError},
     frame_timing::{begin_drawable_wait, measure_diagnostic_completion},
     slots::{Key, Slots},
@@ -97,7 +98,8 @@ pub struct Gpu {
     render_pipelines: Slots<shaders::Pipeline<wgpu::RenderPipeline>>,
     compute_pipelines: Slots<shaders::Pipeline<wgpu::ComputePipeline>>,
     compute_cache: crate::cache::Cache<ComputePipelineDesc, ComputePipelineHandle>,
-    render_cache: crate::cache::Cache<RenderPipelineDesc, RenderPipelineHandle>,
+    render_cache:
+        crate::cache::Cache<(RenderPipelineDesc, Option<DepthFormat>), RenderPipelineHandle>,
     layout_cache: crate::cache::Cache<crate::cache::LayoutKey, BindGroupLayoutHandle>,
     shaders: Slots<shaders::Shader>,
     textures: Slots<wgpu::Texture>,

@@ -171,7 +171,7 @@ impl Gpu {
         if self
             .render_cache
             .entries()
-            .any(|(desc, _)| desc.groups.contains(handle))
+            .any(|((desc, _), _)| desc.groups.contains(handle))
             || self
                 .compute_cache
                 .entries()

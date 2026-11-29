@@ -1,4 +1,4 @@
-use crate::{ColorFormat, RenderPipelineDesc, VertexFormat, slots::Key};
+use crate::{ColorFormat, DepthFormat, RenderPipelineDesc, VertexFormat, slots::Key};
 
 use super::{
     BindGroupLayoutHandle, Gpu, GpuError, Surface, preferred_surface_format, shaders::Pipeline,
@@ -37,24 +37,45 @@ impl Gpu {
     /// Returns a cached triangle-list pipeline or creates and validates it.
     pub async fn create_render_pipeline(
         &mut self,
+        desc: RenderPipelineDesc,
+    ) -> Result<RenderPipelineHandle, GpuError> {
+        self.get_render_pipeline(desc, None).await
+    }
+
+    /// Creates or retrieves a pipeline with writable reversed-Z depth.
+    pub async fn create_render_pipeline_with_depth(
+        &mut self,
+        desc: RenderPipelineDesc,
+        depth: DepthFormat,
+    ) -> Result<RenderPipelineHandle, GpuError> {
+        self.get_render_pipeline(desc, Some(depth)).await
+    }
+
+    async fn get_render_pipeline(
+        &mut self,
         mut desc: RenderPipelineDesc,
+        depth: Option<DepthFormat>,
     ) -> Result<RenderPipelineHandle, GpuError> {
         self.check_status()?;
         desc.canonicalize();
-        if let Some(handle) = self.render_cache.get(&desc) {
+        let key = (desc, depth);
+        if let Some(handle) = self.render_cache.get(&key) {
             self.check_handle_status()?;
             return Ok(handle.clone());
         }
+        let desc = &key.0;
         let shader = self
             .shaders
             .get(&desc.shader.0)
             .ok_or(GpuError::InvalidHandle("shader"))?;
-        let module = self.build_render_pipeline(&desc, &shader.module).await?;
-        let sizes = shader.pipeline_buffer_sizes(&render_stages(&desc))?;
+        let module = self
+            .build_render_pipeline(desc, depth, &shader.module)
+            .await?;
+        let sizes = shader.pipeline_buffer_sizes(&render_stages(desc))?;
         self.check_handle_status()?;
         let handle =
             RenderPipelineHandle(self.render_pipelines.insert(Pipeline::new(module, sizes)));
-        self.render_cache.insert(desc, handle.clone());
+        self.render_cache.insert(key, handle.clone());
         Ok(handle)
     }
 
@@ -73,6 +94,7 @@ impl Gpu {
     pub(super) async fn build_render_pipeline(
         &self,
         desc: &RenderPipelineDesc,
+        depth: Option<DepthFormat>,
         shader: &wgpu::ShaderModule,
     ) -> Result<wgpu::RenderPipeline, GpuError> {
         let limits = self.device.limits();
@@ -142,7 +164,13 @@ impl Gpu {
                     buffers: &buffers,
                 },
                 primitive: Default::default(),
-                depth_stencil: None,
+                depth_stencil: depth.map(|format| wgpu::DepthStencilState {
+                    format: format.backend(),
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
@@ -181,4 +209,45 @@ pub(super) fn render_stages(desc: &RenderPipelineDesc) -> [(wgpu::naga::ShaderSt
         (ShaderStage::Vertex, &desc.vertex_entry),
         (ShaderStage::Fragment, &desc.fragment_entry),
     ]
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+    use crate::model_test::adapter::block_on;
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn depth_is_part_of_pipeline_identity_across_shader_reload() -> Result<(), GpuError> {
+        const SOURCE: &str = "
+            @vertex fn vs() -> @builtin(position) vec4f { return vec4f(1.0); }
+            @fragment fn fs() -> @location(0) vec4f { return vec4f(0.5); }
+        ";
+        block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let shader = gpu.create_shader(SOURCE).await?;
+            let desc = RenderPipelineDesc {
+                shader: shader.clone(),
+                groups: vec![],
+                vertex_entry: "vs".into(),
+                fragment_entry: "fs".into(),
+                vertex_buffers: vec![],
+                target: ColorFormat::Rgba8,
+            };
+            let plain = gpu.create_render_pipeline(desc.clone()).await?;
+            let depth = DepthFormat::Depth32Float;
+            let layered = gpu
+                .create_render_pipeline_with_depth(desc.clone(), depth)
+                .await?;
+            assert_ne!(plain, layered);
+            gpu.replace_shader(&shader, &SOURCE.replace("0.5", "0.6"))
+                .await?;
+            assert_eq!(plain, gpu.create_render_pipeline(desc.clone()).await?);
+            assert_eq!(
+                layered,
+                gpu.create_render_pipeline_with_depth(desc, depth).await?
+            );
+            Ok(())
+        })
+    }
 }
