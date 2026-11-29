@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Opt-in window regression. Add `--cube` after `--ignored` for the cube. Run with `cargo test -p mythraan_runtime --test triangle_startup -- --ignored`.
+//! Opt-in window regression. Add `--cube` or `--cube-lit` after `--ignored` for a cube mode. Run with `cargo test -p mythraan_runtime --test triangle_startup -- --ignored`.
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -27,16 +27,24 @@ fn main() {
 
     type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
+    #[derive(Clone, Copy, Default)]
+    enum Scene {
+        #[default]
+        Triangle,
+        DebugCube,
+        LitCube,
+    }
+
     #[derive(Default)]
     struct Startup {
         active: Option<(Arc<Window>, Renderer<Window>, Instant)>,
         result: Option<TestResult<()>>,
-        cube: bool,
+        scene: Scene,
     }
 
     impl ApplicationHandler for Startup {
         fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-            match open_and_resize(event_loop, self.cube) {
+            match open_and_resize(event_loop, self.scene) {
                 Ok((window, renderer)) => {
                     self.active = Some((window, renderer, Instant::now() + Duration::from_secs(5)));
                 }
@@ -62,7 +70,7 @@ fn main() {
                 Ok(FrameOutcome::Presented) => {
                     #[cfg(feature = "shader-hot-reload")]
                     {
-                        check_shader_reattachment(renderer, self.cube)
+                        check_shader_reattachment(renderer, self.scene)
                     }
                     #[cfg(not(feature = "shader-hot-reload"))]
                     {
@@ -98,16 +106,22 @@ fn main() {
 
     fn open_and_resize(
         event_loop: &ActiveEventLoop,
-        cube: bool,
+        scene: Scene,
     ) -> TestResult<(Arc<Window>, Renderer<Window>)> {
         let window = Arc::new(event_loop.create_window(
             Window::default_attributes().with_inner_size(PhysicalSize::new(64, 64)),
         )?);
         let mut renderer = block_on(async {
-            if cube {
-                Renderer::new_cube(Arc::clone(&window), [0, 64], PresentMode::Vsync).await
-            } else {
-                Renderer::new_triangle(Arc::clone(&window), [0, 64], PresentMode::Vsync).await
+            match scene {
+                Scene::Triangle => {
+                    Renderer::new_triangle(Arc::clone(&window), [0, 64], PresentMode::Vsync).await
+                }
+                Scene::DebugCube => {
+                    Renderer::new_cube(Arc::clone(&window), [0, 64], PresentMode::Vsync).await
+                }
+                Scene::LitCube => {
+                    Renderer::new_lit_cube(Arc::clone(&window), [0, 64], PresentMode::Vsync).await
+                }
             }
         })?;
         if renderer.draw([0.0; 4])? != FrameOutcome::Deferred {
@@ -120,7 +134,7 @@ fn main() {
     #[cfg(feature = "shader-hot-reload")]
     fn check_shader_reattachment(
         renderer: &mut Renderer<Window>,
-        cube: bool,
+        scene: Scene,
     ) -> Result<(), Box<dyn std::error::Error>> {
         use std::{
             fs, io,
@@ -146,21 +160,27 @@ fn main() {
         let original_dir = root.0.join("original");
         fs::create_dir(&modified_dir)?;
         fs::create_dir(&original_dir)?;
-        let (filename, embedded, modified) = if cube {
-            let embedded = include_str!("../../mythraan_render/shaders/cube.wgsl");
-            (
-                "cube.wgsl",
-                embedded,
-                embedded.replace("vec3f(0.05)", "vec3f(0.08)"),
-            )
-        } else {
-            let embedded = include_str!("../../mythraan_render/shaders/triangle.wgsl");
-            (
+        let (filename, embedded, before, after) = match scene {
+            Scene::Triangle => (
                 "triangle.wgsl",
-                embedded,
-                embedded.replace("0.09, 0.80, 0.56", "0.80, 0.09, 0.56"),
-            )
+                include_str!("../../mythraan_render/shaders/triangle.wgsl"),
+                "0.09, 0.80, 0.56",
+                "0.80, 0.09, 0.56",
+            ),
+            Scene::DebugCube => (
+                "cube.wgsl",
+                include_str!("../../mythraan_render/shaders/cube.wgsl"),
+                "vec3f(0.05)",
+                "vec3f(0.08)",
+            ),
+            Scene::LitCube => (
+                "cube_lit.wgsl",
+                include_str!("../../mythraan_render/shaders/cube_lit.wgsl"),
+                "material.base.rgb",
+                "(0.8 * material.base.rgb)",
+            ),
         };
+        let modified = embedded.replace(before, after);
         assert_ne!(embedded, modified);
         fs::write(modified_dir.join(filename), &modified)?;
         fs::write(original_dir.join(filename), embedded)?;
@@ -223,8 +243,13 @@ fn main() {
         }
     }
 
+    let scene = std::env::args().find_map(|arg| match arg.as_str() {
+        "--cube" => Some(Scene::DebugCube),
+        "--cube-lit" => Some(Scene::LitCube),
+        _ => None,
+    });
     let mut test = Startup {
-        cube: std::env::args().any(|arg| arg == "--cube"),
+        scene: scene.unwrap_or_default(),
         ..Default::default()
     };
     EventLoop::new().unwrap().run_app(&mut test).unwrap();

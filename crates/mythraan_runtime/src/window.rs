@@ -73,11 +73,30 @@ pub fn run_cube_watched(
     run_window(settings, measurements, Scene::Cube, Some(directory))
 }
 
+/// Runs the lit cube on a window with an sRGB surface.
+pub fn run_lit_cube(
+    settings: WindowSettings,
+    measurements: MeasurementOptions,
+) -> Result<(), WindowError> {
+    run_window(settings, measurements, Scene::LitCube, None)
+}
+
+/// Runs the lit cube while watching `cube_lit.wgsl` in the supplied directory.
+#[cfg(feature = "shader-hot-reload")]
+pub fn run_lit_cube_watched(
+    settings: WindowSettings,
+    measurements: MeasurementOptions,
+    directory: PathBuf,
+) -> Result<(), WindowError> {
+    run_window(settings, measurements, Scene::LitCube, Some(directory))
+}
+
 #[derive(Clone, Copy)]
 enum Scene {
     Empty,
     Triangle,
     Cube,
+    LitCube,
 }
 
 fn run_window(
@@ -128,7 +147,8 @@ impl WindowApp {
             .with_title(match self.scene {
                 Scene::Empty => "Mythraan",
                 Scene::Triangle => "Mythraan Triangle",
-                Scene::Cube => "Mythraan Cube",
+                Scene::Cube => "Mythraan Cube (Diagnostic)",
+                Scene::LitCube => "Mythraan Cube",
             })
             .with_inner_size(PhysicalSize::new(960, 540));
         let window = event_loop
@@ -147,6 +167,7 @@ impl WindowApp {
                 Scene::Empty => Renderer::new(Arc::clone(&window), extent, mode).await,
                 Scene::Triangle => Renderer::new_triangle(Arc::clone(&window), extent, mode).await,
                 Scene::Cube => Renderer::new_cube(Arc::clone(&window), extent, mode).await,
+                Scene::LitCube => Renderer::new_lit_cube(Arc::clone(&window), extent, mode).await,
             }
         })?;
         #[cfg(feature = "shader-hot-reload")]
@@ -164,7 +185,8 @@ impl WindowApp {
             window,
             renderer,
             occluded: false,
-            cube_input: (matches!(self.scene, Scene::Cube) && !self.settings.benchmark)
+            cube_input: (matches!(self.scene, Scene::Cube | Scene::LitCube)
+                && !self.settings.benchmark)
                 .then(CubeInput::new),
             retry_at: None,
             timing: Timing::new(self.settings.benchmark, self.measurements.trace.clone()),
@@ -386,7 +408,7 @@ pub enum WindowError {
     Trace(#[from] std::io::Error),
     /// The development shader directory could not be watched.
     #[cfg(feature = "shader-hot-reload")]
-    #[error("could not watch triangle shader: {0}")]
+    #[error("could not watch scene shader: {0}")]
     ShaderWatch(#[source] std::io::Error),
     /// The GPU renderer could not complete an operation.
     #[error(transparent)]

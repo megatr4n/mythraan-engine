@@ -12,6 +12,7 @@ fn main() -> std::process::ExitCode {
     let mut shader_directory = None;
     let mut triangle = false;
     let mut cube = false;
+    let mut cube_debug = false;
     let mut arguments = std::env::args_os().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
@@ -25,6 +26,7 @@ fn main() -> std::process::ExitCode {
             }
             Some("--triangle") => triangle = true,
             Some("--cube") => cube = true,
+            Some("--cube-debug") => cube_debug = true,
             Some("--no-vsync") => settings.no_vsync = true,
             Some("--benchmark") => settings.benchmark = true,
             Some("--gpu-timing") => measurements.gpu_completion = true,
@@ -37,7 +39,7 @@ fn main() -> std::process::ExitCode {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: empty_frame [--triangle | --cube] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
+                    "Usage: empty_frame [--triangle | --cube | --cube-debug] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
                 );
                 #[cfg(feature = "shader-hot-reload")]
                 println!(
@@ -51,8 +53,13 @@ fn main() -> std::process::ExitCode {
             }
         }
     }
-    if triangle && cube {
-        eprintln!("Choose one of --triangle and --cube.");
+    if [triangle, cube, cube_debug]
+        .into_iter()
+        .filter(|mode| *mode)
+        .count()
+        > 1
+    {
+        eprintln!("Choose one of --triangle, --cube and --cube-debug.");
         return ExitCode::FAILURE;
     }
     #[cfg(feature = "shader-hot-reload")]
@@ -60,6 +67,15 @@ fn main() -> std::process::ExitCode {
     #[cfg(not(feature = "shader-hot-reload"))]
     let watched = false;
     let result = if cube {
+        let launch_lit = || {
+            #[cfg(feature = "shader-hot-reload")]
+            if let Some(directory) = shader_directory {
+                return mythraan_runtime::run_lit_cube_watched(settings, measurements, directory);
+            }
+            mythraan_runtime::run_lit_cube(settings, measurements)
+        };
+        launch_lit()
+    } else if cube_debug {
         let launch_cube = || {
             #[cfg(feature = "shader-hot-reload")]
             if let Some(directory) = shader_directory {
