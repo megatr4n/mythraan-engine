@@ -224,6 +224,57 @@ fn rejects_larger_bindings_without_replacing_the_pipeline() -> Result<(), GpuErr
 }
 
 #[test]
+#[ignore = "requires a native Metal adapter with compute"]
+fn rejects_growth_after_a_reload_reduced_the_binding_size() -> Result<(), GpuError> {
+    use mythraan_gpu::{
+        BindGroupEntry, Binding, BindingKind, BindingLayout, ComputePipelineDesc, Visibility,
+    };
+
+    block_on(async {
+        let mut gpu = Gpu::open_headless().await?;
+        let small = "@group(0) @binding(0) var<storage, read_write> output: u32;
+            @compute @workgroup_size(1) fn run() { output = 42u; }";
+        let large = small
+            .replace("output: u32", "output: vec4<u32>")
+            .replace("output = 42u", "output = vec4<u32>(42u)");
+        let shader = gpu.create_shader(&large).await?;
+        let layout = gpu
+            .create_bind_group_layout(&[BindingLayout {
+                binding: 0,
+                kind: BindingKind::StorageReadWrite,
+                visibility: Visibility::Compute,
+            }])
+            .await?;
+        let pipeline = gpu
+            .create_compute_pipeline(ComputePipelineDesc {
+                shader: shader.clone(),
+                groups: vec![layout.clone()],
+                entry: "run".into(),
+            })
+            .await?;
+
+        gpu.replace_shader(&shader, small).await?;
+        let buffer = gpu.create_buffer(4, BufferKind::Storage).await?;
+        let group = gpu
+            .create_bind_group(
+                &layout,
+                &[BindGroupEntry {
+                    binding: 0,
+                    resource: Binding::Buffer(&buffer),
+                }],
+            )
+            .await?;
+        gpu.dispatch(&pipeline, &[&group], [1; 3])?;
+        let result = gpu.replace_shader(&shader, &large).await;
+        assert!(
+            matches!(result, Err(GpuError::Backend(message)) if message.contains("minimum from 4 to 16"))
+        );
+        gpu.dispatch(&pipeline, &[&group], [1; 3])?;
+        gpu.wait_idle()
+    })
+}
+
+#[test]
 #[ignore = "requires a native Metal adapter"]
 fn reload_checks_buffer_sizes_for_cached_render_entry_points() -> Result<(), GpuError> {
     use mythraan_gpu::{BindingKind, BindingLayout, RenderPipelineDesc, Visibility};
