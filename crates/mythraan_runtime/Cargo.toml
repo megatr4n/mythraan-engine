@@ -15,3 +15,7 @@ shader-hot-reload = ["mythraan_render/shader-hot-reload"]
 mythraan_render.workspace = true
 thiserror.workspace = true
 winit.workspace = true
+
+[[test]]
+name = "triangle_startup"
+harness = false
