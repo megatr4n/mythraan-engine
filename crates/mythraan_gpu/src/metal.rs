@@ -575,3 +575,34 @@ fn preferred_surface_format(
         .or_else(|| formats.first().copied())
         .ok_or_else(|| GpuError::Surface("adapter has no supported surface formats".into()))
 }
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "run explicitly to reproduce backend names in Debug"]
+    fn debug_keeps_backend_details_out_of_public_errors() {
+        let detail = "FeaturesWGPU(VERTEX_WRITABLE_STORAGE), FeaturesWebGPU(...)";
+        for (variant, error) in [
+            ("Backend", GpuError::Backend(detail.into())),
+            ("NoAdapter", GpuError::NoAdapter(detail.into())),
+            ("Device", GpuError::Device(detail.into())),
+            ("Surface", GpuError::Surface(detail.into())),
+            ("Completion", GpuError::Completion(detail.into())),
+        ] {
+            let debug = format!("{error:?}");
+            assert!(debug.starts_with(variant));
+            assert!(!debug.contains("FeaturesWGPU"), "{debug}");
+            assert!(!debug.contains("FeaturesWebGPU"), "{debug}");
+            assert!(error.to_string().contains(detail));
+        }
+        assert_eq!(
+            format!(
+                "{:?}",
+                GpuError::Unsupported("graphics read/write storage bindings")
+            ),
+            "Unsupported(\"graphics read/write storage bindings\")"
+        );
+    }
+}

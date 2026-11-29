@@ -341,6 +341,32 @@ fn dispatch_rejects_a_bind_group_after_its_buffer_slot_is_reused() -> Result<(),
     })
 }
 
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn unavailable_graphics_storage_reports_the_engine_capability() -> Result<(), GpuError> {
+    use mythraan_gpu::{BindingKind, BindingLayout, Visibility};
+
+    block_on(async {
+        let mut gpu = Gpu::open_headless().await?;
+        let error = gpu
+            .create_bind_group_layout(&[BindingLayout {
+                binding: 0,
+                kind: BindingKind::StorageReadWrite,
+                visibility: Visibility::Graphics,
+            }])
+            .await
+            .expect_err("the device did not enable graphics writable storage");
+        assert!(
+            matches!(
+                error,
+                GpuError::Unsupported("graphics read/write storage bindings")
+            ),
+            "{error:?}"
+        );
+        Ok(())
+    })
+}
+
 fn block_on<F: Future>(future: F) -> F::Output {
     struct ThreadWake(std::thread::Thread);
     impl Wake for ThreadWake {
