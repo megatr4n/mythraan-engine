@@ -69,7 +69,7 @@ impl Gpu {
         if entries
             .iter()
             .any(|entry| entry.visibility == Visibility::Compute)
-            && !self.capabilities().compute
+            && !self.capabilities()?.compute
         {
             return Err(GpuError::Unsupported("compute bindings"));
         }
@@ -81,6 +81,7 @@ impl Gpu {
         let key = LayoutKey::new(entries)
             .ok_or(GpuError::InvalidDescriptor("duplicate binding number"))?;
         if let Some(handle) = self.layout_cache.get(&key) {
+            self.check_handle_status()?;
             return Ok(handle.clone());
         }
         let entries: Vec<_> = key.entries().iter().map(backend_layout).collect();
@@ -92,6 +93,7 @@ impl Gpu {
                 })
             })
             .await?;
+        self.check_handle_status()?;
         let handle = BindGroupLayoutHandle(self.layouts.insert(layout));
         self.layout_cache.insert(key, handle.clone());
         Ok(handle)
@@ -106,6 +108,7 @@ impl Gpu {
         layout: &BindGroupLayoutHandle,
         entries: &[BindGroupEntry<'_>],
     ) -> Result<BindGroupHandle, GpuError> {
+        self.check_status()?;
         let backend_layout = self.layout(layout)?;
         let bindings = entries
             .iter()
@@ -139,6 +142,7 @@ impl Gpu {
                 .map(|entry| entry.resource.dependency())
                 .collect(),
         };
+        self.check_handle_status()?;
         Ok(BindGroupHandle(self.bind_groups.insert(BindGroup {
             inner: group,
             dependencies,
@@ -175,7 +179,6 @@ impl Gpu {
     pub fn destroy_bind_group(&mut self, handle: &BindGroupHandle) -> Result<(), GpuError> {
         self.check_status()?;
         self.poll_submissions()?;
-        self.check_status()?;
         if !self
             .bind_groups
             .retire(&handle.0, self.submissions.latest())

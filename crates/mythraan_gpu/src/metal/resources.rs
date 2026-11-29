@@ -33,6 +33,7 @@ impl Gpu {
         size: u64,
         kind: BufferKind,
     ) -> Result<BufferHandle, GpuError> {
+        self.check_status()?;
         if size == 0 || size > self.device.limits().max_buffer_size {
             return Err(GpuError::InvalidDescriptor(
                 "buffer size outside device limits",
@@ -42,9 +43,9 @@ impl Gpu {
             BufferKind::Vertex => wgpu::BufferUsages::VERTEX,
             BufferKind::Index => wgpu::BufferUsages::INDEX,
             BufferKind::Uniform => wgpu::BufferUsages::UNIFORM,
-            BufferKind::Storage if self.capabilities().compute => wgpu::BufferUsages::STORAGE,
+            BufferKind::Storage if self.capabilities()?.compute => wgpu::BufferUsages::STORAGE,
             BufferKind::Storage => return Err(GpuError::Unsupported("shader storage buffers")),
-            BufferKind::Indirect if self.capabilities().indirect_draw => {
+            BufferKind::Indirect if self.capabilities()?.indirect_draw => {
                 wgpu::BufferUsages::INDIRECT
             }
             BufferKind::Indirect => return Err(GpuError::Unsupported("indirect buffers")),
@@ -59,6 +60,7 @@ impl Gpu {
                 })
             })
             .await?;
+        self.check_handle_status()?;
         Ok(BufferHandle(self.buffers.insert(buffer)))
     }
 
@@ -69,7 +71,6 @@ impl Gpu {
     pub fn destroy_buffer(&mut self, handle: &BufferHandle) -> Result<(), GpuError> {
         self.check_status()?;
         self.poll_submissions()?;
-        self.check_status()?;
         if !self.buffers.retire(&handle.0, self.submissions.latest()) {
             return Err(GpuError::InvalidHandle("buffer"));
         }
@@ -118,7 +119,7 @@ mod tests {
                 let buffer = gpu.create_buffer(4, BufferKind::Vertex).await?;
                 gpu.destroy_buffer(&buffer)?;
             }
-            assert_eq!(gpu.retired_resource_count(), 0);
+            assert_eq!(gpu.retired_resource_count()?, 0);
             Ok(())
         })
     }
@@ -251,7 +252,7 @@ mod tests {
             gpu.destroy_bind_group(&group)?;
             gpu.wait_idle()?;
             assert_eq!(backend_groups(&gpu), 0);
-            assert_eq!(gpu.retired_resource_count(), 0);
+            assert_eq!(gpu.retired_resource_count()?, 0);
             gpu.destroy_sampler(&replacement)
         })
     }

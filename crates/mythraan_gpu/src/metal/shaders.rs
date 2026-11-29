@@ -57,7 +57,9 @@ impl<T> Pipeline<T> {
 impl Gpu {
     /// Validates WGSL and creates a shader module.
     pub async fn create_shader(&mut self, source: &str) -> Result<ShaderHandle, GpuError> {
+        self.check_status()?;
         let shader = self.compile_shader(source).await?;
+        self.check_handle_status()?;
         Ok(ShaderHandle(self.shaders.insert(shader)))
     }
 
@@ -74,6 +76,7 @@ impl Gpu {
         handle: &ShaderHandle,
         source: &str,
     ) -> Result<(), GpuError> {
+        self.check_status()?;
         self.shaders
             .get(&handle.0)
             .ok_or(GpuError::InvalidHandle("shader"))?;
@@ -107,7 +110,7 @@ impl Gpu {
             let sizes = shader.pipeline_buffer_sizes(&stages)?;
             compute.push((pipeline.clone(), current.replacement(module, &sizes)?));
         }
-        self.check_status()?;
+        self.check_handle_status()?;
 
         let fence = self.submissions.latest();
         // The live slots were checked above and this method has exclusive access.

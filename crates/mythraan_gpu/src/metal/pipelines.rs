@@ -9,6 +9,7 @@ pub struct RenderPipelineHandle(pub(super) Key);
 impl Gpu {
     /// Returns the format of a configured surface's color attachment.
     pub fn surface_color_format(&self, surface: &Surface) -> Result<ColorFormat, GpuError> {
+        self.check_status()?;
         self.check_surface(surface)?;
         if !surface.configured {
             return Err(GpuError::UnconfiguredSurface);
@@ -35,6 +36,7 @@ impl Gpu {
         self.check_status()?;
         desc.canonicalize();
         if let Some(handle) = self.render_cache.get(&desc) {
+            self.check_handle_status()?;
             return Ok(handle.clone());
         }
         let shader = self
@@ -43,6 +45,7 @@ impl Gpu {
             .ok_or(GpuError::InvalidHandle("shader"))?;
         let module = self.build_render_pipeline(&desc, &shader.module).await?;
         let sizes = shader.pipeline_buffer_sizes(&render_stages(&desc))?;
+        self.check_handle_status()?;
         let handle =
             RenderPipelineHandle(self.render_pipelines.insert(Pipeline::new(module, sizes)));
         self.render_cache.insert(desc, handle.clone());

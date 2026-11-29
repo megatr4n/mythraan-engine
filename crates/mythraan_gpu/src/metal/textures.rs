@@ -47,6 +47,7 @@ impl Gpu {
         format: ColorFormat,
         kind: TextureKind,
     ) -> Result<TextureHandle, GpuError> {
+        self.check_status()?;
         let maximum = self.device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width > maximum || height > maximum {
             return Err(GpuError::InvalidDescriptor(
@@ -86,6 +87,7 @@ impl Gpu {
                 })
             })
             .await?;
+        self.check_handle_status()?;
         Ok(TextureHandle(self.textures.insert(texture)))
     }
 
@@ -101,6 +103,7 @@ impl Gpu {
 
     /// Creates a clamp-to-edge sampler.
     pub async fn create_sampler(&mut self, sampling: Sampling) -> Result<SamplerHandle, GpuError> {
+        self.check_status()?;
         let filter = match sampling {
             Sampling::Nearest => wgpu::FilterMode::Nearest,
             Sampling::Linear => wgpu::FilterMode::Linear,
@@ -114,6 +117,7 @@ impl Gpu {
                 })
             })
             .await?;
+        self.check_handle_status()?;
         Ok(SamplerHandle(self.samplers.insert(sampler)))
     }
 

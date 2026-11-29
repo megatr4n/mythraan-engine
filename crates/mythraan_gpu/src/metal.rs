@@ -1,8 +1,5 @@
 use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -10,7 +7,9 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use crate::{
     BindGroupLayoutHandle, Capabilities, ComputePipelineDesc, FRAMES_IN_FLIGHT, RenderPipelineDesc,
-    slots::Slots, submissions::Submissions,
+    device_status::{DeviceStatus, DeviceStatusError},
+    slots::Slots,
+    submissions::Submissions,
 };
 
 mod bindings;
@@ -146,8 +145,7 @@ pub struct Gpu {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    device_lost: Arc<AtomicBool>,
-    backend_error: Arc<Mutex<Option<String>>>,
+    status: Arc<DeviceStatus>,
     submissions: Submissions<wgpu::SubmissionIndex>,
     buffers: Slots<wgpu::Buffer>,
     layouts: Slots<wgpu::BindGroupLayout>,
@@ -206,28 +204,21 @@ impl Gpu {
             })
             .await
             .map_err(|error| GpuError::Device(error.to_string()))?;
-        let device_lost = Arc::new(AtomicBool::new(false));
-        let lost = Arc::clone(&device_lost);
-        device.set_device_lost_callback(move |_, _| lost.store(true, Ordering::Relaxed));
-        let backend_error = Arc::new(Mutex::new(None));
-        let error_slot = Arc::clone(&backend_error);
+        let status = Arc::new(DeviceStatus::default());
+        let lost = Arc::clone(&status);
+        device.set_device_lost_callback(move |_, _| lost.mark_lost());
+        let errors = Arc::clone(&status);
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-            let mut slot = error_slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if slot.is_none() {
-                *slot = Some(error.to_string());
-            }
+            errors.report_backend_error(|| error.to_string());
         }));
-        Ok(Self {
+        let gpu = Self {
             instance,
             surface_owner: surface
                 .map_or_else(|| Arc::new(()), |surface| Arc::clone(&surface.owner)),
             adapter,
             device,
             queue,
-            device_lost,
-            backend_error,
+            status,
             submissions: Submissions::default(),
             buffers: Slots::default(),
             layouts: Slots::default(),
@@ -241,21 +232,27 @@ impl Gpu {
             textures: Slots::default(),
             samplers: Slots::default(),
             uploads: uploads::Uploads::default(),
-        })
+        };
+        gpu.check_handle_status()?;
+        Ok(gpu)
     }
 
     /// Returns the capabilities of the selected adapter.
-    pub fn capabilities(&self) -> Capabilities {
+    pub fn capabilities(&self) -> Result<Capabilities, GpuError> {
+        self.check_status()?;
         let flags = self.adapter.get_downlevel_capabilities().flags;
-        Capabilities {
+        Ok(Capabilities {
             compute: flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS),
             indirect_draw: flags.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION),
-        }
+        })
     }
 
     /// Creates a new surface for an existing window and device.
     pub fn create_surface(&self, window: Arc<impl WindowHandle>) -> Result<Surface, GpuError> {
-        Self::surface(&self.instance, Arc::clone(&self.surface_owner), window)
+        self.check_status()?;
+        let surface = Self::surface(&self.instance, Arc::clone(&self.surface_owner), window);
+        self.check_handle_status()?;
+        surface
     }
 
     fn surface(
@@ -288,8 +285,8 @@ impl Gpu {
         [width, height]: [u32; 2],
         mode: PresentMode,
     ) -> Result<(), GpuError> {
-        self.check_surface(surface)?;
         self.check_status()?;
+        self.check_surface(surface)?;
         let maximum = self.device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width > maximum || height > maximum {
             return Err(GpuError::SurfaceExtent(width, height, maximum));
@@ -324,7 +321,7 @@ impl Gpu {
                 desired_maximum_frame_latency: FRAMES_IN_FLIGHT as u32,
             },
         );
-        self.check_status()?;
+        self.poll_device(wgpu::PollType::Poll)?;
         surface.configured = true;
         Ok(())
     }
@@ -373,8 +370,8 @@ impl Gpu {
         measure_completion: bool,
         draw: Option<SurfaceDraw<'_>>,
     ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
-        self.check_surface(surface)?;
         self.check_status()?;
+        self.check_surface(surface)?;
         if !surface.configured {
             return Err(GpuError::UnconfiguredSurface);
         }
@@ -386,7 +383,7 @@ impl Gpu {
             Texture::Suboptimal(frame) => (frame, FrameStatus::Suboptimal),
             Texture::Timeout | Texture::Occluded => return Ok((FrameStatus::Unavailable, None)),
             Texture::Outdated => return Ok((FrameStatus::Outdated, None)),
-            Texture::Lost if self.device_lost.load(Ordering::Relaxed) => {
+            Texture::Lost if self.status.is_lost() => {
                 return Err(GpuError::DeviceLost);
             }
             Texture::Lost => return Ok((FrameStatus::Lost, None)),
@@ -489,27 +486,32 @@ impl Gpu {
     }
 
     fn check_status(&self) -> Result<(), GpuError> {
-        if self.device_lost.load(Ordering::Relaxed) {
+        self.status.check().map_err(|error| match error {
+            DeviceStatusError::Lost => GpuError::DeviceLost,
+            DeviceStatusError::Backend(message) => GpuError::Backend(message),
+        })
+    }
+
+    fn poll_device(&self, poll: wgpu::PollType) -> Result<wgpu::PollStatus, GpuError> {
+        if self.status.is_lost() {
             return Err(GpuError::DeviceLost);
         }
-        let mut slot = self
-            .backend_error
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match slot.take() {
-            Some(error) => Err(GpuError::Backend(error)),
-            None => Ok(()),
-        }
+        let result = self.device.poll(poll);
+        self.check_status()?;
+        result.map_err(|error| GpuError::Completion(error.to_string()))
+    }
+
+    fn check_handle_status(&self) -> Result<(), GpuError> {
+        // wgpu can defer the destruction callback until the next poll.
+        self.poll_device(wgpu::PollType::Poll).map(|_| ())
     }
 
     /// Waits for all submitted work and collects retired resources.
     pub fn wait_idle(&mut self) -> Result<(), GpuError> {
-        let result = self.device.poll(wgpu::PollType::Wait {
+        self.poll_device(wgpu::PollType::Wait {
             submission_index: None,
             timeout: Some(Duration::from_secs(5)),
-        });
-        self.check_status()?;
-        result.map_err(|error| GpuError::Completion(error.to_string()))?;
+        })?;
         self.submissions.finish_all();
         self.collect_retired();
         Ok(())
@@ -519,15 +521,16 @@ impl Gpu {
     ///
     /// This snapshot includes completed objects awaiting collection. It does
     /// not poll the device or count objects still held by other GPU resources.
-    pub fn retired_resource_count(&self) -> usize {
-        self.buffers.retired_count()
+    pub fn retired_resource_count(&self) -> Result<usize, GpuError> {
+        self.check_status()?;
+        Ok(self.buffers.retired_count()
             + self.layouts.retired_count()
             + self.bind_groups.retired_count()
             + self.render_pipelines.retired_count()
             + self.compute_pipelines.retired_count()
             + self.shaders.retired_count()
             + self.textures.retired_count()
-            + self.samplers.retired_count()
+            + self.samplers.retired_count())
     }
 
     fn collect_retired(&mut self) {
@@ -543,12 +546,7 @@ impl Gpu {
     }
 
     fn poll_submissions(&mut self) -> Result<(), GpuError> {
-        if self
-            .device
-            .poll(wgpu::PollType::Poll)
-            .map_err(|error| GpuError::Completion(error.to_string()))?
-            .is_queue_empty()
-        {
+        if self.poll_device(wgpu::PollType::Poll)?.is_queue_empty() {
             self.submissions.finish_all();
         }
         Ok(())
@@ -560,18 +558,15 @@ impl Gpu {
             self.wait_for_submission(oldest)?;
             self.submissions.finish_oldest();
         }
-        self.check_status()?;
         self.collect_retired();
         self.submissions.next().ok_or(GpuError::SubmissionExhausted)
     }
 
     fn wait_for_submission(&self, submission: wgpu::SubmissionIndex) -> Result<(), GpuError> {
-        let result = self.device.poll(wgpu::PollType::Wait {
+        self.poll_device(wgpu::PollType::Wait {
             submission_index: Some(submission),
             timeout: Some(Duration::from_secs(5)),
-        });
-        self.check_status()?;
-        result.map_err(|error| GpuError::Completion(error.to_string()))?;
+        })?;
         Ok(())
     }
 }

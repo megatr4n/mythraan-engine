@@ -32,6 +32,8 @@ mod bind_group_dependencies;
 #[cfg(any(feature = "metal", test))]
 mod cache;
 mod capabilities;
+#[cfg(any(feature = "metal", test))]
+mod device_status;
 #[cfg(feature = "metal")]
 mod metal;
 #[cfg(any(feature = "metal", test))]

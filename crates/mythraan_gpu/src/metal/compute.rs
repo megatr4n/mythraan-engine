@@ -13,10 +13,11 @@ impl Gpu {
         desc: ComputePipelineDesc,
     ) -> Result<ComputePipelineHandle, GpuError> {
         self.check_status()?;
-        if !self.capabilities().compute {
+        if !self.capabilities()?.compute {
             return Err(GpuError::Unsupported("compute shaders"));
         }
         if let Some(handle) = self.compute_cache.get(&desc) {
+            self.check_handle_status()?;
             return Ok(handle.clone());
         }
         let shader = self
@@ -26,6 +27,7 @@ impl Gpu {
         let module = self.build_compute_pipeline(&desc, &shader.module).await?;
         let stages = [(wgpu::naga::ShaderStage::Compute, desc.entry.as_str())];
         let sizes = shader.pipeline_buffer_sizes(&stages)?;
+        self.check_handle_status()?;
         let handle =
             ComputePipelineHandle(self.compute_pipelines.insert(Pipeline::new(module, sizes)));
         self.compute_cache.insert(desc, handle.clone());

@@ -336,7 +336,7 @@ fn dispatch_rejects_a_bind_group_after_its_buffer_slot_is_reused() -> Result<(),
         gpu.dispatch(&pipeline, &[&new_group], [1, 1, 1])?;
         gpu.destroy_bind_group(&new_group)?;
         gpu.wait_idle()?;
-        assert_eq!(gpu.retired_resource_count(), 0);
+        assert_eq!(gpu.retired_resource_count()?, 0);
         Ok(())
     })
 }

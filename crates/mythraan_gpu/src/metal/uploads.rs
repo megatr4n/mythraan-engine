@@ -36,6 +36,7 @@ impl Gpu {
     /// It grows the staging capacity on demand and may wait for the previous
     /// upload to remap it. The bytes can be reused after this call returns.
     pub async fn write_buffers(&mut self, uploads: &[BufferUpload<'_>]) -> Result<(), GpuError> {
+        self.check_status()?;
         let mut size = 0u64;
         for upload in uploads {
             let buffer = self.buffer(upload.buffer)?;
@@ -94,6 +95,7 @@ impl Gpu {
         handle: &super::TextureHandle,
         bytes: &[u8],
     ) -> Result<(), GpuError> {
+        self.check_status()?;
         let extent = self
             .textures
             .get(&handle.0)
