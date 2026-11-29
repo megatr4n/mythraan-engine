@@ -8,6 +8,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use crate::{
     BindGroupLayoutHandle, Capabilities, ComputePipelineDesc, FRAMES_IN_FLIGHT, RenderPipelineDesc,
     device_status::{DeviceStatus, DeviceStatusError},
+    frame_timing::begin_drawable_wait,
     slots::Slots,
     submissions::Submissions,
 };
@@ -50,7 +51,7 @@ pub enum FrameStatus {
 /// CPU-side durations for the three contiguous phases of a presented frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FrameTiming {
-    /// Elapsed time in drawable acquisition.
+    /// Elapsed time preparing the submission queue and acquiring the drawable.
     pub drawable_wait: Duration,
     /// Elapsed time creating the view and encoding and finishing commands.
     pub command_preparation: Duration,
@@ -310,9 +311,9 @@ impl Gpu {
         if !surface.configured {
             return Err(GpuError::UnconfiguredSurface);
         }
-        let serial = self.prepare_submission()?;
+        let (serial, acquire_start) =
+            begin_drawable_wait::<TIMED, _, _>(Instant::now, || self.prepare_submission())?;
         use wgpu::CurrentSurfaceTexture as Texture;
-        let acquire_start = TIMED.then(Instant::now);
         let (frame, status) = match surface.inner.get_current_texture() {
             Texture::Success(frame) => (frame, FrameStatus::Presented),
             Texture::Suboptimal(frame) => (frame, FrameStatus::Suboptimal),

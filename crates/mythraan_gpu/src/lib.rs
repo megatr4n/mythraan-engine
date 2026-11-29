@@ -44,6 +44,8 @@ mod capabilities;
 mod device_status;
 #[cfg(feature = "metal")]
 mod error;
+#[cfg(any(feature = "metal", test))]
+mod frame_timing;
 #[cfg(feature = "metal")]
 mod metal;
 #[cfg(any(feature = "metal", test))]
