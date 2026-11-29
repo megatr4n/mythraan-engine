@@ -72,7 +72,7 @@ pub(crate) struct TextureDesc {
 }
 
 impl TextureDesc {
-    fn dimensions(self, drawable: [u32; 2]) -> [u32; 2] {
+    pub(crate) fn dimensions(self, drawable: [u32; 2]) -> [u32; 2] {
         match self.extent {
             Extent::Fixed(size) => size,
             Extent::Drawable => drawable,
@@ -250,3 +250,5 @@ impl Graph {
 mod compile;
 
 mod plan;
+pub(crate) use plan::Plan;
+pub(crate) mod frame;

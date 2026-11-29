@@ -2,7 +2,10 @@ use std::{fs, io, path::Path, time::SystemTime};
 
 use mythraan_gpu::{ColorFormat, Gpu, GpuError};
 
-use crate::cube::{Cube, CubeMode};
+use crate::{
+    cube::{Cube, CubeMode},
+    graph::TextureUse,
+};
 
 #[path = "golden_compare.rs"]
 mod compare;
@@ -49,7 +52,7 @@ async fn render(mode: CubeMode, reverse: bool) -> Result<Vec<u8>, GpuError> {
     let mut gpu = Gpu::open_headless().await?;
     let target = gpu.create_readback_target(SIZE).await?;
     let mut cube = Cube::new(&mut gpu, ColorFormat::Rgba8Srgb, reverse, mode).await?;
-    cube.depth = cube.prepare_depth(&mut gpu, SIZE)?;
+    cube.graph = cube.prepare_graph(&mut gpu, SIZE, TextureUse::COPY_SRC)?;
     cube.capture(&mut gpu, &target, SIZE).await
 }
 
@@ -242,7 +245,7 @@ fn rejected_cube_shader_keeps_the_drawable_pipeline() -> Result<(), Box<dyn std:
         let mut gpu = Gpu::open_headless().await?;
         let target = gpu.create_readback_target(SIZE).await?;
         let mut cube = Cube::new(&mut gpu, ColorFormat::Rgba8Srgb, false, CubeMode::Debug).await?;
-        cube.depth = cube.prepare_depth(&mut gpu, SIZE)?;
+        cube.graph = cube.prepare_graph(&mut gpu, SIZE, TextureUse::COPY_SRC)?;
         let original = cube.capture(&mut gpu, &target, SIZE).await?;
         assert!(cube.reload(&mut gpu, "invalid shader").await.is_err());
         let kept = cube.capture(&mut gpu, &target, SIZE).await?;
@@ -285,7 +288,7 @@ fn rejected_lit_material_binding_keeps_the_drawable_pipeline()
         let mut gpu = Gpu::open_headless().await?;
         let target = gpu.create_readback_target(SIZE).await?;
         let mut cube = Cube::new(&mut gpu, ColorFormat::Rgba8Srgb, false, CubeMode::Lit).await?;
-        cube.depth = cube.prepare_depth(&mut gpu, SIZE)?;
+        cube.graph = cube.prepare_graph(&mut gpu, SIZE, TextureUse::COPY_SRC)?;
         let original = cube.capture(&mut gpu, &target, SIZE).await?;
         let active = cube.active_source.clone();
         let incompatible = active.replace("var<uniform> material", "var<storage, read> material");

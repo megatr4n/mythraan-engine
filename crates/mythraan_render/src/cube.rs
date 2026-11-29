@@ -1,8 +1,8 @@
 use mythraan_gpu::{
     BindGroupEntry, BindGroupHandle, Binding, BindingKind, BindingLayout, BufferHandle, BufferKind,
     BufferUpload, ColorFormat, DepthTextureHandle, FrameStatus, FrameTiming, Gpu, GpuError,
-    IndexedDraw, RenderPipelineDesc, RenderPipelineHandle, Surface, VertexAttribute, VertexFormat,
-    VertexLayout, Visibility,
+    IndexedDraw, IndexedPass, RenderPipelineDesc, RenderPipelineHandle, Surface, VertexAttribute,
+    VertexFormat, VertexLayout, Visibility,
 };
 use mythraan_math::{
     camera::{Camera, reversed_perspective},
@@ -10,7 +10,13 @@ use mythraan_math::{
     transform::Transform,
 };
 
-use crate::{cube_lighting, cube_mesh, cube_uniform, depth_key::DepthKey};
+use crate::{
+    cube_lighting, cube_mesh, cube_uniform,
+    graph::{
+        Desc, Format, Origin, Plan, Store, TextureUse,
+        frame::{DEPTH_FORMAT, FrameKey},
+    },
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum CubeMode {
@@ -70,9 +76,10 @@ impl FrameUniform {
     }
 }
 
-pub(crate) struct DepthAttachment {
-    pub(crate) key: DepthKey,
-    pub(crate) handle: DepthTextureHandle,
+pub(crate) struct CubeGraph {
+    key: FrameKey,
+    plan: Plan,
+    pub(crate) depth: DepthTextureHandle,
 }
 
 pub(crate) struct Cube {
@@ -88,7 +95,8 @@ pub(crate) struct Cube {
     group: BindGroupHandle,
     lit: Option<Lit>,
     camera: Camera,
-    pub(crate) depth: Option<DepthAttachment>,
+    target: ColorFormat,
+    pub(crate) graph: Option<CubeGraph>,
 }
 
 impl Cube {
@@ -167,7 +175,7 @@ impl Cube {
                     }],
                     target,
                 },
-                DepthKey::FORMAT,
+                DEPTH_FORMAT,
             )
             .await?;
         let vertex_bytes = cube_mesh::vertex_bytes();
@@ -219,7 +227,8 @@ impl Cube {
             group,
             lit,
             camera,
-            depth: None,
+            target,
+            graph: None,
         })
     }
 
@@ -235,17 +244,69 @@ impl Cube {
             .step(Vec2::from_array(movement), Vec2::from_array(look), seconds);
     }
 
-    pub(crate) fn prepare_depth(
+    pub(crate) fn prepare_graph(
         &self,
         gpu: &mut Gpu,
         size: [u32; 2],
-    ) -> Result<Option<DepthAttachment>, GpuError> {
-        let previous = self.depth.as_ref().map(|depth| depth.key);
-        let Some(key) = DepthKey::replacement(previous, size) else {
-            return Ok(None);
+        output: TextureUse,
+    ) -> Result<Option<CubeGraph>, GpuError> {
+        let key = FrameKey {
+            size,
+            target: self.target,
+            output,
         };
-        let handle = gpu.create_depth_texture(size, key.format)?;
-        Ok(Some(DepthAttachment { key, handle }))
+        key.replace_with(self.graph.as_ref().map(|graph| graph.key), |key| {
+            let frame_bytes = if self.lit.is_some() {
+                cube_uniform::LIT_SIZE
+            } else {
+                cube_uniform::SIZE
+            };
+            let plan = key
+                .compile_cube(
+                    [
+                        cube_mesh::VERTEX_BYTES as u64,
+                        u64::from(cube_mesh::INDEX_COUNT) * 2,
+                        frame_bytes as u64,
+                    ],
+                    self.lit
+                        .as_ref()
+                        .map(|_| cube_uniform::MATERIAL_SIZE as u64),
+                )
+                .map_err(|_| GpuError::InvalidDescriptor("invalid cube render graph"))?;
+            let unsupported = || GpuError::InvalidDescriptor("unsupported cube graph pass");
+            let mut attachment = None;
+            plan.visit(|index, pass| {
+                let [color, depth] = pass.writes.as_slice() else {
+                    return Err(unsupported());
+                };
+                let color = plan
+                    .resource_at(color.access, index)
+                    .ok_or_else(unsupported)?;
+                let z = plan
+                    .resource_at(depth.access, index)
+                    .ok_or_else(unsupported)?;
+                let Desc::Texture(desc) = z.desc else {
+                    return Err(unsupported());
+                };
+                let Format::Depth(format) = desc.format else {
+                    return Err(unsupported());
+                };
+                if attachment.is_some()
+                    || color.origin != Origin::Output
+                    || z.origin != Origin::Transient
+                    || desc.samples != 1
+                    || desc.usage != TextureUse::DEPTH
+                    || depth.store != Store::Discard
+                {
+                    return Err(unsupported());
+                }
+                attachment = Some((desc.dimensions(key.size), format));
+                Ok(())
+            })?;
+            let (extent, format) = attachment.ok_or_else(unsupported)?;
+            let depth = gpu.create_depth_texture(extent, format)?;
+            Ok(CubeGraph { key, plan, depth })
+        })
     }
 
     pub(crate) fn draw(
@@ -254,20 +315,12 @@ impl Cube {
         surface: &mut Surface,
         measure_completion: bool,
     ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
-        let depth = self.depth.as_ref().ok_or(GpuError::UnconfiguredSurface)?;
-        let uniform = self.frame_uniform(depth.key.size)?;
+        let graph = self.graph.as_ref().ok_or(GpuError::UnconfiguredSurface)?;
+        let uniform = self.frame_uniform(graph.key.size)?;
         let (groups, count) = self.bind_groups();
-        gpu.draw_indexed_surface(
-            surface,
-            self.mode.clear_color(),
-            self.draw_call(
-                depth,
-                &[&self.vertices],
-                &groups[..count],
-                uniform.as_bytes(),
-            ),
-            measure_completion,
-        )
+        let vertices = [&self.vertices];
+        let pass = self.graph_pass(graph, &vertices, &groups[..count], uniform.as_bytes())?;
+        gpu.draw_indexed_passes(surface, &[pass], measure_completion)
     }
 
     #[cfg(test)]
@@ -277,23 +330,18 @@ impl Cube {
         target: &mythraan_gpu::TextureHandle,
         size: [u32; 2],
     ) -> Result<Vec<u8>, GpuError> {
-        let depth = self
-            .depth
+        let graph = self
+            .graph
             .as_ref()
-            .ok_or(GpuError::InvalidDescriptor("cube capture needs depth"))?;
+            .filter(|graph| graph.key.size == size && graph.key.output == TextureUse::COPY_SRC)
+            .ok_or(GpuError::InvalidDescriptor(
+                "cube capture needs an offscreen graph",
+            ))?;
         let uniform = self.frame_uniform(size)?;
         let (groups, count) = self.bind_groups();
-        gpu.capture_indexed_rgba8(
-            target,
-            self.mode.clear_color(),
-            self.draw_call(
-                depth,
-                &[&self.vertices],
-                &groups[..count],
-                uniform.as_bytes(),
-            ),
-        )
-        .await
+        let vertices = [&self.vertices];
+        let pass = self.graph_pass(graph, &vertices, &groups[..count], uniform.as_bytes())?;
+        gpu.capture_indexed_passes_rgba8(target, &[pass]).await
     }
 
     fn bind_groups(&self) -> ([&BindGroupHandle; 2], usize) {
@@ -323,25 +371,38 @@ impl Cube {
         Ok([model, self.camera.view(), projection])
     }
 
-    fn draw_call<'a>(
+    fn graph_pass<'a>(
         &'a self,
-        depth: &'a DepthAttachment,
+        graph: &'a CubeGraph,
         vertices: &'a [&'a BufferHandle],
         groups: &'a [&'a BindGroupHandle],
         matrices: &'a [u8],
-    ) -> IndexedDraw<'a> {
-        IndexedDraw {
-            pipeline: &self.pipeline,
-            vertex_buffers: vertices,
-            groups,
-            index_buffer: &self.indices,
-            indices: 0..cube_mesh::INDEX_COUNT,
-            depth: &depth.handle,
-            uniform: Some(BufferUpload {
-                buffer: &self.uniform,
-                offset: 0,
-                bytes: matrices,
-            }),
-        }
+    ) -> Result<IndexedPass<'a>, GpuError> {
+        let mut scratch = [None];
+        graph.plan.encode_into(
+            &mut scratch,
+            GpuError::InvalidDescriptor("one cube pass is required"),
+            |_| {
+                Ok(Some(IndexedPass {
+                    color: None,
+                    clear: self.mode.clear_color(),
+                    draw: IndexedDraw {
+                        pipeline: &self.pipeline,
+                        vertex_buffers: vertices,
+                        groups,
+                        index_buffer: &self.indices,
+                        indices: 0..cube_mesh::INDEX_COUNT,
+                        depth: &graph.depth,
+                        uniform: Some(BufferUpload {
+                            buffer: &self.uniform,
+                            offset: 0,
+                            bytes: matrices,
+                        }),
+                    },
+                }))
+            },
+        )?;
+        let [pass] = scratch;
+        pass.ok_or(GpuError::InvalidDescriptor("cube pass was not encoded"))
     }
 }

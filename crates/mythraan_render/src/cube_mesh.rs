@@ -2,6 +2,7 @@ use mythraan_math::glam::Vec3;
 
 pub(crate) const VERTEX_STRIDE: u64 = 32;
 pub(crate) const INDEX_COUNT: u32 = 36;
+pub(crate) const VERTEX_BYTES: usize = VERTEX_COUNT * VERTEX_STRIDE as usize;
 const VERTEX_COUNT: usize = 24;
 
 struct Vertex {
@@ -36,8 +37,8 @@ fn indices() -> [u16; INDEX_COUNT as usize] {
     std::array::from_fn(|i| (i / 6 * 4) as u16 + quad[i % 6])
 }
 
-pub(crate) fn vertex_bytes() -> [u8; VERTEX_COUNT * VERTEX_STRIDE as usize] {
-    let mut bytes = [0; VERTEX_COUNT * VERTEX_STRIDE as usize];
+pub(crate) fn vertex_bytes() -> [u8; VERTEX_BYTES] {
+    let mut bytes = [0; VERTEX_BYTES];
     let values = vertices().into_iter().flat_map(|vertex| {
         vertex
             .position

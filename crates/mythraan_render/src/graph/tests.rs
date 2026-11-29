@@ -247,6 +247,16 @@ fn culls_unused_depth_and_tracks_shadow_main_and_present_uses() {
     })
     .unwrap();
     assert_eq!(visits, [(0, "shadow"), (1, "main")]);
+    let mut commands = [""; 2];
+    plan.encode_into(&mut commands, "wrong capacity", |pass| Ok(pass.name))
+        .unwrap();
+    assert_eq!(commands, ["shadow", "main"]);
+    assert_eq!(
+        plan.encode_into(&mut commands[..1], "wrong capacity", |_| panic!(
+            "encoded partial plan"
+        )),
+        Err("wrong capacity")
+    );
     for pass in 0..=1 {
         assert_eq!(plan.resource_at(read(shadow), pass).unwrap().name, "shadow");
         assert!(plan.resource_at(read(unused), pass).is_none());

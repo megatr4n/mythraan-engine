@@ -4,6 +4,7 @@ use mythraan_gpu::{FrameStatus, FrameTiming, Gpu, GpuError, PresentMode, Surface
 
 use crate::{
     cube::{Cube, CubeMode},
+    graph::TextureUse,
     triangle::Triangle,
 };
 
@@ -195,20 +196,20 @@ impl<W: WindowHandle> Renderer<W> {
             return Ok(());
         }
         let replacement = match &self.cube {
-            Some(cube) => cube.prepare_depth(&mut self.gpu, size)?,
+            Some(cube) => cube.prepare_graph(&mut self.gpu, size, TextureUse::PRESENT)?,
             None => None,
         };
         if let Err(error) = self.configure(size) {
-            if let Some(depth) = replacement {
-                let _ = self.gpu.destroy_depth_texture(&depth.handle);
+            if let Some(graph) = replacement {
+                let _ = self.gpu.destroy_depth_texture(&graph.depth);
             }
             return Err(error);
         }
         self.size = size;
-        if let (Some(cube), Some(depth)) = (&mut self.cube, replacement)
-            && let Some(old) = cube.depth.replace(depth)
+        if let (Some(cube), Some(graph)) = (&mut self.cube, replacement)
+            && let Some(old) = cube.graph.replace(graph)
         {
-            self.gpu.destroy_depth_texture(&old.handle)?;
+            self.gpu.destroy_depth_texture(&old.depth)?;
         }
         Ok(())
     }
