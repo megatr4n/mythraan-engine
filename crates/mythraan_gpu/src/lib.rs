@@ -23,9 +23,17 @@
 //! # Failure and recovery
 //!
 //! GPU validation, unsupported capabilities and stale handles are reported
-//! as errors. A lost surface can be recreated with the same device. After
-//! device loss, open a new `Gpu` and rebuild all resources. Handles from the
-//! prior device are invalid on the replacement.
+//! as errors. A lost surface can be recreated with the same device.
+//!
+//! Once wgpu reports device loss, operations on that `Gpu` return
+//! `GpuError::DeviceLost`. Existing handles cannot be used with the lost
+//! device or a replacement. Drop the old device, open a new one, and rebuild
+//! its resources and surfaces to get new handles.
+//!
+//! Handle creation polls for pending loss notifications. wgpu can delay
+//! the notification for deliberate backend destruction until queued work
+//! finishes. In the pinned wgpu 30.0.2, some errors from `Device::poll`
+//! panic inside wgpu, so a panic-free recovery cannot be guaranteed.
 
 #[cfg(any(feature = "metal", test))]
 mod bind_group_dependencies;

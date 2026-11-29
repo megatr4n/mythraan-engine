@@ -282,6 +282,68 @@ mod tests {
         })
     }
 
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn cached_handles_and_public_operations_report_device_loss() -> Result<(), GpuError> {
+        use raw_window_handle::{
+            DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
+        };
+
+        struct UnavailableWindow;
+
+        impl HasWindowHandle for UnavailableWindow {
+            fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+                panic!("check device loss before accessing the window");
+            }
+        }
+
+        impl HasDisplayHandle for UnavailableWindow {
+            fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+                panic!("check device loss before accessing the display");
+            }
+        }
+
+        block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let layout = gpu.create_bind_group_layout(&[]).await?;
+            let buffer = gpu.create_buffer(4, BufferKind::Vertex).await?;
+            gpu.destroy_buffer(&buffer)?;
+
+            gpu.device.destroy();
+            assert!(matches!(
+                gpu.create_bind_group_layout(&[]).await,
+                Err(GpuError::DeviceLost)
+            ));
+            assert!(matches!(gpu.capabilities(), Err(GpuError::DeviceLost)));
+            assert!(matches!(
+                gpu.retired_resource_count(),
+                Err(GpuError::DeviceLost)
+            ));
+            assert!(matches!(
+                gpu.create_surface(Arc::new(UnavailableWindow)),
+                Err(GpuError::DeviceLost)
+            ));
+            assert!(matches!(
+                gpu.create_buffer(0, BufferKind::Vertex).await,
+                Err(GpuError::DeviceLost)
+            ));
+            assert!(matches!(
+                gpu.write_buffers(&[BufferUpload {
+                    buffer: &buffer,
+                    offset: 0,
+                    bytes: &[0; 4]
+                }])
+                .await,
+                Err(GpuError::DeviceLost)
+            ));
+            assert!(matches!(
+                gpu.create_bind_group(&layout, &[]).await,
+                Err(GpuError::DeviceLost)
+            ));
+            Ok(())
+        })
+    }
+
     fn block_on<F: Future>(future: F) -> F::Output {
         struct ThreadWake(thread::Thread);
 
