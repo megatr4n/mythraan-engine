@@ -75,3 +75,6 @@ pub use pipeline_desc::{
 };
 #[cfg(any(feature = "metal", test))]
 pub use submissions::FRAMES_IN_FLIGHT;
+
+#[cfg(test)]
+mod model_test;
