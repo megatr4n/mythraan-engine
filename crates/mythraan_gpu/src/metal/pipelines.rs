@@ -1,6 +1,6 @@
 use crate::{ColorFormat, RenderPipelineDesc, VertexFormat, slots::Key};
 
-use super::{BindGroupLayoutHandle, Gpu, GpuError, Surface};
+use super::{BindGroupLayoutHandle, Gpu, GpuError, Surface, shaders::Pipeline};
 
 /// Identifies a cached render pipeline.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -41,8 +41,10 @@ impl Gpu {
             .shaders
             .get(&desc.shader.0)
             .ok_or(GpuError::InvalidHandle("shader"))?;
-        let value = self.build_render_pipeline(&desc, shader).await?;
-        let handle = RenderPipelineHandle(self.render_pipelines.insert(value));
+        let module = self.build_render_pipeline(&desc, &shader.module).await?;
+        let sizes = shader.pipeline_buffer_sizes(&render_stages(&desc))?;
+        let handle =
+            RenderPipelineHandle(self.render_pipelines.insert(Pipeline::new(module, sizes)));
         self.render_cache.insert(desc, handle.clone());
         Ok(handle)
     }
@@ -167,4 +169,12 @@ impl Gpu {
             .map(|handle| self.layout(handle).map(Some))
             .collect()
     }
+}
+
+pub(super) fn render_stages(desc: &RenderPipelineDesc) -> [(wgpu::naga::ShaderStage, &str); 2] {
+    use wgpu::naga::ShaderStage;
+    [
+        (ShaderStage::Vertex, &desc.vertex_entry),
+        (ShaderStage::Fragment, &desc.fragment_entry),
+    ]
 }

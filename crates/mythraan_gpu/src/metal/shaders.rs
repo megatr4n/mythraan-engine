@@ -1,6 +1,58 @@
-use crate::ShaderHandle;
+use wgpu::naga::{self, ShaderStage};
 
-use super::{Gpu, GpuError};
+use crate::{ShaderHandle, shader_interface::BufferSizes};
+
+use super::{Gpu, GpuError, pipelines::render_stages};
+
+pub(super) struct Shader {
+    pub(super) module: wgpu::ShaderModule,
+    buffer_sizes: Vec<(ShaderStage, String, BufferSizes)>,
+}
+
+impl Shader {
+    pub(super) fn pipeline_buffer_sizes(
+        &self,
+        stages: &[(ShaderStage, &str)],
+    ) -> Result<BufferSizes, GpuError> {
+        let mut sizes = BufferSizes::default();
+        for &(stage, name) in stages {
+            let (_, _, stage_sizes) = self
+                .buffer_sizes
+                .iter()
+                .find(|(entry_stage, entry_name, _)| *entry_stage == stage && entry_name == name)
+                .ok_or_else(|| GpuError::Backend(format!("missing shader entry point {name}")))?;
+            sizes.include_stage(stage_sizes);
+        }
+        Ok(sizes)
+    }
+}
+
+pub(super) struct Pipeline<T> {
+    pub(super) inner: T,
+    original_sizes: BufferSizes,
+}
+
+impl<T> Pipeline<T> {
+    pub(super) fn new(inner: T, original_sizes: BufferSizes) -> Self {
+        Self {
+            inner,
+            original_sizes,
+        }
+    }
+
+    fn replacement(&self, module: T, sizes: &BufferSizes) -> Result<Self, GpuError> {
+        // The explicit layouts leave minimum buffer sizes to draw/dispatch
+        // validation. Preserve the requirements of the original pipeline.
+        if let Some(((group, binding), original, required)) =
+            sizes.increase_over(&self.original_sizes)
+        {
+            return Err(GpuError::Backend(format!(
+                "shader replacement increases group {group} binding {binding} minimum from {original} to {required} bytes"
+            )));
+        }
+        Ok(Self::new(module, self.original_sizes.clone()))
+    }
+}
 
 impl Gpu {
     /// Validates WGSL and creates a shader module.
@@ -13,7 +65,10 @@ impl Gpu {
     ///
     /// The shader and pipeline handles retain their identities. Compilation
     /// and validation finish before publishing any replacement. Errors leave
-    /// all live resources unchanged. Old objects retire after their last fence.
+    /// all live resources unchanged. A replacement must fit the existing
+    /// layouts and cannot require a larger buffer than the original pipeline
+    /// at any binding, including bindings originally unused. Old objects
+    /// retire after their last fence.
     pub async fn replace_shader(
         &mut self,
         handle: &ShaderHandle,
@@ -29,13 +84,13 @@ impl Gpu {
             .entries()
             .filter(|(desc, _)| &desc.shader == handle)
         {
-            self.render_pipelines
+            let current = self
+                .render_pipelines
                 .get(&pipeline.0)
                 .ok_or(GpuError::InvalidHandle("render pipeline"))?;
-            render.push((
-                pipeline.clone(),
-                self.build_render_pipeline(desc, &shader).await?,
-            ));
+            let module = self.build_render_pipeline(desc, &shader.module).await?;
+            let sizes = shader.pipeline_buffer_sizes(&render_stages(desc))?;
+            render.push((pipeline.clone(), current.replacement(module, &sizes)?));
         }
         let mut compute = Vec::new();
         for (desc, pipeline) in self
@@ -43,13 +98,14 @@ impl Gpu {
             .entries()
             .filter(|(desc, _)| &desc.shader == handle)
         {
-            self.compute_pipelines
+            let current = self
+                .compute_pipelines
                 .get(&pipeline.0)
                 .ok_or(GpuError::InvalidHandle("compute pipeline"))?;
-            compute.push((
-                pipeline.clone(),
-                self.build_compute_pipeline(desc, &shader).await?,
-            ));
+            let module = self.build_compute_pipeline(desc, &shader.module).await?;
+            let stages = [(ShaderStage::Compute, desc.entry.as_str())];
+            let sizes = shader.pipeline_buffer_sizes(&stages)?;
+            compute.push((pipeline.clone(), current.replacement(module, &sizes)?));
         }
         self.check_status()?;
 
@@ -89,16 +145,60 @@ impl Gpu {
         Ok(())
     }
 
-    pub(super) async fn compile_shader(
-        &self,
-        source: &str,
-    ) -> Result<wgpu::ShaderModule, GpuError> {
-        self.checked(|device| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: None,
-                source: wgpu::ShaderSource::Wgsl(source.into()),
+    async fn compile_shader(&self, source: &str) -> Result<Shader, GpuError> {
+        let module = self
+            .checked(|device| {
+                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: None,
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                })
             })
+            .await?;
+        let buffer_sizes = reflect_buffer_sizes(source)?;
+        Ok(Shader {
+            module,
+            buffer_sizes,
         })
-        .await
     }
+}
+
+fn reflect_buffer_sizes(source: &str) -> Result<Vec<(ShaderStage, String, BufferSizes)>, GpuError> {
+    // wgpu validates WGSL against device capabilities first. This second pass
+    // reads entry point usage and type sizes through its existing Naga frontend.
+    let mut options = naga::front::wgsl::Options::new();
+    options.capabilities = naga::valid::Capabilities::all();
+    let module = naga::front::wgsl::Frontend::new_with_options(options)
+        .parse(source)
+        .map_err(|error| GpuError::Backend(error.emit_to_string(source)))?;
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .map_err(|error| GpuError::Backend(error.emit_to_string(source)))?;
+
+    let mut entries = Vec::with_capacity(module.entry_points.len());
+    for (index, entry) in module.entry_points.iter().enumerate() {
+        let usage = info.get_entry_point(index);
+        let mut buffer_sizes = BufferSizes::default();
+        for (handle, global) in module.global_variables.iter() {
+            if let Some(binding) = global.binding
+                && !usage[handle].is_empty()
+                && matches!(
+                    global.space,
+                    naga::AddressSpace::Uniform | naga::AddressSpace::Storage { .. }
+                )
+            {
+                let size = module.types[global.ty]
+                    .inner
+                    .try_size(module.to_ctx())
+                    .ok_or(GpuError::InvalidDescriptor(
+                        "shader buffer type is too large",
+                    ))?;
+                buffer_sizes.include(binding.group, binding.binding, size);
+            }
+        }
+        entries.push((entry.stage, entry.name.clone(), buffer_sizes));
+    }
+    Ok(entries)
 }

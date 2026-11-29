@@ -1,6 +1,6 @@
 use crate::{ComputePipelineDesc, slots::Key};
 
-use super::{BindGroupHandle, Gpu, GpuError};
+use super::{BindGroupHandle, Gpu, GpuError, shaders::Pipeline};
 
 /// Identifies a cached compute pipeline.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -23,8 +23,11 @@ impl Gpu {
             .shaders
             .get(&desc.shader.0)
             .ok_or(GpuError::InvalidHandle("shader"))?;
-        let value = self.build_compute_pipeline(&desc, shader).await?;
-        let handle = ComputePipelineHandle(self.compute_pipelines.insert(value));
+        let module = self.build_compute_pipeline(&desc, &shader.module).await?;
+        let stages = [(wgpu::naga::ShaderStage::Compute, desc.entry.as_str())];
+        let sizes = shader.pipeline_buffer_sizes(&stages)?;
+        let handle =
+            ComputePipelineHandle(self.compute_pipelines.insert(Pipeline::new(module, sizes)));
         self.compute_cache.insert(desc, handle.clone());
         Ok(handle)
     }
@@ -72,7 +75,7 @@ impl Gpu {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(pipeline);
+            pass.set_pipeline(&pipeline.inner);
             for (index, group) in groups.iter().enumerate() {
                 let group = self
                     .bind_groups

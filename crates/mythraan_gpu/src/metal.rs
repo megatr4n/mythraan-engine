@@ -152,12 +152,12 @@ pub struct Gpu {
     buffers: Slots<wgpu::Buffer>,
     layouts: Slots<wgpu::BindGroupLayout>,
     bind_groups: Slots<wgpu::BindGroup>,
-    render_pipelines: Slots<wgpu::RenderPipeline>,
-    compute_pipelines: Slots<wgpu::ComputePipeline>,
+    render_pipelines: Slots<shaders::Pipeline<wgpu::RenderPipeline>>,
+    compute_pipelines: Slots<shaders::Pipeline<wgpu::ComputePipeline>>,
     compute_cache: crate::cache::Cache<ComputePipelineDesc, ComputePipelineHandle>,
     render_cache: crate::cache::Cache<RenderPipelineDesc, RenderPipelineHandle>,
     layout_cache: crate::cache::Cache<crate::cache::LayoutKey, BindGroupLayoutHandle>,
-    shaders: Slots<wgpu::ShaderModule>,
+    shaders: Slots<shaders::Shader>,
     textures: Slots<wgpu::Texture>,
     samplers: Slots<wgpu::Sampler>,
     uploads: uploads::Uploads,
@@ -459,7 +459,7 @@ impl Gpu {
             .render_pipelines
             .get(&draw.pipeline.0)
             .ok_or(GpuError::InvalidHandle("render pipeline"))?;
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(&pipeline.inner);
         for (slot, handle) in draw.vertex_buffers.iter().enumerate() {
             let buffer = self.buffer(handle)?;
             pass.set_vertex_buffer(slot as u32, buffer.slice(..));

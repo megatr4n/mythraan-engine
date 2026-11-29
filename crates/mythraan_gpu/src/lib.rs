@@ -35,6 +35,8 @@ mod metal;
 #[cfg(any(feature = "metal", test))]
 mod pipeline_desc;
 #[cfg(any(feature = "metal", test))]
+mod shader_interface;
+#[cfg(any(feature = "metal", test))]
 mod slots;
 #[cfg(any(feature = "metal", test))]
 mod submissions;
