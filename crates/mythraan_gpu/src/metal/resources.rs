@@ -125,6 +125,95 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a native Metal adapter with compute"]
+    fn destroying_each_resource_refreshes_completed_work() -> Result<(), GpuError> {
+        use crate::{ColorFormat, ComputePipelineDesc, RenderPipelineDesc, Sampling, TextureKind};
+
+        block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let uploaded = gpu.create_buffer(4, BufferKind::Vertex).await?;
+            let mut retained = Vec::new();
+            for kind in [
+                "buffer",
+                "sampler",
+                "texture",
+                "bind group",
+                "layout",
+                "render pipeline",
+                "compute pipeline",
+                "shader module",
+                "shader replacement",
+            ] {
+                let source = "
+                    @compute @workgroup_size(1) fn cs() {}
+                    @vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
+                    @fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }";
+                let buffer = gpu.create_buffer(4, BufferKind::Vertex).await?;
+                let sampler = gpu.create_sampler(Sampling::Nearest).await?;
+                let texture = gpu
+                    .create_texture([1, 1], ColorFormat::Rgba8, TextureKind::Sampled)
+                    .await?;
+                let layout = gpu.create_bind_group_layout(&[]).await?;
+                let group = gpu.create_bind_group(&layout, &[]).await?;
+                let shader = gpu.create_shader(source).await?;
+                let render = gpu
+                    .create_render_pipeline(RenderPipelineDesc {
+                        shader: shader.clone(),
+                        groups: vec![],
+                        vertex_entry: "vs".into(),
+                        fragment_entry: "fs".into(),
+                        vertex_buffers: vec![],
+                        target: ColorFormat::Rgba8,
+                    })
+                    .await?;
+                let compute = gpu
+                    .create_compute_pipeline(ComputePipelineDesc {
+                        shader: shader.clone(),
+                        groups: vec![],
+                        entry: "cs".into(),
+                    })
+                    .await?;
+                let standalone = gpu.create_shader(source).await?;
+
+                gpu.write_buffers(&[BufferUpload {
+                    buffer: &uploaded,
+                    offset: 0,
+                    bytes: &[1, 2, 3, 4],
+                }])
+                .await?;
+                gpu.device
+                    .poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: Some(Duration::from_secs(5)),
+                    })
+                    .map_err(|error| GpuError::Completion(error.to_string()))?;
+                assert!(gpu.submissions.completed() < gpu.submissions.latest());
+                match kind {
+                    "buffer" => gpu.destroy_buffer(&buffer)?,
+                    "sampler" => gpu.destroy_sampler(&sampler)?,
+                    "texture" => gpu.destroy_texture(&texture)?,
+                    "bind group" => gpu.destroy_bind_group(&group)?,
+                    "layout" => gpu.destroy_bind_group_layout(&layout)?,
+                    "render pipeline" => gpu.destroy_render_pipeline(&render)?,
+                    "compute pipeline" => gpu.destroy_compute_pipeline(&compute)?,
+                    "shader module" => gpu.destroy_shader(&standalone)?,
+                    "shader replacement" => gpu.replace_shader(&shader, source).await?,
+                    _ => unreachable!(),
+                }
+                let count = gpu.retired_resource_count()?;
+                if count != 0 {
+                    retained.push((kind, count));
+                }
+            }
+            assert!(
+                retained.is_empty(),
+                "idle retirements retained: {retained:?}"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
     #[ignore = "requires a native Metal adapter"]
     fn draw_rejects_destroyed_sampler_and_group_releases_backend_bindings() -> Result<(), GpuError>
     {
