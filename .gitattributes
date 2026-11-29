@@ -31,3 +31,7 @@
 /tests/*/references/**/*.flac lfs
 /tests/*/references/**/*.ttf lfs
 /tests/*/references/**/*.otf lfs
+
+# Keep the R3 image raster and its versioned header byte-for-byte.
+/crates/mythraan_render/tests/data/r3/*.pam binary
+/crates/mythraan_render/tests/data/r3/*.meta text eol=lf
