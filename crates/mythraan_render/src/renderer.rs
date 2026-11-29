@@ -46,6 +46,8 @@ impl<W: WindowHandle> Renderer<W> {
     }
 
     /// Opens a renderer that draws the verification triangle.
+    ///
+    /// A zero-sized drawable waits for the first nonzero resize before presenting.
     pub async fn new_triangle(
         window: Arc<W>,
         size: [u32; 2],

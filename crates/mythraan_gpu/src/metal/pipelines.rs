@@ -1,24 +1,30 @@
 use crate::{ColorFormat, RenderPipelineDesc, VertexFormat, slots::Key};
 
-use super::{BindGroupLayoutHandle, Gpu, GpuError, Surface, shaders::Pipeline};
+use super::{
+    BindGroupLayoutHandle, Gpu, GpuError, Surface, preferred_surface_format, shaders::Pipeline,
+};
 
 /// Identifies a cached render pipeline.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct RenderPipelineHandle(pub(super) Key);
 
 impl Gpu {
-    /// Returns the format of a configured surface's color attachment.
+    /// Returns the surface's color format.
+    ///
+    /// For an unconfigured surface, returns the format that configuration
+    /// would select. This allows pipeline creation while the drawable is zero-sized.
     pub fn surface_color_format(&self, surface: &Surface) -> Result<ColorFormat, GpuError> {
         self.check_status()?;
         self.check_surface(surface)?;
-        if !surface.configured {
-            return Err(GpuError::UnconfiguredSurface);
-        }
-        let format = surface
-            .inner
-            .get_configuration()
-            .ok_or(GpuError::UnconfiguredSurface)?
-            .format;
+        let format = if surface.configured {
+            surface
+                .inner
+                .get_configuration()
+                .ok_or(GpuError::UnconfiguredSurface)?
+                .format
+        } else {
+            preferred_surface_format(&surface.inner.get_capabilities(&self.adapter).formats)?
+        };
         match format {
             wgpu::TextureFormat::Rgba8Unorm => Ok(ColorFormat::Rgba8),
             wgpu::TextureFormat::Rgba8UnormSrgb => Ok(ColorFormat::Rgba8Srgb),

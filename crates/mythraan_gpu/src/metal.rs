@@ -299,13 +299,7 @@ impl Gpu {
         if !caps.present_modes.contains(&present_mode) {
             return Err(GpuError::PresentMode(mode));
         }
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(wgpu::TextureFormat::is_srgb)
-            .or_else(|| caps.formats.first().copied())
-            .ok_or_else(|| GpuError::Surface("adapter has no supported surface formats".into()))?;
+        let format = preferred_surface_format(&caps.formats)?;
         surface.configured = false;
         surface.inner.configure(
             &self.device,
@@ -569,4 +563,15 @@ impl Gpu {
         })?;
         Ok(())
     }
+}
+
+fn preferred_surface_format(
+    formats: &[wgpu::TextureFormat],
+) -> Result<wgpu::TextureFormat, GpuError> {
+    formats
+        .iter()
+        .copied()
+        .find(wgpu::TextureFormat::is_srgb)
+        .or_else(|| formats.first().copied())
+        .ok_or_else(|| GpuError::Surface("adapter has no supported surface formats".into()))
 }
