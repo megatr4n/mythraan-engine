@@ -72,3 +72,69 @@ impl Gpu {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        future::Future,
+        sync::Arc,
+        task::{Context, Poll, Wake, Waker},
+        thread,
+        time::Duration,
+    };
+
+    use super::*;
+    use crate::BufferUpload;
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn buffer_churn_drains_retirements_without_wait_idle() -> Result<(), GpuError> {
+        block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let uploaded = gpu.create_buffer(4, BufferKind::Vertex).await?;
+            gpu.write_buffers(&[BufferUpload {
+                buffer: &uploaded,
+                offset: 0,
+                bytes: &[1, 2, 3, 4],
+            }])
+            .await?;
+
+            // Let the backend finish without advancing the wrapper's completion frontier.
+            gpu.device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(Duration::from_secs(5)),
+                })
+                .map_err(|error| GpuError::Completion(error.to_string()))?;
+            assert!(gpu.submissions.completed() < gpu.submissions.latest());
+            // No further uploads, draws or wrapper waits.
+            gpu.destroy_buffer(&uploaded)?;
+            for _ in 0..32 {
+                let buffer = gpu.create_buffer(4, BufferKind::Vertex).await?;
+                gpu.destroy_buffer(&buffer)?;
+            }
+            assert_eq!(gpu.buffers.retired_count(), 0);
+            Ok(())
+        })
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        struct ThreadWake(thread::Thread);
+
+        impl Wake for ThreadWake {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+
+        let waker = Waker::from(Arc::new(ThreadWake(thread::current())));
+        let mut context = Context::from_waker(&waker);
+        let mut future = std::pin::pin!(future);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                Poll::Ready(output) => return output,
+                Poll::Pending => thread::park(),
+            }
+        }
+    }
+}

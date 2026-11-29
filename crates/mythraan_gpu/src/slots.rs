@@ -122,6 +122,11 @@ impl<T> Slots<T> {
         true
     }
 
+    #[cfg(test)]
+    pub(crate) fn retired_count(&self) -> usize {
+        self.retired.len()
+    }
+
     pub(crate) fn collect(&mut self, completed: u64) {
         while self
             .retired
@@ -146,6 +151,7 @@ mod tests {
         let original = slots.insert(Resource(lifetime.clone()));
         assert_eq!(Arc::strong_count(&lifetime), 2);
         assert!(slots.retire(&original, 2));
+        assert_eq!(slots.retired_count(), 1);
         let replacement = slots.insert(Resource(Arc::new(())));
         assert_eq!(original.slot, replacement.slot);
         assert_eq!(original.generation + 1, replacement.generation);
@@ -153,8 +159,10 @@ mod tests {
         assert!(slots.get(&replacement).is_some());
         assert!(!slots.retire(&original, 2));
         slots.collect(1);
+        assert_eq!(slots.retired_count(), 1);
         assert_eq!(Arc::strong_count(&lifetime), 2);
         slots.collect(2);
+        assert_eq!(slots.retired_count(), 0);
         assert_eq!(Arc::strong_count(&lifetime), 1);
         assert!(slots.retire(&replacement, 3));
         assert_eq!(Arc::strong_count(&slots.retired.front().unwrap().1.0), 1);
