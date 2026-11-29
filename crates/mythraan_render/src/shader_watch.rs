@@ -7,21 +7,21 @@ use mythraan_core::{
 
 mod source;
 
-const SHADER_FILE: &str = "triangle.wgsl";
-
 pub(crate) struct ShaderWatch {
     files: FileWatcher,
     vfs: DirVfs,
+    file: &'static str,
     last_candidate: Option<String>,
     initial_read: bool,
 }
 
 impl ShaderWatch {
-    pub(crate) fn new(directory: &Path) -> io::Result<Self> {
+    pub(crate) fn new(directory: &Path, file: &'static str) -> io::Result<Self> {
         Ok(Self {
             files: FileWatcher::watch(directory, Duration::from_millis(60))
                 .map_err(io::Error::other)?,
             vfs: DirVfs::new(directory)?,
+            file,
             last_candidate: None,
             initial_read: true,
         })
@@ -36,7 +36,7 @@ impl ShaderWatch {
             Ok(events) => {
                 let changed = events
                     .iter()
-                    .any(|event| event.path == Path::new(SHADER_FILE));
+                    .any(|event| event.path == Path::new(self.file));
                 if changed {
                     // Removal and restoration can arrive as one modification.
                     self.clear_attempt();
@@ -52,7 +52,7 @@ impl ShaderWatch {
         source::read_candidate(
             &mut self.last_candidate,
             active_source,
-            self.vfs.read(SHADER_FILE),
+            self.vfs.read(self.file),
         )
     }
 }
@@ -98,9 +98,10 @@ mod tests {
         ));
         fs::create_dir(&root)?;
         let root = TestDir(root);
-        let path = root.0.join(SHADER_FILE);
+        let file = "cube.wgsl";
+        let path = root.0.join(file);
         fs::write(&path, "candidate")?;
-        let mut watch = ShaderWatch::new(&root.0)?;
+        let mut watch = ShaderWatch::new(&root.0, file)?;
         assert_eq!(watch.poll("active")?.as_deref(), Some("candidate"));
 
         fs::remove_file(&path)?;

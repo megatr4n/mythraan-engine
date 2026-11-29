@@ -21,6 +21,10 @@ pub(crate) struct DepthAttachment {
 }
 
 pub(crate) struct Cube {
+    #[cfg(feature = "shader-hot-reload")]
+    shader: mythraan_gpu::ShaderHandle,
+    #[cfg(feature = "shader-hot-reload")]
+    pub(crate) active_source: String,
     pipeline: RenderPipelineHandle,
     vertices: BufferHandle,
     indices: BufferHandle,
@@ -49,7 +53,7 @@ impl Cube {
         let pipeline = gpu
             .create_render_pipeline_with_depth(
                 RenderPipelineDesc {
-                    shader,
+                    shader: shader.clone(),
                     groups: vec![layout.clone()],
                     vertex_entry: "vertex_main".into(),
                     fragment_entry: "fragment_main".into(),
@@ -112,6 +116,10 @@ impl Cube {
         ])
         .await?;
         Ok(Self {
+            #[cfg(feature = "shader-hot-reload")]
+            shader,
+            #[cfg(feature = "shader-hot-reload")]
+            active_source: CUBE_WGSL.into(),
             pipeline,
             vertices,
             indices,
@@ -120,6 +128,13 @@ impl Cube {
             camera,
             depth: None,
         })
+    }
+
+    #[cfg(feature = "shader-hot-reload")]
+    pub(crate) async fn reload(&mut self, gpu: &mut Gpu, source: &str) -> Result<(), GpuError> {
+        gpu.replace_shader(&self.shader, source).await?;
+        source.clone_into(&mut self.active_source);
+        Ok(())
     }
 
     pub(crate) fn step_camera(&mut self, movement: [f32; 2], look: [f32; 2], seconds: f32) {

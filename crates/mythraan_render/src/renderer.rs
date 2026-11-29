@@ -115,7 +115,10 @@ impl<W: WindowHandle> Renderer<W> {
         if self.triangle.is_none() {
             return Err(std::io::Error::other("triangle is disabled"));
         }
-        self.shader_watch = Some(crate::shader_watch::ShaderWatch::new(directory)?);
+        self.shader_watch = Some(crate::shader_watch::ShaderWatch::new(
+            directory,
+            "triangle.wgsl",
+        )?);
         Ok(())
     }
 
@@ -126,6 +129,41 @@ impl<W: WindowHandle> Renderer<W> {
             (Some(watch), Some(triangle)) => watch.poll(triangle.active_source()),
             _ => Ok(None),
         }
+    }
+
+    /// Watches a directory for edits to the selected scene's shader.
+    #[cfg(feature = "shader-hot-reload")]
+    pub fn watch_scene_shader(&mut self, directory: &std::path::Path) -> std::io::Result<()> {
+        if self.cube.is_none() {
+            return self.watch_triangle_shader(directory);
+        }
+        self.shader_watch = Some(crate::shader_watch::ShaderWatch::new(
+            directory,
+            "cube.wgsl",
+        )?);
+        Ok(())
+    }
+
+    /// Reads an edited shader for the current scene.
+    #[cfg(feature = "shader-hot-reload")]
+    pub fn poll_scene_shader(&mut self) -> std::io::Result<Option<String>> {
+        match (&mut self.shader_watch, &self.cube) {
+            (Some(watch), Some(cube)) => watch.poll(&cube.active_source),
+            _ => self.poll_triangle_shader(),
+        }
+    }
+
+    /// Reloads the current scene's shader, preserving the working pipeline on failure.
+    #[cfg(feature = "shader-hot-reload")]
+    pub async fn reload_scene_shader(&mut self, source: &str) -> Result<(), GpuError> {
+        let Some(cube) = &mut self.cube else {
+            return self.reload_triangle_shader(source).await;
+        };
+        cube.reload(&mut self.gpu, source).await?;
+        if let Some(watch) = &mut self.shader_watch {
+            watch.clear_attempt();
+        }
+        Ok(())
     }
 
     /// Updates the drawable size. A zero-sized drawable stops presenting.
