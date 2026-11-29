@@ -238,3 +238,40 @@ fn lit_cube_face_centers_match_cpu_lighting() -> Result<(), Box<dyn std::error::
     }
     Ok(())
 }
+
+#[cfg(feature = "shader-hot-reload")]
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn rejected_lit_material_binding_keeps_the_drawable_pipeline()
+-> Result<(), Box<dyn std::error::Error>> {
+    block_on(async {
+        let mut gpu = Gpu::open_headless().await?;
+        let target = gpu.create_readback_target(SIZE).await?;
+        let mut cube = Cube::new(&mut gpu, ColorFormat::Rgba8Srgb, false, CubeMode::Lit).await?;
+        cube.depth = cube.prepare_depth(&mut gpu, SIZE)?;
+        let original = cube.capture(&mut gpu, &target, SIZE).await?;
+        let active = cube.active_source.clone();
+        let incompatible = active.replace("var<uniform> material", "var<storage, read> material");
+        assert_ne!(active, incompatible);
+        let module = gpu.create_shader(&incompatible).await?;
+        gpu.destroy_shader(&module)?;
+
+        let error = cube.reload(&mut gpu, &incompatible).await.unwrap_err();
+        let GpuError::Backend(diagnostic) = error else {
+            panic!("expected pipeline layout rejection, got {error:?}");
+        };
+        assert!(
+            diagnostic.contains("group: 1, binding: 0"),
+            "expected material binding rejection: {diagnostic}"
+        );
+        assert_eq!(cube.active_source, active);
+        assert_eq!(cube.capture(&mut gpu, &target, SIZE).await?, original);
+
+        let compatible = active.replace("material.base.rgb", "(0.8 * material.base.rgb)");
+        assert_ne!(active, compatible);
+        cube.reload(&mut gpu, &compatible).await?;
+        assert_eq!(cube.active_source, compatible);
+        assert_ne!(cube.capture(&mut gpu, &target, SIZE).await?, original);
+        Ok(())
+    })
+}
