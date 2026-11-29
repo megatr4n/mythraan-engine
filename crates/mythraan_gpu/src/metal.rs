@@ -446,9 +446,13 @@ impl Gpu {
         self.poll_device(wgpu::PollType::Poll).map(|_| ())
     }
 
-    /// Explicitly destroys the device and invalidates its resources.
+    /// Explicitly destroys the device and invalidates all of its resources.
+    ///
+    /// Further operations return `GpuError::DeviceLost` immediately, even
+    /// while earlier submissions are still in flight. Repeated calls have
+    /// no effect. Open a new device to create replacement resources.
     pub fn destroy(&mut self) {
-        self.device.destroy();
+        self.status.destroy(|| self.device.destroy());
     }
 
     /// Waits for all submitted work and collects retired resources.

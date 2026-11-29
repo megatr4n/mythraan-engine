@@ -20,6 +20,12 @@ impl DeviceStatus {
         self.lost.store(true, Ordering::Release);
     }
 
+    pub(crate) fn destroy(&self, destroy_backend: impl FnOnce()) {
+        if !self.lost.swap(true, Ordering::AcqRel) {
+            destroy_backend();
+        }
+    }
+
     pub(crate) fn is_lost(&self) -> bool {
         self.lost.load(Ordering::Acquire)
     }
@@ -55,6 +61,19 @@ impl DeviceStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deliberate_destroy_latches_loss_before_calling_the_backend() {
+        let status = DeviceStatus::default();
+        let mut called = false;
+        status.destroy(|| {
+            assert_eq!(status.check(), Err(DeviceStatusError::Lost));
+            called = true;
+        });
+        assert!(called);
+        status.destroy(|| panic!("destroy must be idempotent"));
+        assert_eq!(status.check(), Err(DeviceStatusError::Lost));
+    }
 
     #[test]
     fn callback_latches_loss_across_threads_for_all_later_checks() {
