@@ -29,28 +29,27 @@ impl Shader {
 
 pub(super) struct Pipeline<T> {
     pub(super) inner: T,
-    original_sizes: BufferSizes,
+    active_sizes: BufferSizes,
 }
 
 impl<T> Pipeline<T> {
-    pub(super) fn new(inner: T, original_sizes: BufferSizes) -> Self {
+    pub(super) fn new(inner: T, active_sizes: BufferSizes) -> Self {
         Self {
             inner,
-            original_sizes,
+            active_sizes,
         }
     }
 
-    fn replacement(&self, module: T, sizes: &BufferSizes) -> Result<Self, GpuError> {
+    fn replacement(&self, module: T, sizes: BufferSizes) -> Result<Self, GpuError> {
         // The explicit layouts leave minimum buffer sizes to draw/dispatch
-        // validation. Preserve the requirements of the original pipeline.
-        if let Some(((group, binding), original, required)) =
-            sizes.increase_over(&self.original_sizes)
+        // validation. Preserve the requirements of the currently active pipeline.
+        if let Some(((group, binding), active, required)) = sizes.increase_over(&self.active_sizes)
         {
             return Err(GpuError::Backend(format!(
-                "shader replacement increases group {group} binding {binding} minimum from {original} to {required} bytes"
+                "shader replacement increases group {group} binding {binding} minimum from {active} to {required} bytes"
             )));
         }
-        Ok(Self::new(module, self.original_sizes.clone()))
+        Ok(Self::new(module, sizes))
     }
 }
 
@@ -68,9 +67,10 @@ impl Gpu {
     /// The shader and pipeline handles retain their identities. Compilation
     /// and validation finish before publishing any replacement. Errors leave
     /// all live resources unchanged. A replacement must fit the existing
-    /// layouts and cannot require a larger buffer than the original pipeline
-    /// at any binding, including bindings originally unused. Old objects
-    /// retire after their last fence.
+    /// layouts. At each binding, a replacement may only keep or reduce the
+    /// active pipeline's minimum buffer size. A previously unused binding
+    /// has a minimum of zero. This preserves the usability of groups made
+    /// after any earlier reload. Old objects retire after their last fence.
     pub async fn replace_shader(
         &mut self,
         handle: &ShaderHandle,
@@ -93,7 +93,7 @@ impl Gpu {
                 .ok_or(GpuError::InvalidHandle("render pipeline"))?;
             let module = self.build_render_pipeline(desc, &shader.module).await?;
             let sizes = shader.pipeline_buffer_sizes(&render_stages(desc))?;
-            render.push((pipeline.clone(), current.replacement(module, &sizes)?));
+            render.push((pipeline.clone(), current.replacement(module, sizes)?));
         }
         let mut compute = Vec::new();
         for (desc, pipeline) in self
@@ -108,7 +108,7 @@ impl Gpu {
             let module = self.build_compute_pipeline(desc, &shader.module).await?;
             let stages = [(ShaderStage::Compute, desc.entry.as_str())];
             let sizes = shader.pipeline_buffer_sizes(&stages)?;
-            compute.push((pipeline.clone(), current.replacement(module, &sizes)?));
+            compute.push((pipeline.clone(), current.replacement(module, sizes)?));
         }
         self.check_handle_status()?;
 

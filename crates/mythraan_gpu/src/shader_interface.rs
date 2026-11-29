@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 /// Minimum buffer sizes for the bindings used by a pipeline's entry points.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct BufferSizes(BTreeMap<(u32, u32), u32>);
 
 impl BufferSizes {
@@ -16,9 +16,9 @@ impl BufferSizes {
         }
     }
 
-    pub(crate) fn increase_over(&self, original: &Self) -> Option<((u32, u32), u32, u32)> {
+    pub(crate) fn increase_over(&self, active: &Self) -> Option<((u32, u32), u32, u32)> {
         self.0.iter().find_map(|(&binding, &size)| {
-            let prior_size = original.0.get(&binding).copied().unwrap_or(0);
+            let prior_size = active.0.get(&binding).copied().unwrap_or(0);
             (size > prior_size).then_some((binding, prior_size, size))
         })
     }

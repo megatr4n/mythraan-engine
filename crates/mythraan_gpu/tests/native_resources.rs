@@ -217,7 +217,10 @@ fn rejects_larger_bindings_without_replacing_the_pipeline() -> Result<(), GpuErr
 
         let unused = source.replace("output = 42u;", "");
         gpu.replace_shader(&shader, &unused).await?;
-        gpu.replace_shader(&shader, source).await?;
+        assert!(matches!(
+            gpu.replace_shader(&shader, source).await,
+            Err(GpuError::Backend(detail)) if detail.contains("minimum from 0 to 4")
+        ));
         gpu.dispatch(&pipeline, &[&group], [1, 1, 1])?;
         gpu.wait_idle()
     })
