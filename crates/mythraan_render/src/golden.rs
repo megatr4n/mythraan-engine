@@ -6,6 +6,8 @@ use crate::cube::{Cube, CubeMode};
 
 #[path = "golden_compare.rs"]
 mod compare;
+#[path = "golden_faces.rs"]
+mod faces;
 
 const SIZE: [u32; 2] = [96, 96];
 const PIXELS: usize = 96 * 96;
@@ -45,10 +47,10 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-async fn render(reverse: bool) -> Result<Vec<u8>, GpuError> {
+async fn render(mode: CubeMode, reverse: bool) -> Result<Vec<u8>, GpuError> {
     let mut gpu = Gpu::open_headless().await?;
     let target = gpu.create_readback_target(SIZE).await?;
-    let mut cube = Cube::new(&mut gpu, ColorFormat::Rgba8Srgb, reverse, CubeMode::Debug).await?;
+    let mut cube = Cube::new(&mut gpu, ColorFormat::Rgba8Srgb, reverse, mode).await?;
     cube.depth = cube.prepare_depth(&mut gpu, SIZE)?;
     cube.capture(&mut gpu, &target, SIZE).await
 }
@@ -149,8 +151,8 @@ fn cube_matches_golden_in_both_triangle_orders() -> Result<(), Box<dyn std::erro
         .strip_prefix(HEADER)
         .filter(|bytes| bytes.len() == PIXELS * 4)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid cube PAM reference"))?;
-    let forward = block_on(render(false))?;
-    let reverse = block_on(render(true))?;
+    let forward = block_on(render(CubeMode::Debug, false))?;
+    let reverse = block_on(render(CubeMode::Debug, true))?;
     compare_pixels(expected, &forward, "reference vs forward")?;
     compare_pixels(expected, &reverse, "reference vs reversed")?;
     compare_pixels(&forward, &reverse, "forward vs reversed")?;
@@ -168,8 +170,8 @@ fn generate_cube_reference() -> Result<(), Box<dyn std::error::Error>> {
     let revision = std::env::var("MYTHRAAN_R3_GOLDEN_REVISION")?;
     let metadata = format!("{METADATA}renderer_revision={revision}\n");
     validate_metadata(&metadata)?;
-    let forward = block_on(render(false))?;
-    let reverse = block_on(render(true))?;
+    let forward = block_on(render(CubeMode::Debug, false))?;
+    let reverse = block_on(render(CubeMode::Debug, true))?;
     compare_pixels(&forward, &reverse, "generated triangle order")?;
     let background = forward
         .get(..4)
@@ -209,4 +211,30 @@ fn rejected_cube_shader_keeps_the_drawable_pipeline() -> Result<(), Box<dyn std:
         assert_ne!(original, updated);
         Ok(())
     })
+}
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn lit_cube_face_centers_match_cpu_lighting() -> Result<(), Box<dyn std::error::Error>> {
+    let image = block_on(render(CubeMode::Lit, false))?;
+    let pixels = image.as_chunks::<4>().0;
+    assert_eq!(image.len(), PIXELS * 4);
+    for face in faces::fixture_faces(SIZE) {
+        let [x, y] = face.center_pixel();
+        let width = SIZE[0] as usize;
+        let actual = pixels[y * width + x];
+        let expected = face.expected;
+        assert_eq!(actual[3], expected[3], "face {} at ({x}, {y})", face.label);
+        assert!(
+            (0..3).all(|i| actual[i].abs_diff(expected[i]) <= 1),
+            "face {} at ({x}, {y}): GPU {actual:?}, CPU {expected:?}",
+            face.label
+        );
+        let (mean, count) = face.mean_rgb(pixels, width);
+        println!(
+            "{} mean RGB ({:.2}, {:.2}, {:.2}) from {count} interior pixels",
+            face.label, mean[0], mean[1], mean[2]
+        );
+    }
+    Ok(())
 }
