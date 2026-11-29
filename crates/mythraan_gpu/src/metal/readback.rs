@@ -1,0 +1,112 @@
+use crate::readback_rows::RgbaRows;
+
+use super::{Gpu, GpuError, IndexedDraw, TextureHandle};
+
+impl Gpu {
+    /// Clears and draws to a readback target, then returns tightly packed RGBA8.
+    ///
+    /// The target must be an RGBA8 readback color texture. Rows are returned in
+    /// top-to-bottom order with the target's original sRGB or linear encoding.
+    /// The operation waits for the draw and copy and is intended for diagnostics.
+    pub async fn capture_indexed_rgba8(
+        &mut self,
+        target: &TextureHandle,
+        [r, g, b, a]: [f64; 4],
+        draw: IndexedDraw<'_>,
+    ) -> Result<Vec<u8>, GpuError> {
+        self.check_status()?;
+        let texture = self
+            .textures
+            .get(&target.0)
+            .ok_or(GpuError::InvalidHandle("texture"))?;
+        if !texture
+            .usage()
+            .contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC)
+            || !matches!(
+                texture.format(),
+                wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
+            )
+        {
+            return Err(GpuError::InvalidDescriptor(
+                "readback requires an RGBA8 readback target",
+            ));
+        }
+        let extent = texture.size();
+        let rows = RgbaRows::new(
+            [extent.width, extent.height],
+            wgpu::COPY_BYTES_PER_ROW_ALIGNMENT,
+        )
+        .filter(|rows| rows.size() <= self.device.limits().max_buffer_size)
+        .ok_or(GpuError::InvalidDescriptor(
+            "readback extent outside buffer limits",
+        ))?;
+        let readback = self
+            .checked(|device| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Mythraan color readback"),
+                    size: rows.size(),
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                })
+            })
+            .await?;
+        let serial = self.prepare_submission()?;
+        let texture = self
+            .textures
+            .get(&target.0)
+            .ok_or(GpuError::InvalidHandle("texture"))?;
+        let view = texture.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let staging = self.encode_indexed_frame(
+            &mut encoder,
+            &view,
+            wgpu::Color { r, g, b, a },
+            draw,
+            serial,
+        )?;
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(rows.pitch),
+                    rows_per_image: Some(extent.height),
+                },
+            },
+            extent,
+        );
+        let (send, receive) = std::sync::mpsc::channel();
+        encoder.map_buffer_on_submit(&readback, wgpu::MapMode::Read, .., move |result| {
+            let _ = send.send(result);
+        });
+        let commands = encoder.finish();
+        self.check_status()?;
+        if let Some(staging) = staging {
+            staging.before_submit();
+        }
+        let fence = self.queue.submit([commands]);
+        self.submissions.record(serial, fence.clone());
+        self.wait_for_submission(fence)?;
+        self.submissions.finish_all();
+        self.collect_retired();
+        receive
+            .try_recv()
+            .map_err(|error| GpuError::Completion(error.to_string()))?
+            .map_err(|error| GpuError::Completion(error.to_string()))?;
+        let mapped = readback
+            .get_mapped_range(..)
+            .map_err(|error| GpuError::Backend(error.to_string()))?;
+        let pixels = rows
+            .packed(&mapped)
+            .ok_or(GpuError::Backend("could not pack readback pixels".into()))?;
+        drop(mapped);
+        readback.unmap();
+        Ok(pixels)
+    }
+}

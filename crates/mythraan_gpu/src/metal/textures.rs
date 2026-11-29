@@ -43,9 +43,35 @@ impl Gpu {
     /// Creates a single-mip, two-dimensional color texture.
     pub async fn create_texture(
         &mut self,
-        [width, height]: [u32; 2],
+        size: [u32; 2],
         format: ColorFormat,
         kind: TextureKind,
+    ) -> Result<TextureHandle, GpuError> {
+        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        if kind == TextureKind::ColorTarget {
+            usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
+        }
+        self.create_color_texture(size, format, usage).await
+    }
+
+    /// Allocates an sRGB RGBA8 render target with CPU copy support.
+    pub async fn create_readback_target(
+        &mut self,
+        size: [u32; 2],
+    ) -> Result<TextureHandle, GpuError> {
+        self.create_color_texture(
+            size,
+            ColorFormat::Rgba8Srgb,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        )
+        .await
+    }
+
+    async fn create_color_texture(
+        &mut self,
+        [width, height]: [u32; 2],
+        format: ColorFormat,
+        usage: wgpu::TextureUsages,
     ) -> Result<TextureHandle, GpuError> {
         self.check_status()?;
         let maximum = self.device.limits().max_texture_dimension_2d;
@@ -53,10 +79,6 @@ impl Gpu {
             return Err(GpuError::InvalidDescriptor(
                 "texture extent outside device limits",
             ));
-        }
-        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-        if kind == TextureKind::ColorTarget {
-            usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
         }
         let format = format.backend();
         if !self

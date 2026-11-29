@@ -19,6 +19,7 @@ mod compute;
 mod depth;
 mod indexed;
 mod pipelines;
+mod readback;
 mod resources;
 mod shaders;
 mod textures;

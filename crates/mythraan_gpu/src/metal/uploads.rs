@@ -194,11 +194,16 @@ impl Gpu {
         bytes: &[u8],
     ) -> Result<(), GpuError> {
         self.check_status()?;
-        let extent = self
+        let texture = self
             .textures
             .get(&handle.0)
-            .ok_or(GpuError::InvalidHandle("texture"))?
-            .size();
+            .ok_or(GpuError::InvalidHandle("texture"))?;
+        if !texture.usage().contains(wgpu::TextureUsages::COPY_DST) {
+            return Err(GpuError::InvalidDescriptor(
+                "texture does not accept uploads",
+            ));
+        }
+        let extent = texture.size();
         let row = extent
             .width
             .checked_mul(4)
