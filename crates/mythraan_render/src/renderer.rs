@@ -71,7 +71,12 @@ impl<W: WindowHandle> Renderer<W> {
             .triangle
             .as_mut()
             .ok_or(GpuError::InvalidDescriptor("triangle is disabled"))?;
-        triangle.reload(&mut self.gpu, source).await
+        triangle.reload(&mut self.gpu, source).await?;
+        #[cfg(feature = "shader-hot-reload")]
+        if let Some(watch) = &mut self.shader_watch {
+            watch.record_applied(source);
+        }
+        Ok(())
     }
 
     /// Watches a directory for edits to `triangle.wgsl`.

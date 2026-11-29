@@ -25,6 +25,12 @@ impl ShaderWatch {
         })
     }
 
+    pub(crate) fn record_applied(&mut self, source: &str) {
+        if source != self.last_attempt {
+            source.clone_into(&mut self.last_attempt);
+        }
+    }
+
     pub(crate) fn poll(&mut self) -> io::Result<Option<String>> {
         let changed = match self.files.poll() {
             Ok(events) => events
