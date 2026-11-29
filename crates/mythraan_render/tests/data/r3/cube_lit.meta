@@ -1,0 +1,10 @@
+format_version=1
+scene=cube-lit-r3.5
+width=96
+height=96
+encoding=srgb-rgba8
+sample_count=1
+tier=0
+backend=Metal
+adapter=Intel Iris Plus Graphics 640
+renderer_revision=b3590290281baa296cd6c11c990141fa0c8027b1

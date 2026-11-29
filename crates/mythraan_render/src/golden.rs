@@ -146,15 +146,32 @@ fn outside_checkout(dir: &Path) -> io::Result<()> {
 #[test]
 #[ignore = "requires a native Metal adapter"]
 fn cube_matches_golden_in_both_triangle_orders() -> Result<(), Box<dyn std::error::Error>> {
+    compare_reference(CubeMode::Debug, "cube", "cube-r3")
+}
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn lit_cube_matches_golden_in_both_triangle_orders() -> Result<(), Box<dyn std::error::Error>> {
+    compare_reference(CubeMode::Lit, "cube_lit", "cube-lit-r3.5")
+}
+
+fn compare_reference(
+    mode: CubeMode,
+    filename: &str,
+    scene: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/r3");
-    validate_metadata(&fs::read_to_string(root.join("cube.meta"))?, "cube-r3")?;
-    let reference = fs::read(root.join("cube.pam"))?;
+    validate_metadata(
+        &fs::read_to_string(root.join(format!("{filename}.meta")))?,
+        scene,
+    )?;
+    let reference = fs::read(root.join(format!("{filename}.pam")))?;
     let expected = reference
         .strip_prefix(HEADER)
         .filter(|bytes| bytes.len() == PIXELS * 4)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid cube PAM reference"))?;
-    let forward = block_on(render(CubeMode::Debug, false))?;
-    let reverse = block_on(render(CubeMode::Debug, true))?;
+    let forward = block_on(render(mode, false))?;
+    let reverse = block_on(render(mode, true))?;
     compare_pixels(expected, &forward, "reference vs forward")?;
     compare_pixels(expected, &reverse, "reference vs reversed")?;
     compare_pixels(&forward, &reverse, "forward vs reversed")?;
