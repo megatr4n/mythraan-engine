@@ -174,20 +174,32 @@ impl ApplicationHandler for WindowApp {
                 }
                 let started = Instant::now();
                 #[cfg(feature = "shader-hot-reload")]
-                if self.shader_directory.is_some() {
-                    active.reload_shader();
-                }
+                let reload = if self.shader_directory.is_some() {
+                    active.reload_shader()
+                } else {
+                    None
+                };
+                #[cfg(not(feature = "shader-hot-reload"))]
+                let reload = None;
                 active.window.pre_present_notify();
-                match active
+                let draw = active
                     .renderer
-                    .draw_timed(CLEAR_COLOR, self.measurements.gpu_completion)
-                {
+                    .draw_timed(CLEAR_COLOR, self.measurements.gpu_completion);
+                #[cfg(feature = "shader-hot-reload")]
+                if reload.is_some() && !matches!(draw, Ok((FrameOutcome::Presented, Some(_)))) {
+                    eprintln!(
+                        "shader_reload_untraced_frame_cpu_ms={:.4} draw={draw:?}",
+                        started.elapsed().as_secs_f64() * 1_000.0,
+                    );
+                }
+                match draw {
                     Ok((FrameOutcome::Presented, Some(phases))) => {
                         let finished = Instant::now();
                         match active.timing.presented(
                             finished,
                             finished.duration_since(started),
                             phases,
+                            reload,
                         ) {
                             Ok(true) => event_loop.exit(),
                             Ok(false) => {}
@@ -233,21 +245,27 @@ struct ActiveWindow {
 
 impl ActiveWindow {
     #[cfg(feature = "shader-hot-reload")]
-    fn reload_shader(&mut self) {
+    fn reload_shader(&mut self) -> Option<timing::ReloadTiming> {
         match self.renderer.poll_triangle_shader() {
             Ok(Some(source)) => {
                 let started = Instant::now();
                 let result = block_on(self.renderer.reload_triangle_shader(&source));
-                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                let duration = started.elapsed();
+                let elapsed_ms = duration.as_secs_f64() * 1_000.0;
+                let applied = result.is_ok();
                 match result {
                     Ok(()) => eprintln!("shader_reload_ms={elapsed_ms:.4} status=ok"),
                     Err(error) => {
                         eprintln!("shader_reload_ms={elapsed_ms:.4} status=rejected {error}")
                     }
                 }
+                Some(timing::ReloadTiming { duration, applied })
             }
-            Ok(None) => {}
-            Err(error) => eprintln!("shader_watch_error={error}"),
+            Ok(None) => None,
+            Err(error) => {
+                eprintln!("shader_watch_error={error}");
+                None
+            }
         }
     }
 
@@ -272,6 +290,8 @@ pub struct WindowSettings {
 #[derive(Clone, Debug, Default)]
 pub struct MeasurementOptions {
     /// Destination of the per-frame CSV, written after the sample completes.
+    ///
+    /// Presented frames that compiled a shader include the reload duration and status.
     pub trace: Option<PathBuf>,
     /// Wait after each submit to estimate GPU execution latency.
     pub gpu_completion: bool,

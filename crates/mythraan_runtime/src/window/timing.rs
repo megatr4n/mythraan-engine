@@ -12,6 +12,12 @@ use crate::{FrameStats, FrameSummary};
 const WARMUP: Duration = Duration::from_secs(20);
 const SAMPLE: Duration = Duration::from_secs(15);
 
+#[derive(Clone, Copy)]
+pub(super) struct ReloadTiming {
+    pub(super) duration: Duration,
+    pub(super) applied: bool,
+}
+
 pub(super) struct Timing {
     interval_start: Instant,
     interval: CpuStats,
@@ -35,6 +41,7 @@ impl Timing {
         finished: Instant,
         duration: Duration,
         phases: FrameTiming,
+        reload: Option<ReloadTiming>,
     ) -> io::Result<bool> {
         self.total_frames += 1;
         self.interval.record(duration, phases);
@@ -52,7 +59,7 @@ impl Timing {
             self.interval_start = finished;
         }
         if let Some(benchmark) = &mut self.benchmark {
-            benchmark.presented(finished, duration, phases)
+            benchmark.presented(finished, duration, phases, reload)
         } else {
             Ok(false)
         }
@@ -86,6 +93,7 @@ impl Benchmark {
         finished: Instant,
         duration: Duration,
         phases: FrameTiming,
+        reload: Option<ReloadTiming>,
     ) -> io::Result<bool> {
         if finished < self.start {
             return Ok(false);
@@ -100,6 +108,7 @@ impl Benchmark {
                 elapsed,
                 duration,
                 phases,
+                reload,
             });
         }
         if elapsed < SAMPLE {
@@ -135,19 +144,34 @@ struct TraceRow {
     elapsed: Duration,
     duration: Duration,
     phases: FrameTiming,
+    reload: Option<ReloadTiming>,
 }
 
 impl Trace {
     fn write(&self) -> io::Result<()> {
         let mut output = BufWriter::new(File::create(&self.path)?);
+        self.write_to(&mut output)?;
+        output.flush()
+    }
+
+    fn write_to(&self, mut output: impl Write) -> io::Result<()> {
         writeln!(
             output,
-            "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns,gpu_completion_ns"
+            "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns,gpu_completion_ns,shader_reload_ns,shader_reload_status"
         )?;
         for row in &self.rows {
+            let (reload_ns, reload_status) = row.reload.map_or_else(
+                || (String::new(), ""),
+                |reload| {
+                    (
+                        reload.duration.as_nanos().to_string(),
+                        if reload.applied { "ok" } else { "rejected" },
+                    )
+                },
+            );
             writeln!(
                 output,
-                "{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{}",
                 row.elapsed.as_nanos(),
                 row.duration.as_nanos(),
                 row.phases.drawable_wait.as_nanos(),
@@ -156,9 +180,11 @@ impl Trace {
                 row.phases
                     .gpu_completion
                     .map_or_else(String::new, |time| time.as_nanos().to_string()),
+                reload_ns,
+                reload_status,
             )?;
         }
-        output.flush()
+        Ok(())
     }
 }
 
@@ -224,4 +250,68 @@ fn triplet(summary: &FrameSummary) -> String {
         summary.p95.as_secs_f64() * 1_000.0,
         summary.p99.as_secs_f64() * 1_000.0
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_attaches_reload_duration_and_status_only_to_its_frame() {
+        let mut benchmark = Benchmark::new(Instant::now(), Some(PathBuf::new()));
+        let phases = FrameTiming {
+            drawable_wait: Duration::from_nanos(1),
+            command_preparation: Duration::from_nanos(2),
+            submit_present: Duration::from_nanos(3),
+            gpu_completion: None,
+        };
+        let applied = ReloadTiming {
+            duration: Duration::from_nanos(7),
+            applied: true,
+        };
+        let rejected = ReloadTiming {
+            duration: Duration::from_nanos(11),
+            applied: false,
+        };
+        assert!(
+            !benchmark
+                .presented(
+                    benchmark.start - Duration::from_nanos(1),
+                    Duration::from_nanos(13),
+                    phases,
+                    Some(applied),
+                )
+                .unwrap()
+        );
+        for (elapsed, reload) in [
+            (1, None),
+            (2, Some(applied)),
+            (3, Some(rejected)),
+            (4, None),
+        ] {
+            assert!(
+                !benchmark
+                    .presented(
+                        benchmark.start + Duration::from_nanos(elapsed),
+                        Duration::from_nanos(13),
+                        phases,
+                        reload,
+                    )
+                    .unwrap()
+            );
+        }
+
+        let mut csv = Vec::new();
+        benchmark.trace.unwrap().write_to(&mut csv).unwrap();
+        assert_eq!(
+            String::from_utf8(csv).unwrap(),
+            concat!(
+                "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns,gpu_completion_ns,shader_reload_ns,shader_reload_status\n",
+                "1,13,1,2,3,,,\n",
+                "2,13,1,2,3,,7,ok\n",
+                "3,13,1,2,3,,11,rejected\n",
+                "4,13,1,2,3,,,\n",
+            ),
+        );
+    }
 }
