@@ -1,7 +1,7 @@
 use crate::{
     bind_group_dependencies::{BindGroupDependencies, BoundResource},
     cache::{Cache, LayoutKey},
-    device_status::DeviceStatus,
+    device_status::{DeviceStatus, DeviceStatusError},
     shader_interface::BufferSizes,
     slots::{Key, Slots},
     submissions::Submissions,
@@ -219,8 +219,15 @@ fn sizes(width: Width) -> BufferSizes {
 impl Adapter for Fake {
     async fn apply(&mut self, op: Op) -> Reply {
         if op == Op::Lose {
-            self.status.destroy(|| {});
-            return Ok(None);
+            // Observe the latch at backend entry, when a callback or another
+            // thread can already see the device being destroyed.
+            let mut reply = Ok(None);
+            self.status.destroy(|| {
+                if self.status.check() != Err(DeviceStatusError::Lost) {
+                    reply = Err(Failure::LossNotLatched);
+                }
+            });
+            return reply;
         }
         self.status.check().map_err(|_| Failure::Lost)?;
         match op {

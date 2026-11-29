@@ -89,6 +89,7 @@ pub(super) enum Failure {
     InUse(Kind),
     Backend,
     Lost,
+    LossNotLatched,
 }
 
 pub(super) type Reply = Result<Option<Id>, Failure>;
