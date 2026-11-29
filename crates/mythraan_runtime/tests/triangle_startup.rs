@@ -23,29 +23,86 @@ fn main() {
         return;
     }
 
+    #[derive(Default)]
     struct Startup {
-        checked: bool,
+        result: Option<Result<(), Box<dyn std::error::Error>>>,
     }
 
     impl ApplicationHandler for Startup {
         fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-            let window = event_loop
-                .create_window(Window::default_attributes().with_visible(false))
-                .unwrap();
-            let mut renderer = block_on(Renderer::new_triangle(
-                Arc::new(window),
-                [0, 64],
-                PresentMode::Vsync,
-            ))
-            .expect("a zero drawable must not prevent starting the triangle renderer");
-            assert_eq!(renderer.draw([0.0; 4]).unwrap(), FrameOutcome::Deferred);
-            renderer.resize([64, 64]).unwrap();
-            renderer.draw([0.0; 4]).unwrap();
-            self.checked = true;
+            self.result = Some(check_startup(event_loop));
             event_loop.exit();
         }
 
         fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+    }
+
+    fn check_startup(event_loop: &ActiveEventLoop) -> Result<(), Box<dyn std::error::Error>> {
+        let window = event_loop.create_window(Window::default_attributes().with_visible(false))?;
+        let mut renderer = block_on(Renderer::new_triangle(
+            Arc::new(window),
+            [0, 64],
+            PresentMode::Vsync,
+        ))?;
+        if renderer.draw([0.0; 4])? != FrameOutcome::Deferred {
+            return Err(std::io::Error::other("a zero drawable must defer rendering").into());
+        }
+        renderer.resize([64, 64])?;
+        renderer.draw([0.0; 4])?;
+        #[cfg(feature = "shader-hot-reload")]
+        check_shader_reattachment(&mut renderer)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "shader-hot-reload")]
+    fn check_shader_reattachment(
+        renderer: &mut Renderer<Window>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::{
+            fs, io,
+            path::PathBuf,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        struct ShaderDirectories(PathBuf);
+        impl Drop for ShaderDirectories {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "mythraan-shader-reattachment-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        fs::create_dir(&root)?;
+        let root = ShaderDirectories(root);
+        let modified_dir = root.0.join("modified");
+        let original_dir = root.0.join("original");
+        fs::create_dir(&modified_dir)?;
+        fs::create_dir(&original_dir)?;
+        let embedded = include_str!("../../mythraan_render/shaders/triangle.wgsl");
+        let modified = embedded.replace("0.09, 0.80, 0.56", "0.80, 0.09, 0.56");
+        fs::write(modified_dir.join("triangle.wgsl"), &modified)?;
+        fs::write(original_dir.join("triangle.wgsl"), embedded)?;
+
+        renderer.watch_triangle_shader(&modified_dir)?;
+        let source = renderer
+            .poll_triangle_shader()?
+            .filter(|source| source == &modified)
+            .ok_or_else(|| io::Error::other("missing modified shader on first attach"))?;
+        block_on(renderer.reload_triangle_shader(&source))?;
+
+        renderer.watch_triangle_shader(&original_dir)?;
+        let source = renderer
+            .poll_triangle_shader()?
+            .filter(|source| source == embedded)
+            .ok_or_else(|| {
+                io::Error::other("embedded shader suppressed after reattaching watcher")
+            })?;
+        block_on(renderer.reload_triangle_shader(&source))?;
+        Ok(())
     }
 
     fn block_on<T>(future: impl Future<Output = T>) -> T {
@@ -67,9 +124,11 @@ fn main() {
         }
     }
 
-    let mut test = Startup { checked: false };
+    let mut test = Startup::default();
     EventLoop::new().unwrap().run_app(&mut test).unwrap();
-    assert!(test.checked);
+    test.result
+        .expect("window test must run")
+        .expect("triangle startup or shader reload failed");
 }
 
 #[cfg(not(target_os = "macos"))]
