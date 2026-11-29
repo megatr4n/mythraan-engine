@@ -17,6 +17,7 @@ use crate::{
 mod bindings;
 mod compute;
 mod depth;
+mod indexed;
 mod pipelines;
 mod resources;
 mod shaders;
@@ -26,6 +27,7 @@ pub use crate::error::{GpuError, PresentMode};
 pub use bindings::{BindGroupEntry, BindGroupHandle, Binding};
 pub use compute::ComputePipelineHandle;
 pub use depth::DepthTextureHandle;
+pub use indexed::IndexedDraw;
 pub use pipelines::RenderPipelineHandle;
 pub use resources::{BufferHandle, BufferKind};
 pub use textures::{SamplerHandle, Sampling, TextureHandle, TextureKind};
@@ -74,6 +76,11 @@ pub struct SurfaceDraw<'a> {
     pub groups: &'a [&'a BindGroupHandle],
     /// Contiguous vertex range to draw.
     pub vertices: std::ops::Range<u32>,
+}
+
+enum WindowDraw<'a> {
+    Linear(SurfaceDraw<'a>),
+    Indexed(IndexedDraw<'a>),
 }
 
 /// A window surface owned independently of its window event loop.
@@ -306,7 +313,28 @@ impl Gpu {
         draw: SurfaceDraw<'_>,
         measure_completion: bool,
     ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
-        self.paint::<true>(surface, color, measure_completion, Some(draw))
+        self.paint::<true>(
+            surface,
+            color,
+            measure_completion,
+            Some(WindowDraw::Linear(draw)),
+        )
+    }
+
+    /// Clears, renders indexed geometry with depth, and presents one frame.
+    pub fn draw_indexed_surface(
+        &mut self,
+        surface: &mut Surface,
+        color: [f64; 4],
+        draw: IndexedDraw<'_>,
+        measure_completion: bool,
+    ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
+        self.paint::<true>(
+            surface,
+            color,
+            measure_completion,
+            Some(WindowDraw::Indexed(draw)),
+        )
     }
 
     fn paint<const TIMED: bool>(
@@ -314,7 +342,7 @@ impl Gpu {
         surface: &mut Surface,
         [r, g, b, a]: [f64; 4],
         measure_completion: bool,
-        draw: Option<SurfaceDraw<'_>>,
+        draw: Option<WindowDraw<'_>>,
     ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
         self.check_status()?;
         self.check_surface(surface)?;
@@ -338,7 +366,9 @@ impl Gpu {
         let prepare_start = TIMED.then(Instant::now);
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
+        if let Some(WindowDraw::Indexed(draw)) = draw {
+            self.encode_indexed_draw(&mut encoder, &view, wgpu::Color { r, g, b, a }, draw)?;
+        } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
@@ -351,7 +381,7 @@ impl Gpu {
                 })],
                 ..Default::default()
             });
-            if let Some(draw) = draw {
+            if let Some(WindowDraw::Linear(draw)) = draw {
                 self.encode_surface_draw(&mut pass, draw)?;
             }
         }
@@ -395,26 +425,39 @@ impl Gpu {
         pass: &mut wgpu::RenderPass<'_>,
         draw: SurfaceDraw<'_>,
     ) -> Result<(), GpuError> {
+        if draw.vertices.start > draw.vertices.end {
+            return Err(GpuError::InvalidDescriptor("surface draw outside limits"));
+        }
+        self.bind_draw_inputs(pass, draw.pipeline, draw.vertex_buffers, draw.groups)?;
+        pass.draw(draw.vertices, 0..1);
+        Ok(())
+    }
+
+    fn bind_draw_inputs(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &RenderPipelineHandle,
+        vertices: &[&BufferHandle],
+        groups: &[&BindGroupHandle],
+    ) -> Result<(), GpuError> {
         let limits = self.device.limits();
-        if draw.vertex_buffers.len() > limits.max_vertex_buffers as usize
-            || draw.groups.len() > limits.max_bind_groups as usize
-            || draw.vertices.start > draw.vertices.end
+        if vertices.len() > limits.max_vertex_buffers as usize
+            || groups.len() > limits.max_bind_groups as usize
         {
             return Err(GpuError::InvalidDescriptor("surface draw outside limits"));
         }
         let pipeline = self
             .render_pipelines
-            .get(&draw.pipeline.0)
+            .get(&pipeline.0)
             .ok_or(GpuError::InvalidHandle("render pipeline"))?;
         pass.set_pipeline(&pipeline.inner);
-        for (slot, handle) in draw.vertex_buffers.iter().enumerate() {
+        for (slot, handle) in vertices.iter().enumerate() {
             let buffer = self.buffer(handle)?;
             pass.set_vertex_buffer(slot as u32, buffer.slice(..));
         }
-        for (slot, group) in draw.groups.iter().enumerate() {
+        for (slot, group) in groups.iter().enumerate() {
             pass.set_bind_group(slot as u32, self.bind_group(group)?, &[]);
         }
-        pass.draw(draw.vertices, 0..1);
         Ok(())
     }
 
