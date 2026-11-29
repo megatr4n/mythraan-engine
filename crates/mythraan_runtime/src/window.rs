@@ -6,13 +6,17 @@ use std::{
 
 use mythraan_render::{FrameOutcome, PresentMode, Renderer};
 
+#[path = "window/cube_input.rs"]
+mod cube_input;
+use cube_input::CubeInput;
+
 #[path = "window/timing.rs"]
 mod timing;
 use timing::Timing;
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
-    event::WindowEvent,
+    event::{DeviceEvent, DeviceId, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     window::{Window, WindowId},
 };
@@ -160,6 +164,8 @@ impl WindowApp {
             window,
             renderer,
             occluded: false,
+            cube_input: (matches!(self.scene, Scene::Cube) && !self.settings.benchmark)
+                .then(CubeInput::new),
             retry_at: None,
             timing: Timing::new(self.settings.benchmark, self.measurements.trace.clone()),
         })
@@ -177,7 +183,22 @@ impl ApplicationHandler for WindowApp {
     }
 
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        self.active = None;
+        if let Some(mut active) = self.active.take()
+            && let Some(input) = &mut active.cube_input
+        {
+            input.release(&active.window);
+        }
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta } = event
+            && let Some(input) = self
+                .active
+                .as_mut()
+                .and_then(|active| active.cube_input.as_mut())
+        {
+            input.motion(delta);
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -189,7 +210,26 @@ impl ApplicationHandler for WindowApp {
             return;
         };
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                if let Some(input) = &mut active.cube_input {
+                    input.release(&active.window);
+                }
+                event_loop.exit();
+            }
+            WindowEvent::Focused(false) => {
+                if let Some(input) = &mut active.cube_input {
+                    input.release(&active.window);
+                }
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } => {
+                if let Some(input) = &mut active.cube_input {
+                    input.key(&active.window, event);
+                }
+            }
             WindowEvent::Resized(size) => {
                 if let Err(error) = active.renderer.resize([size.width, size.height]) {
                     self.fail(event_loop, error);
@@ -201,6 +241,9 @@ impl ApplicationHandler for WindowApp {
                     return;
                 }
                 let started = Instant::now();
+                if let Some(input) = &mut active.cube_input {
+                    input.apply(&mut active.renderer, started);
+                }
                 #[cfg(feature = "shader-hot-reload")]
                 let reload = if self.shader_directory.is_some() {
                     active.reload_shader()
@@ -267,6 +310,7 @@ struct ActiveWindow {
     window: Arc<Window>,
     renderer: Renderer<Window>,
     occluded: bool,
+    cube_input: Option<CubeInput>,
     retry_at: Option<Instant>,
     timing: Timing,
 }
