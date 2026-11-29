@@ -30,7 +30,7 @@ pub fn run_measured(
     settings: WindowSettings,
     measurements: MeasurementOptions,
 ) -> Result<(), WindowError> {
-    run_window(settings, measurements, false, None)
+    run_window(settings, measurements, Scene::Empty, None)
 }
 
 /// Runs the verification triangle with the same frame measurement path.
@@ -38,7 +38,7 @@ pub fn run_triangle(
     settings: WindowSettings,
     measurements: MeasurementOptions,
 ) -> Result<(), WindowError> {
-    run_window(settings, measurements, true, None)
+    run_window(settings, measurements, Scene::Triangle, None)
 }
 
 /// Runs the triangle with a development shader watcher.
@@ -48,13 +48,38 @@ pub fn run_triangle_watched(
     measurements: MeasurementOptions,
     directory: PathBuf,
 ) -> Result<(), WindowError> {
-    run_window(settings, measurements, true, Some(directory))
+    run_window(settings, measurements, Scene::Triangle, Some(directory))
+}
+
+/// Runs the indexed verification cube on the native window.
+pub fn run_cube(
+    settings: WindowSettings,
+    measurements: MeasurementOptions,
+) -> Result<(), WindowError> {
+    run_window(settings, measurements, Scene::Cube, None)
+}
+
+/// Runs the cube while watching its WGSL in the supplied directory.
+#[cfg(feature = "shader-hot-reload")]
+pub fn run_cube_watched(
+    settings: WindowSettings,
+    measurements: MeasurementOptions,
+    directory: PathBuf,
+) -> Result<(), WindowError> {
+    run_window(settings, measurements, Scene::Cube, Some(directory))
+}
+
+#[derive(Clone, Copy)]
+enum Scene {
+    Empty,
+    Triangle,
+    Cube,
 }
 
 fn run_window(
     settings: WindowSettings,
     measurements: MeasurementOptions,
-    triangle: bool,
+    scene: Scene,
     shader_directory: Option<PathBuf>,
 ) -> Result<(), WindowError> {
     #[cfg(not(feature = "shader-hot-reload"))]
@@ -66,7 +91,7 @@ fn run_window(
     let mut app = WindowApp {
         settings,
         measurements,
-        triangle,
+        scene,
         #[cfg(feature = "shader-hot-reload")]
         shader_directory,
         active: None,
@@ -81,7 +106,7 @@ fn run_window(
 struct WindowApp {
     settings: WindowSettings,
     measurements: MeasurementOptions,
-    triangle: bool,
+    scene: Scene,
     #[cfg(feature = "shader-hot-reload")]
     shader_directory: Option<PathBuf>,
     active: Option<ActiveWindow>,
@@ -96,10 +121,10 @@ impl WindowApp {
 
     fn open(&self, event_loop: &ActiveEventLoop) -> Result<ActiveWindow, WindowError> {
         let attributes = Window::default_attributes()
-            .with_title(if self.triangle {
-                "Mythraan Triangle"
-            } else {
-                "Mythraan"
+            .with_title(match self.scene {
+                Scene::Empty => "Mythraan",
+                Scene::Triangle => "Mythraan Triangle",
+                Scene::Cube => "Mythraan Cube",
             })
             .with_inner_size(PhysicalSize::new(960, 540));
         let window = event_loop
@@ -113,17 +138,19 @@ impl WindowApp {
             PresentMode::Vsync
         };
         let extent = [size.width, size.height];
-        let renderer = if self.triangle {
-            block_on(Renderer::new_triangle(Arc::clone(&window), extent, mode))?
-        } else {
-            block_on(Renderer::new(Arc::clone(&window), extent, mode))?
-        };
+        let renderer = block_on(async {
+            match self.scene {
+                Scene::Empty => Renderer::new(Arc::clone(&window), extent, mode).await,
+                Scene::Triangle => Renderer::new_triangle(Arc::clone(&window), extent, mode).await,
+                Scene::Cube => Renderer::new_cube(Arc::clone(&window), extent, mode).await,
+            }
+        })?;
         #[cfg(feature = "shader-hot-reload")]
         let renderer = {
             let mut renderer = renderer;
             if let Some(directory) = &self.shader_directory {
                 renderer
-                    .watch_triangle_shader(directory)
+                    .watch_scene_shader(directory)
                     .map_err(WindowError::ShaderWatch)?;
             }
             renderer
@@ -247,10 +274,10 @@ struct ActiveWindow {
 impl ActiveWindow {
     #[cfg(feature = "shader-hot-reload")]
     fn reload_shader(&mut self) -> Option<timing::ReloadTiming> {
-        match self.renderer.poll_triangle_shader() {
+        match self.renderer.poll_scene_shader() {
             Ok(Some(source)) => {
                 let started = Instant::now();
-                let result = block_on(self.renderer.reload_triangle_shader(&source));
+                let result = block_on(self.renderer.reload_scene_shader(&source));
                 let duration = started.elapsed();
                 let elapsed_ms = duration.as_secs_f64() * 1_000.0;
                 let applied = result.is_ok();

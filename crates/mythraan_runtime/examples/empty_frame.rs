@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Opens a window and presents a solid color or a verification triangle.
+//! Opens a window and presents a solid color, verification triangle, or indexed cube.
 
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
@@ -11,6 +11,7 @@ fn main() -> std::process::ExitCode {
     #[cfg(feature = "shader-hot-reload")]
     let mut shader_directory = None;
     let mut triangle = false;
+    let mut cube = false;
     let mut arguments = std::env::args_os().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
@@ -21,9 +22,9 @@ fn main() -> std::process::ExitCode {
                     return ExitCode::FAILURE;
                 };
                 shader_directory = Some(path.into());
-                triangle = true;
             }
             Some("--triangle") => triangle = true,
+            Some("--cube") => cube = true,
             Some("--no-vsync") => settings.no_vsync = true,
             Some("--benchmark") => settings.benchmark = true,
             Some("--gpu-timing") => measurements.gpu_completion = true,
@@ -36,10 +37,12 @@ fn main() -> std::process::ExitCode {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: empty_frame [--triangle] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
+                    "Usage: empty_frame [--triangle | --cube] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
                 );
                 #[cfg(feature = "shader-hot-reload")]
-                println!("  --watch-shader DIR  Watch DIR/triangle.wgsl for the triangle");
+                println!(
+                    "  --watch-shader DIR  Watch the selected scene shader in DIR (default: triangle)"
+                );
                 return ExitCode::SUCCESS;
             }
             _ => {
@@ -48,7 +51,24 @@ fn main() -> std::process::ExitCode {
             }
         }
     }
-    let result = if triangle {
+    if triangle && cube {
+        eprintln!("Choose one of --triangle and --cube.");
+        return ExitCode::FAILURE;
+    }
+    #[cfg(feature = "shader-hot-reload")]
+    let watched = shader_directory.is_some();
+    #[cfg(not(feature = "shader-hot-reload"))]
+    let watched = false;
+    let result = if cube {
+        let launch_cube = || {
+            #[cfg(feature = "shader-hot-reload")]
+            if let Some(directory) = shader_directory {
+                return mythraan_runtime::run_cube_watched(settings, measurements, directory);
+            }
+            mythraan_runtime::run_cube(settings, measurements)
+        };
+        launch_cube()
+    } else if triangle || watched {
         let launch_triangle = || {
             #[cfg(feature = "shader-hot-reload")]
             if let Some(directory) = shader_directory {

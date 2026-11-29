@@ -98,7 +98,7 @@ pub mod window {
                         trace: Some(root.join("frames.csv")),
                         ..Default::default()
                     },
-                    triangle: true,
+                    scene: Scene::Triangle,
                     shader_directory: Some(shaders.clone()),
                     active: None,
                     error: None,

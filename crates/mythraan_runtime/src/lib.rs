@@ -10,8 +10,8 @@ pub use frame_stats::{FrameStats, FrameSummary};
 mod window;
 #[cfg(target_os = "macos")]
 pub use window::{
-    MeasurementOptions, WindowError, WindowSettings, run, run_measured, run_triangle,
+    MeasurementOptions, WindowError, WindowSettings, run, run_cube, run_measured, run_triangle,
 };
 
 #[cfg(all(target_os = "macos", feature = "shader-hot-reload"))]
-pub use window::run_triangle_watched;
+pub use window::{run_cube_watched, run_triangle_watched};
