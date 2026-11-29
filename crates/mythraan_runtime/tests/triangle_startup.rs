@@ -102,7 +102,28 @@ fn main() {
                 io::Error::other("embedded shader suppressed after reattaching watcher")
             })?;
         block_on(renderer.reload_triangle_shader(&source))?;
-        Ok(())
+        assert!(renderer.poll_triangle_shader()?.is_none());
+
+        block_on(renderer.reload_triangle_shader(&modified))?;
+        let staged = root.0.join("restore.wgsl");
+        fs::write(&staged, embedded)?;
+        fs::rename(staged, original_dir.join("triangle.wgsl"))?;
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(source) = renderer.poll_triangle_shader()? {
+                assert_eq!(source, embedded);
+                block_on(renderer.reload_triangle_shader(&source))?;
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::other(
+                    "watcher suppressed the embedded shader after a direct reload",
+                )
+                .into());
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     fn block_on<T>(future: impl Future<Output = T>) -> T {
