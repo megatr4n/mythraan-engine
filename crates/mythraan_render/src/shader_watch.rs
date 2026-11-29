@@ -2,7 +2,7 @@ use std::{io, path::Path, time::Duration};
 
 use mythraan_core::{
     vfs::{DirVfs, Vfs},
-    watcher::{FileChangeKind, FileWatcher, WatchError},
+    watcher::{FileWatcher, WatchError},
 };
 
 mod source;
@@ -34,15 +34,12 @@ impl ShaderWatch {
     pub(crate) fn poll(&mut self, active_source: &str) -> io::Result<Option<String>> {
         let changed = match self.files.poll() {
             Ok(events) => {
-                let mut changed = false;
-                for event in events
+                let changed = events
                     .iter()
-                    .filter(|event| event.path == Path::new(SHADER_FILE))
-                {
-                    changed = true;
-                    if event.kind == FileChangeKind::Removed {
-                        self.clear_attempt();
-                    }
+                    .any(|event| event.path == Path::new(SHADER_FILE));
+                if changed {
+                    // Removal and restoration can arrive as one modification.
+                    self.clear_attempt();
                 }
                 changed
             }
