@@ -212,3 +212,124 @@ fn rejects_invalid_ids_accesses_and_attachment_sizes() {
         Some(GraphError::InvalidDescriptor("input"))
     );
 }
+
+#[test]
+fn culls_unused_depth_and_tracks_shadow_main_and_present_uses() {
+    let mut graph = Graph::default();
+    let output = color(&mut graph, "window", Origin::Output, TextureUse::PRESENT);
+    let shadow = depth(&mut graph, "shadow", Extent::Fixed([512; 2]));
+    let unused = depth(&mut graph, "culled depth", Extent::Fixed([128; 2]));
+    add(
+        &mut graph,
+        "main",
+        &[read(shadow)],
+        &[write(output, TextureUse::COLOR, Store::Keep)],
+    );
+    add(
+        &mut graph,
+        "unused",
+        &[],
+        &[write(unused, TextureUse::DEPTH, Store::Discard)],
+    );
+    add(
+        &mut graph,
+        "shadow",
+        &[],
+        &[write(shadow, TextureUse::DEPTH, Store::Keep)],
+    );
+    let present = Access::Texture(output, TextureUse::PRESENT);
+    graph.export(present);
+    let plan = graph.compile(SIZE).unwrap();
+    let mut visits = Vec::new();
+    plan.visit(|index, pass| {
+        visits.push((index, pass.name));
+        Ok::<_, ()>(())
+    })
+    .unwrap();
+    assert_eq!(visits, [(0, "shadow"), (1, "main")]);
+    for pass in 0..=1 {
+        assert_eq!(plan.resource_at(read(shadow), pass).unwrap().name, "shadow");
+        assert!(plan.resource_at(read(unused), pass).is_none());
+    }
+    assert!(plan.resource_at(read(shadow), 2).is_none());
+    assert!(plan.resource_at(present, 0).is_none());
+    assert!(plan.resource_at(present, 1).is_some());
+    assert!(plan.resource_at(present, 2).is_some());
+}
+
+#[test]
+fn ties_follow_declaration_order_and_both_roots_survive() {
+    for _ in 0..8 {
+        let mut graph = Graph::default();
+        let a = color(&mut graph, "a", Origin::Output, TextureUse::COPY_SRC);
+        let b = color(&mut graph, "b", Origin::Output, TextureUse::COPY_SRC);
+        add(
+            &mut graph,
+            "a",
+            &[],
+            &[write(a, TextureUse::COLOR, Store::Keep)],
+        );
+        add(
+            &mut graph,
+            "b",
+            &[],
+            &[write(b, TextureUse::COLOR, Store::Keep)],
+        );
+        graph.export(Access::Texture(b, TextureUse::COPY_SRC));
+        graph.export(Access::Texture(a, TextureUse::COPY_SRC));
+        let mut order = Vec::new();
+        graph
+            .compile(SIZE)
+            .unwrap()
+            .visit(|_, pass| {
+                order.push(pass.name);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        assert_eq!(order, ["a", "b"]);
+    }
+}
+
+#[test]
+fn orders_buffer_upload_before_use_and_rejects_uninitialized_exports() {
+    let mut graph = Graph::default();
+    let buffer = graph.buffer(
+        "copy output",
+        Origin::Output,
+        BufferDesc {
+            bytes: 4,
+            usage: BufferUse(BufferUse::COPY_SRC.0 | BufferUse::COPY_DST.0),
+        },
+    );
+    let out = Access::Buffer(buffer, BufferUse::COPY_SRC);
+    graph.export(out);
+    assert_eq!(
+        graph.schedule(SIZE).err(),
+        Some(GraphError::Uninitialized("copy output"))
+    );
+    let output = color(&mut graph, "window", Origin::Output, TextureUse::PRESENT);
+    add(
+        &mut graph,
+        "main",
+        &[out],
+        &[write(output, TextureUse::COLOR, Store::Keep)],
+    );
+    add(
+        &mut graph,
+        "copy",
+        &[],
+        &[Write {
+            access: Access::Buffer(buffer, BufferUse::COPY_DST),
+            load: false,
+            store: Store::Keep,
+        }],
+    );
+    graph.export(Access::Texture(output, TextureUse::PRESENT));
+    let plan = graph.compile(SIZE).unwrap();
+    plan.visit(|index, pass| {
+        assert_eq!(pass.name, ["copy", "main"][index]);
+        assert_eq!(plan.resource_at(out, index).unwrap().name, "copy output");
+        Ok::<_, ()>(())
+    })
+    .unwrap();
+}
