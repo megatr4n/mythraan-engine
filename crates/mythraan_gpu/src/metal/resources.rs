@@ -63,12 +63,17 @@ impl Gpu {
     }
 
     /// Invalidates a buffer handle immediately and defers its GPU release.
+    ///
+    /// Polls for completion without waiting, so completed work can release
+    /// retired resources even when no new submissions are made.
     pub fn destroy_buffer(&mut self, handle: &BufferHandle) -> Result<(), GpuError> {
+        self.check_status()?;
+        self.poll_submissions()?;
         self.check_status()?;
         if !self.buffers.retire(&handle.0, self.submissions.latest()) {
             return Err(GpuError::InvalidHandle("buffer"));
         }
-        self.buffers.collect(self.submissions.completed());
+        self.collect_retired();
         Ok(())
     }
 }
@@ -113,7 +118,7 @@ mod tests {
                 let buffer = gpu.create_buffer(4, BufferKind::Vertex).await?;
                 gpu.destroy_buffer(&buffer)?;
             }
-            assert_eq!(gpu.buffers.retired_count(), 0);
+            assert_eq!(gpu.retired_resource_count(), 0);
             Ok(())
         })
     }

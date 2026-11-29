@@ -122,7 +122,6 @@ impl<T> Slots<T> {
         true
     }
 
-    #[cfg(test)]
     pub(crate) fn retired_count(&self) -> usize {
         self.retired.len()
     }

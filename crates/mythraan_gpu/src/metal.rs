@@ -519,6 +519,21 @@ impl Gpu {
         Ok(())
     }
 
+    /// Counts retired resource objects still held by the wrapper.
+    ///
+    /// This snapshot includes completed objects awaiting collection. It does
+    /// not poll the device or count objects still held by other GPU resources.
+    pub fn retired_resource_count(&self) -> usize {
+        self.buffers.retired_count()
+            + self.layouts.retired_count()
+            + self.bind_groups.retired_count()
+            + self.render_pipelines.retired_count()
+            + self.compute_pipelines.retired_count()
+            + self.shaders.retired_count()
+            + self.textures.retired_count()
+            + self.samplers.retired_count()
+    }
+
     fn collect_retired(&mut self) {
         let completed = self.submissions.completed();
         self.buffers.collect(completed);
@@ -531,7 +546,7 @@ impl Gpu {
         self.samplers.collect(completed);
     }
 
-    fn prepare_submission(&mut self) -> Result<u64, GpuError> {
+    fn poll_submissions(&mut self) -> Result<(), GpuError> {
         if self
             .device
             .poll(wgpu::PollType::Poll)
@@ -540,6 +555,11 @@ impl Gpu {
         {
             self.submissions.finish_all();
         }
+        Ok(())
+    }
+
+    fn prepare_submission(&mut self) -> Result<u64, GpuError> {
+        self.poll_submissions()?;
         if let Some(oldest) = self.submissions.full().cloned() {
             self.wait_for_submission(oldest)?;
             self.submissions.finish_oldest();
