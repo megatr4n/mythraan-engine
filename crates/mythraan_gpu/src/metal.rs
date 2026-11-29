@@ -287,6 +287,10 @@ impl Gpu {
 
     /// Clears, draws, and presents using device-local handles.
     ///
+    /// Bind group handles and their dependencies are validated when the draw
+    /// command is encoded. If surface acquisition does not yield a drawable,
+    /// this can return a frame status before validating those handles.
+    ///
     /// Enable completion timing only in a separate diagnostic. It waits
     /// for execution before presentation.
     pub fn draw_surface(

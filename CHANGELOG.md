@@ -8,3 +8,7 @@
   and empty slots as `None`.
 - Restored the four-argument `WriteQuery` dense-visit call. Dense traversal
   hooks are hidden from the generated API documentation.
+
+- GPU queries `Gpu::capabilities()` and `Gpu::retired_resource_count()`
+  return `Result<Capabilities, GpuError>` and `Result<usize, GpuError>`,
+  respectively. Handle or propagate their errors.

@@ -11,8 +11,10 @@ use super::{BufferHandle, Gpu, GpuError, SamplerHandle, TextureHandle};
 ///
 /// The original layout and every bound buffer, texture, and sampler must
 /// remain live. Destroying any dependency makes the group unusable for new
-/// draws and dispatches, even if its slot is reused. Destroy the group to
-/// release its backend bindings after previously submitted work completes.
+/// draws and dispatches, even if its slot is reused. These dependencies are
+/// checked when commands are encoded. If the surface has no drawable,
+/// [`Gpu::draw_surface`] can return a frame status before that check. Destroy
+/// the group to release its backend bindings after prior GPU work completes.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct BindGroupHandle(pub(super) Key);
 
