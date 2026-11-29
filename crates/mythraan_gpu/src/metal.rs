@@ -366,8 +366,14 @@ impl Gpu {
         let prepare_start = TIMED.then(Instant::now);
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        if let Some(WindowDraw::Indexed(draw)) = draw {
-            self.encode_indexed_draw(&mut encoder, &view, wgpu::Color { r, g, b, a }, draw)?;
+        let staging = if let Some(WindowDraw::Indexed(draw)) = draw {
+            self.encode_indexed_frame(
+                &mut encoder,
+                &view,
+                wgpu::Color { r, g, b, a },
+                draw,
+                serial,
+            )?
         } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -384,9 +390,13 @@ impl Gpu {
             if let Some(WindowDraw::Linear(draw)) = draw {
                 self.encode_surface_draw(&mut pass, draw)?;
             }
-        }
+            None
+        };
         let commands = encoder.finish();
         self.check_status()?;
+        if let Some(staging) = staging {
+            staging.before_submit();
+        }
         let submit_start = TIMED.then(Instant::now);
         let submission = self.queue.submit([commands]);
         self.submissions.record(serial, submission.clone());

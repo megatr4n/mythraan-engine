@@ -1,7 +1,8 @@
 use std::ops::Range;
 
 use super::{
-    BindGroupHandle, BufferHandle, DepthTextureHandle, Gpu, GpuError, RenderPipelineHandle,
+    BindGroupHandle, BufferHandle, BufferUpload, DepthTextureHandle, Gpu, GpuError,
+    RenderPipelineHandle,
 };
 
 /// A single triangle-list draw with a 16-bit index buffer and reversed-Z depth.
@@ -18,9 +19,31 @@ pub struct IndexedDraw<'a> {
     pub indices: Range<u32>,
     /// Single-sampled attachment matching the color target's extent.
     pub depth: &'a DepthTextureHandle,
+    /// Optional matrix data copied into a reserved uniform before the draw.
+    pub uniform: Option<BufferUpload<'a>>,
 }
 
 impl Gpu {
+    pub(super) fn encode_indexed_frame(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        color: &wgpu::TextureView,
+        clear: wgpu::Color,
+        draw: IndexedDraw<'_>,
+        serial: u64,
+    ) -> Result<Option<&super::uploads::Staging>, GpuError> {
+        let staging = draw
+            .uniform
+            .as_ref()
+            .map(|upload| self.stage_frame_uniform(encoder, serial, upload))
+            .transpose()?;
+        self.encode_indexed_draw(encoder, color, clear, draw)?;
+        if let Some(staging) = staging {
+            staging.schedule_remap(encoder);
+        }
+        Ok(staging)
+    }
+
     pub(super) fn encode_indexed_draw(
         &self,
         encoder: &mut wgpu::CommandEncoder,

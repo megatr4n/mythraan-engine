@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
-use super::{BufferHandle, Gpu, GpuError};
+use super::{BufferHandle, FRAMES_IN_FLIGHT, Gpu, GpuError};
 
 const PENDING: u8 = 0;
 const MAPPED: u8 = 1;
@@ -22,15 +22,113 @@ pub struct BufferUpload<'a> {
 #[derive(Default)]
 pub(super) struct Uploads {
     staging: Option<Staging>,
+    frame_staging: Vec<Staging>,
 }
 
-struct Staging {
+pub(super) struct Staging {
     buffer: wgpu::Buffer,
     mapped: Arc<AtomicU8>,
     fence: Option<wgpu::SubmissionIndex>,
 }
 
 impl Gpu {
+    /// Reserves reusable uniform upload space for each in-flight submission.
+    ///
+    /// Call during initialization. A subsequent request must fit within the
+    /// original reservation. Indexed frames copy staged data before drawing.
+    pub async fn reserve_frame_uploads(&mut self, capacity: u64) -> Result<(), GpuError> {
+        self.check_status()?;
+        if capacity == 0
+            || capacity > self.device.limits().max_buffer_size
+            || !capacity.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+        {
+            return Err(GpuError::InvalidDescriptor("invalid frame upload capacity"));
+        }
+        if let Some(slot) = self.uploads.frame_staging.first() {
+            return if slot.buffer.size() >= capacity {
+                Ok(())
+            } else {
+                Err(GpuError::InvalidDescriptor(
+                    "frame upload reservation is too small",
+                ))
+            };
+        }
+        let mut slots = Vec::with_capacity(FRAMES_IN_FLIGHT);
+        for _ in 0..FRAMES_IN_FLIGHT {
+            slots.push(
+                self.allocate_staging(capacity, "Mythraan frame staging")
+                    .await?,
+            );
+        }
+        self.uploads.frame_staging = slots;
+        Ok(())
+    }
+
+    pub(super) fn stage_frame_uniform(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        serial: u64,
+        upload: &BufferUpload<'_>,
+    ) -> Result<&Staging, GpuError> {
+        let index = (serial % FRAMES_IN_FLIGHT as u64) as usize;
+        let slot = self
+            .uploads
+            .frame_staging
+            .get(index)
+            .ok_or(GpuError::InvalidDescriptor(
+                "frame upload space was not reserved",
+            ))?;
+        let destination = self.buffer(upload.buffer)?;
+        let length = upload.bytes.len() as u64;
+        if length == 0
+            || length > slot.buffer.size()
+            || !length.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+            || !upload.offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+            || upload
+                .offset
+                .checked_add(length)
+                .is_none_or(|end| end > destination.size())
+            || !destination.usage().contains(wgpu::BufferUsages::UNIFORM)
+        {
+            return Err(GpuError::InvalidDescriptor(
+                "frame uniform upload outside bounds or alignment",
+            ));
+        }
+        if slot.mapped.load(Ordering::Acquire) != MAPPED {
+            return Err(GpuError::Backend(
+                "frame staging did not remap after its fence".into(),
+            ));
+        }
+        let mut mapped = slot
+            .buffer
+            .get_mapped_range_mut(..)
+            .map_err(|error| GpuError::Backend(error.to_string()))?;
+        mapped
+            .slice(..upload.bytes.len())
+            .copy_from_slice(upload.bytes);
+        drop(mapped);
+        encoder.copy_buffer_to_buffer(&slot.buffer, 0, destination, upload.offset, length);
+        Ok(slot)
+    }
+
+    async fn allocate_staging(&self, size: u64, label: &str) -> Result<Staging, GpuError> {
+        let buffer = self
+            .checked(|device| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::MAP_WRITE,
+                    mapped_at_creation: true,
+                })
+            })
+            .await?;
+        Ok(Staging {
+            buffer,
+            mapped: Arc::new(AtomicU8::new(MAPPED)),
+            fence: None,
+        })
+    }
+
     /// Uploads a batch through one reusable staging buffer and one submission.
     ///
     /// It grows the staging capacity on demand and may wait for the previous
@@ -190,21 +288,10 @@ impl Gpu {
                 .unwrap_or(maximum)
                 .max(65_536)
                 .min(maximum);
-            let buffer = self
-                .checked(|device| {
-                    device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("Mythraan upload staging"),
-                        size: capacity,
-                        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::MAP_WRITE,
-                        mapped_at_creation: true,
-                    })
-                })
-                .await?;
-            self.uploads.staging = Some(Staging {
-                buffer,
-                mapped: Arc::new(AtomicU8::new(MAPPED)),
-                fence: None,
-            });
+            self.uploads.staging = Some(
+                self.allocate_staging(capacity, "Mythraan upload staging")
+                    .await?,
+            );
         }
         let serial = self.prepare_submission()?;
         Ok((
@@ -225,19 +312,30 @@ impl Gpu {
             .ok_or(GpuError::InvalidDescriptor(
                 "upload staging was not allocated",
             ))?;
-        staging.buffer.unmap();
-        staging.mapped.store(PENDING, Ordering::Relaxed);
-        let mapped = Arc::clone(&staging.mapped);
-        encoder.map_buffer_on_submit(&staging.buffer, wgpu::MapMode::Write, .., move |result| {
+        staging.schedule_remap(&encoder);
+        staging.before_submit();
+        let fence = self.queue.submit([encoder.finish()]);
+        staging.fence = Some(fence.clone());
+        self.submissions.record(serial, fence);
+        self.check_status()
+    }
+}
+
+impl Staging {
+    // Release the write mapping before submitting the copy.
+    pub(super) fn before_submit(&self) {
+        self.buffer.unmap();
+        self.mapped.store(PENDING, Ordering::Relaxed);
+    }
+
+    pub(super) fn schedule_remap(&self, encoder: &wgpu::CommandEncoder) {
+        let mapped = Arc::clone(&self.mapped);
+        encoder.map_buffer_on_submit(&self.buffer, wgpu::MapMode::Write, .., move |result| {
             mapped.store(
                 if result.is_ok() { MAPPED } else { FAILED },
                 Ordering::Release,
             );
         });
-        let fence = self.queue.submit([encoder.finish()]);
-        staging.fence = Some(fence.clone());
-        self.submissions.record(serial, fence);
-        self.check_status()
     }
 }
 
@@ -246,5 +344,47 @@ impl Uploads {
         self.staging.as_ref().ok_or(GpuError::InvalidDescriptor(
             "upload staging was not allocated",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BufferKind, model_test::adapter::block_on};
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn frame_staging_reuses_mappings_across_submissions() -> Result<(), GpuError> {
+        block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let uniform = gpu.create_buffer(192, BufferKind::Uniform).await?;
+            gpu.reserve_frame_uploads(192).await?;
+            assert_eq!(gpu.uploads.frame_staging.len(), FRAMES_IN_FLIGHT);
+            assert!(matches!(
+                gpu.reserve_frame_uploads(196).await,
+                Err(GpuError::InvalidDescriptor(_))
+            ));
+            for value in 0..8 {
+                let serial = gpu.prepare_submission()?;
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                let staging = gpu.stage_frame_uniform(
+                    &mut encoder,
+                    serial,
+                    &BufferUpload {
+                        buffer: &uniform,
+                        offset: 0,
+                        bytes: &[value; 192],
+                    },
+                )?;
+                staging.schedule_remap(&encoder);
+                let commands = encoder.finish();
+                gpu.check_status()?;
+                staging.before_submit();
+                let fence = gpu.queue.submit([commands]);
+                gpu.submissions.record(serial, fence);
+                gpu.check_status()?;
+            }
+            gpu.wait_idle()
+        })
     }
 }
