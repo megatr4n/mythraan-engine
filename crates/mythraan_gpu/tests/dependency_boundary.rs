@@ -32,8 +32,6 @@ fn dependency_tree(directory: &Path) -> String {
             "all",
             "--edges",
             "normal,build,dev",
-            "--depth",
-            "1",
             "--prefix",
             "none",
         ])
@@ -56,7 +54,6 @@ fn forbidden_dependencies(tree: &str) -> Vec<&str> {
 }
 
 #[test]
-#[ignore = "run explicitly to reproduce the depth-one check"]
 fn detects_a_watcher_behind_an_intermediate_crate() {
     let workspace = TempWorkspace::new();
     fs::write(
