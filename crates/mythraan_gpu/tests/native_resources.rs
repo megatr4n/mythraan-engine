@@ -147,6 +147,57 @@ fn validates_wgsl_caches_pipelines_and_dispatches() -> Result<(), GpuError> {
     })
 }
 
+#[test]
+#[ignore = "requires a native Metal adapter with compute"]
+fn rejects_larger_bindings_without_replacing_the_pipeline() -> Result<(), GpuError> {
+    use mythraan_gpu::{
+        BindGroupEntry, Binding, BindingKind, BindingLayout, ComputePipelineDesc, Visibility,
+    };
+
+    block_on(async {
+        let mut gpu = Gpu::open_headless().await?;
+        let source = "@group(0) @binding(0) var<storage, read_write> output: u32;\n\
+            @compute @workgroup_size(1) fn run() { output = 42u; }";
+        let shader = gpu.create_shader(source).await?;
+        let layout = gpu
+            .create_bind_group_layout(&[BindingLayout {
+                binding: 0,
+                kind: BindingKind::StorageReadWrite,
+                visibility: Visibility::Compute,
+            }])
+            .await?;
+        let pipeline = gpu
+            .create_compute_pipeline(ComputePipelineDesc {
+                shader: shader.clone(),
+                groups: vec![layout.clone()],
+                entry: "run".into(),
+            })
+            .await?;
+        let output = gpu.create_buffer(4, BufferKind::Storage).await?;
+        let group = gpu
+            .create_bind_group(
+                &layout,
+                &[BindGroupEntry {
+                    binding: 0,
+                    resource: Binding::Buffer(&output),
+                }],
+            )
+            .await?;
+        gpu.dispatch(&pipeline, &[&group], [1, 1, 1])?;
+
+        let larger = source
+            .replace("output: u32", "output: vec4<u32>")
+            .replace("output = 42u", "output = vec4<u32>(42u)");
+        let result = gpu.replace_shader(&shader, &larger).await;
+        assert!(
+            result.is_err(),
+            "the new binding needs 16 bytes: {result:?}"
+        );
+        gpu.dispatch(&pipeline, &[&group], [1, 1, 1])?;
+        gpu.wait_idle()
+    })
+}
+
 fn block_on<F: Future>(future: F) -> F::Output {
     struct ThreadWake(std::thread::Thread);
     impl Wake for ThreadWake {
