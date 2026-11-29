@@ -64,14 +64,14 @@ pub use capabilities::{Capabilities, QualityTier};
 #[cfg(feature = "metal")]
 pub use metal::{
     BindGroupEntry, BindGroupHandle, Binding, BufferHandle, BufferKind, BufferUpload,
-    ComputePipelineHandle, FrameStatus, FrameTiming, Gpu, GpuError, PresentMode,
-    RenderPipelineHandle, SamplerHandle, Sampling, Surface, SurfaceDraw, TextureHandle,
-    TextureKind, WindowHandle,
+    ComputePipelineHandle, DepthTextureHandle, FrameStatus, FrameTiming, Gpu, GpuError,
+    PresentMode, RenderPipelineHandle, SamplerHandle, Sampling, Surface, SurfaceDraw,
+    TextureHandle, TextureKind, WindowHandle,
 };
 #[cfg(any(feature = "metal", test))]
 pub use pipeline_desc::{
-    BindGroupLayoutHandle, ColorFormat, ComputePipelineDesc, RenderPipelineDesc, ShaderHandle,
-    VertexAttribute, VertexFormat, VertexLayout,
+    BindGroupLayoutHandle, ColorFormat, ComputePipelineDesc, DepthFormat, RenderPipelineDesc,
+    ShaderHandle, VertexAttribute, VertexFormat, VertexLayout,
 };
 #[cfg(any(feature = "metal", test))]
 pub use submissions::FRAMES_IN_FLIGHT;

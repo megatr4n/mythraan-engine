@@ -15,6 +15,7 @@ use crate::{
 
 mod bindings;
 mod compute;
+mod depth;
 mod pipelines;
 mod resources;
 mod shaders;
@@ -23,6 +24,7 @@ mod uploads;
 pub use crate::error::{GpuError, PresentMode};
 pub use bindings::{BindGroupEntry, BindGroupHandle, Binding};
 pub use compute::ComputePipelineHandle;
+pub use depth::DepthTextureHandle;
 pub use pipelines::RenderPipelineHandle;
 pub use resources::{BufferHandle, BufferKind};
 pub use textures::{SamplerHandle, Sampling, TextureHandle, TextureKind};
@@ -99,6 +101,7 @@ pub struct Gpu {
     layout_cache: crate::cache::Cache<crate::cache::LayoutKey, BindGroupLayoutHandle>,
     shaders: Slots<shaders::Shader>,
     textures: Slots<wgpu::Texture>,
+    depths: Slots<wgpu::TextureView>,
     samplers: Slots<wgpu::Sampler>,
     uploads: uploads::Uploads,
 }
@@ -172,6 +175,7 @@ impl Gpu {
             layout_cache: crate::cache::Cache::default(),
             shaders: Slots::default(),
             textures: Slots::default(),
+            depths: Slots::default(),
             samplers: Slots::default(),
             uploads: uploads::Uploads::default(),
         };
@@ -483,6 +487,7 @@ impl Gpu {
             + self.compute_pipelines.retired_count()
             + self.shaders.retired_count()
             + self.textures.retired_count()
+            + self.depths.retired_count()
             + self.samplers.retired_count())
     }
 
@@ -508,6 +513,7 @@ impl Gpu {
         self.compute_pipelines.collect(completed);
         self.shaders.collect(completed);
         self.textures.collect(completed);
+        self.depths.collect(completed);
         self.samplers.collect(completed);
     }
 

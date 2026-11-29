@@ -32,6 +32,13 @@ pub enum VertexFormat {
     Float32x4,
 }
 
+/// Supported depth-only render attachment formats.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum DepthFormat {
+    /// Single-component, 32-bit floating-point depth.
+    Depth32Float,
+}
+
 /// Vertex attribute within one vertex buffer.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct VertexAttribute {
