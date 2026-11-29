@@ -24,7 +24,7 @@ const METADATA: &str = concat!(
     "adapter=Intel Iris Plus Graphics 640\n",
 );
 
-fn block_on<T>(future: impl Future<Output = T>) -> T {
+pub(super) fn block_on<T>(future: impl Future<Output = T>) -> T {
     use std::{
         pin::pin,
         sync::Arc,

@@ -382,7 +382,12 @@ impl Cube {
         graph.plan.encode_into(
             &mut scratch,
             GpuError::InvalidDescriptor("one cube pass is required"),
-            |_| {
+            |pass| {
+                if pass.name != "cube" {
+                    return Err(GpuError::InvalidDescriptor(
+                        "unsupported cube graph operation",
+                    ));
+                }
                 Ok(Some(IndexedPass {
                     color: None,
                     clear: self.mode.clear_color(),
@@ -406,3 +411,6 @@ impl Cube {
         pass.ok_or(GpuError::InvalidDescriptor("cube pass was not encoded"))
     }
 }
+
+#[cfg(test)]
+mod tests;
