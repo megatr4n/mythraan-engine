@@ -105,16 +105,18 @@ impl Benchmark {
         if elapsed < SAMPLE {
             return Ok(false);
         }
-        if let (Some(cpu), Some(interval)) =
-            (self.cpu.take_summary(), self.intervals.take_summary())
-        {
+        if let (Some(cpu), Some((interval, interval_max))) = (
+            self.cpu.take_summary(),
+            self.intervals.take_summary_with_max(),
+        ) {
             eprintln!(
-                "benchmark seconds={:.3} frames={} fps={:.1} {} interval_ms={}",
+                "benchmark seconds={:.3} frames={} fps={:.1} {} interval_ms={} interval_max_ms={:.4}",
                 elapsed.as_secs_f64(),
                 cpu.count,
                 cpu.count as f64 / elapsed.as_secs_f64(),
                 cpu.metrics,
                 triplet(&interval),
+                interval_max.as_secs_f64() * 1_000.0,
             );
         }
         if let Some(trace) = &self.trace {
@@ -188,13 +190,14 @@ impl CpuStats {
     }
 
     fn take_summary(&mut self) -> Option<CpuSummary> {
-        let total = self.total.take_summary()?;
+        let (total, total_max) = self.total.take_summary_with_max()?;
         let drawable_wait = self.drawable_wait.take_summary()?;
         let command_preparation = self.command_preparation.take_summary()?;
         let submit_present = self.submit_present.take_summary()?;
         let mut metrics = format!(
-            "cpu_ms={} drawable_wait_ms={} prepare_ms={} submit_present_ms={}",
+            "cpu_ms={} cpu_max_ms={:.4} drawable_wait_ms={} prepare_ms={} submit_present_ms={}",
             triplet(&total),
+            total_max.as_secs_f64() * 1_000.0,
             triplet(&drawable_wait),
             triplet(&command_preparation),
             triplet(&submit_present),

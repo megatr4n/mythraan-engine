@@ -27,6 +27,10 @@ impl FrameStats {
 
     /// Summarizes the pending durations and starts a fresh interval.
     pub fn take_summary(&mut self) -> Option<FrameSummary> {
+        self.take_summary_with_max().map(|(summary, _)| summary)
+    }
+
+    pub(crate) fn take_summary_with_max(&mut self) -> Option<(FrameSummary, Duration)> {
         let count = self.samples.len();
         if count == 0 {
             return None;
@@ -44,8 +48,9 @@ impl FrameStats {
             p95: percentile(95)?,
             p99: percentile(99)?,
         };
+        let max = self.samples.last().copied()?;
         self.samples.clear();
-        Some(summary)
+        Some((summary, max))
     }
 }
 
@@ -78,5 +83,22 @@ mod tests {
         let summary = stats.take_summary().unwrap();
         assert_eq!(summary.mean, summary.p95);
         assert_eq!(summary.p95, summary.p99);
+    }
+
+    #[test]
+    fn maximum_catches_a_stall_outside_p99_and_resets() {
+        let mut stats = FrameStats::default();
+        for _ in 0..99 {
+            stats.record(Duration::from_millis(1));
+        }
+        stats.record(Duration::from_millis(110));
+        let (summary, max) = stats.take_summary_with_max().unwrap();
+        assert_eq!(summary.p99, Duration::from_millis(1));
+        assert_eq!(max, Duration::from_millis(110));
+
+        assert_eq!(stats.take_summary_with_max(), None);
+        stats.record(Duration::from_millis(2));
+        let (_, max) = stats.take_summary_with_max().unwrap();
+        assert_eq!(max, Duration::from_millis(2));
     }
 }
