@@ -5,33 +5,33 @@ use mythraan_core::{
     watcher::{FileWatcher, WatchError},
 };
 
+mod source;
+
 const SHADER_FILE: &str = "triangle.wgsl";
 
 pub(crate) struct ShaderWatch {
     files: FileWatcher,
     vfs: DirVfs,
-    last_attempt: String,
+    last_candidate: Option<String>,
     initial_read: bool,
 }
 
 impl ShaderWatch {
-    pub(crate) fn new(directory: &Path, active_source: &str) -> io::Result<Self> {
+    pub(crate) fn new(directory: &Path) -> io::Result<Self> {
         Ok(Self {
             files: FileWatcher::watch(directory, Duration::from_millis(60))
                 .map_err(io::Error::other)?,
             vfs: DirVfs::new(directory)?,
-            last_attempt: active_source.into(),
+            last_candidate: None,
             initial_read: true,
         })
     }
 
-    pub(crate) fn record_applied(&mut self, source: &str) {
-        if source != self.last_attempt {
-            source.clone_into(&mut self.last_attempt);
-        }
+    pub(crate) fn clear_attempt(&mut self) {
+        self.last_candidate = None;
     }
 
-    pub(crate) fn poll(&mut self) -> io::Result<Option<String>> {
+    pub(crate) fn poll(&mut self, active_source: &str) -> io::Result<Option<String>> {
         let changed = match self.files.poll() {
             Ok(events) => events
                 .iter()
@@ -45,10 +45,10 @@ impl ShaderWatch {
         let bytes = self.vfs.read(SHADER_FILE)?;
         let source = String::from_utf8(bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        if source == self.last_attempt {
-            return Ok(None);
-        }
-        self.last_attempt.clone_from(&source);
-        Ok(Some(source))
+        Ok(source::next_candidate(
+            &mut self.last_candidate,
+            active_source,
+            source,
+        ))
     }
 }

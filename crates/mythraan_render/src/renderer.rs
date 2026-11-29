@@ -74,7 +74,7 @@ impl<W: WindowHandle> Renderer<W> {
         triangle.reload(&mut self.gpu, source).await?;
         #[cfg(feature = "shader-hot-reload")]
         if let Some(watch) = &mut self.shader_watch {
-            watch.record_applied(source);
+            watch.clear_attempt();
         }
         Ok(())
     }
@@ -84,23 +84,19 @@ impl<W: WindowHandle> Renderer<W> {
     /// The current program remains active until a replacement succeeds.
     #[cfg(feature = "shader-hot-reload")]
     pub fn watch_triangle_shader(&mut self, directory: &std::path::Path) -> std::io::Result<()> {
-        let triangle = self
-            .triangle
-            .as_ref()
-            .ok_or_else(|| std::io::Error::other("triangle is disabled"))?;
-        self.shader_watch = Some(crate::shader_watch::ShaderWatch::new(
-            directory,
-            triangle.active_source(),
-        )?);
+        if self.triangle.is_none() {
+            return Err(std::io::Error::other("triangle is disabled"));
+        }
+        self.shader_watch = Some(crate::shader_watch::ShaderWatch::new(directory)?);
         Ok(())
     }
 
     /// Reads a changed shader through the renderer's virtual filesystem.
     #[cfg(feature = "shader-hot-reload")]
     pub fn poll_triangle_shader(&mut self) -> std::io::Result<Option<String>> {
-        match &mut self.shader_watch {
-            Some(watch) => watch.poll(),
-            None => Ok(None),
+        match (&mut self.shader_watch, &self.triangle) {
+            (Some(watch), Some(triangle)) => watch.poll(triangle.active_source()),
+            _ => Ok(None),
         }
     }
 
