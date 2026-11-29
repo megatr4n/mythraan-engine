@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use mythraan_gpu::{FrameStatus, FrameTiming, Gpu, GpuError, PresentMode, Surface, WindowHandle};
 
-use crate::{cube::Cube, triangle::Triangle};
+use crate::{
+    cube::{Cube, CubeMode},
+    triangle::Triangle,
+};
 
 /// Per-frame outcome from the window renderer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,13 +74,33 @@ impl<W: WindowHandle> Renderer<W> {
         size: [u32; 2],
         mode: PresentMode,
     ) -> Result<Self, GpuError> {
+        Self::new_cube_mode(window, size, mode, CubeMode::Debug).await
+    }
+
+    /// Opens the indexed cube with a neutral material and one directional light.
+    ///
+    /// Returns an unsupported capability error if the surface lacks an sRGB format.
+    pub async fn new_lit_cube(
+        window: Arc<W>,
+        size: [u32; 2],
+        mode: PresentMode,
+    ) -> Result<Self, GpuError> {
+        Self::new_cube_mode(window, size, mode, CubeMode::Lit).await
+    }
+
+    async fn new_cube_mode(
+        window: Arc<W>,
+        size: [u32; 2],
+        mode: PresentMode,
+        cube_mode: CubeMode,
+    ) -> Result<Self, GpuError> {
         let mut renderer = Self::new(window, [0; 2], mode).await?;
         let surface = renderer
             .surface
             .as_ref()
             .ok_or(GpuError::UnconfiguredSurface)?;
         let format = renderer.gpu.surface_color_format(surface)?;
-        renderer.cube = Some(Cube::new(&mut renderer.gpu, format, false).await?);
+        renderer.cube = Some(Cube::new(&mut renderer.gpu, format, false, cube_mode).await?);
         renderer.resize(size)?;
         Ok(renderer)
     }
@@ -134,12 +157,12 @@ impl<W: WindowHandle> Renderer<W> {
     /// Watches a directory for edits to the selected scene's shader.
     #[cfg(feature = "shader-hot-reload")]
     pub fn watch_scene_shader(&mut self, directory: &std::path::Path) -> std::io::Result<()> {
-        if self.cube.is_none() {
+        let Some(cube) = &self.cube else {
             return self.watch_triangle_shader(directory);
-        }
+        };
         self.shader_watch = Some(crate::shader_watch::ShaderWatch::new(
             directory,
-            "cube.wgsl",
+            cube.mode.shader_file(),
         )?);
         Ok(())
     }

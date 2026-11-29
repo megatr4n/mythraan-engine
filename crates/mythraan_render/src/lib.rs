@@ -3,6 +3,7 @@
 //! Rendering operations built on the Mythraan GPU boundary.
 
 mod cube;
+mod cube_lighting;
 mod cube_mesh;
 mod cube_uniform;
 mod depth_key;

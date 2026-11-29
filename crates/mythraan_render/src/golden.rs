@@ -2,7 +2,7 @@ use std::{fs, io, path::Path, time::SystemTime};
 
 use mythraan_gpu::{ColorFormat, Gpu, GpuError};
 
-use crate::cube::Cube;
+use crate::cube::{Cube, CubeMode};
 
 #[path = "golden_compare.rs"]
 mod compare;
@@ -48,7 +48,7 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 async fn render(reverse: bool) -> Result<Vec<u8>, GpuError> {
     let mut gpu = Gpu::open_headless().await?;
     let target = gpu.create_readback_target(SIZE).await?;
-    let mut cube = Cube::new(&mut gpu, ColorFormat::Rgba8Srgb, reverse).await?;
+    let mut cube = Cube::new(&mut gpu, ColorFormat::Rgba8Srgb, reverse, CubeMode::Debug).await?;
     cube.depth = cube.prepare_depth(&mut gpu, SIZE)?;
     cube.capture(&mut gpu, &target, SIZE).await
 }
@@ -197,7 +197,7 @@ fn rejected_cube_shader_keeps_the_drawable_pipeline() -> Result<(), Box<dyn std:
     block_on(async {
         let mut gpu = Gpu::open_headless().await?;
         let target = gpu.create_readback_target(SIZE).await?;
-        let mut cube = Cube::new(&mut gpu, ColorFormat::Rgba8Srgb, false).await?;
+        let mut cube = Cube::new(&mut gpu, ColorFormat::Rgba8Srgb, false, CubeMode::Debug).await?;
         cube.depth = cube.prepare_depth(&mut gpu, SIZE)?;
         let original = cube.capture(&mut gpu, &target, SIZE).await?;
         assert!(cube.reload(&mut gpu, "invalid shader").await.is_err());

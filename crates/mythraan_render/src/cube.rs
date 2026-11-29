@@ -6,14 +6,69 @@ use mythraan_gpu::{
 };
 use mythraan_math::{
     camera::{Camera, reversed_perspective},
-    glam::{Quat, Vec2, Vec3},
+    glam::{Mat4, Quat, Vec2, Vec3},
     transform::Transform,
 };
 
-use crate::{cube_mesh, cube_uniform, depth_key::DepthKey};
+use crate::{cube_lighting, cube_mesh, cube_uniform, depth_key::DepthKey};
 
-const CUBE_WGSL: &str = include_str!("../shaders/cube.wgsl");
-const CLEAR_COLOR: [f64; 4] = [0.02, 0.03, 0.04, 1.0];
+#[derive(Clone, Copy)]
+pub(crate) enum CubeMode {
+    Debug,
+    Lit,
+}
+
+impl CubeMode {
+    const fn shader(self) -> &'static str {
+        match self {
+            Self::Debug => include_str!("../shaders/cube.wgsl"),
+            Self::Lit => include_str!("../shaders/cube_lit.wgsl"),
+        }
+    }
+
+    #[cfg(feature = "shader-hot-reload")]
+    pub(crate) const fn shader_file(self) -> &'static str {
+        match self {
+            Self::Debug => "cube.wgsl",
+            Self::Lit => "cube_lit.wgsl",
+        }
+    }
+
+    const fn clear_color(self) -> [f64; 4] {
+        match self {
+            Self::Debug => [0.02, 0.03, 0.04, 1.0],
+            Self::Lit => [0.040, 0.054, 0.070, 1.0],
+        }
+    }
+
+    fn check_target(self, target: ColorFormat) -> Result<(), GpuError> {
+        match (self, target) {
+            (Self::Lit, ColorFormat::Rgba8 | ColorFormat::Bgra8) => {
+                Err(GpuError::Unsupported("sRGB color target for the lit cube"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+struct Lit {
+    material: BindGroupHandle,
+    light: [[f32; 4]; 2],
+}
+
+enum FrameUniform {
+    Debug([u8; cube_uniform::SIZE]),
+    Lit([u8; cube_uniform::LIT_SIZE]),
+}
+
+impl FrameUniform {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Debug(bytes) => bytes,
+            Self::Lit(bytes) => bytes,
+        }
+    }
+}
 
 pub(crate) struct DepthAttachment {
     pub(crate) key: DepthKey,
@@ -25,11 +80,13 @@ pub(crate) struct Cube {
     shader: mythraan_gpu::ShaderHandle,
     #[cfg(feature = "shader-hot-reload")]
     pub(crate) active_source: String,
+    pub(crate) mode: CubeMode,
     pipeline: RenderPipelineHandle,
     vertices: BufferHandle,
     indices: BufferHandle,
     uniform: BufferHandle,
     group: BindGroupHandle,
+    lit: Option<Lit>,
     camera: Camera,
     pub(crate) depth: Option<DepthAttachment>,
 }
@@ -39,10 +96,12 @@ impl Cube {
         gpu: &mut Gpu,
         target: ColorFormat,
         reverse_triangles: bool,
+        mode: CubeMode,
     ) -> Result<Self, GpuError> {
+        mode.check_target(target)?;
         let camera = Camera::looking_at(Vec3::new(3.0, 2.0, 4.0), Vec3::ZERO, 2.0)
             .ok_or(GpuError::InvalidDescriptor("invalid cube camera pose"))?;
-        let shader = gpu.create_shader(CUBE_WGSL).await?;
+        let shader = gpu.create_shader(mode.shader()).await?;
         let layout = gpu
             .create_bind_group_layout(&[BindingLayout {
                 binding: 0,
@@ -50,11 +109,40 @@ impl Cube {
                 visibility: Visibility::Graphics,
             }])
             .await?;
+        let mut layouts = vec![layout.clone()];
+        let lit = if matches!(mode, CubeMode::Lit) {
+            let bytes = cube_uniform::encode_vec4(cube_lighting::BASE);
+            let buffer = gpu
+                .create_buffer(bytes.len() as u64, BufferKind::Uniform)
+                .await?;
+            gpu.write_buffers(&[BufferUpload {
+                buffer: &buffer,
+                offset: 0,
+                bytes: &bytes,
+            }])
+            .await?;
+            let group = gpu
+                .create_bind_group(
+                    &layout,
+                    &[BindGroupEntry {
+                        binding: 0,
+                        resource: Binding::Buffer(&buffer),
+                    }],
+                )
+                .await?;
+            layouts.push(layout.clone());
+            Some(Lit {
+                material: group,
+                light: cube_lighting::light_uniforms(),
+            })
+        } else {
+            None
+        };
         let pipeline = gpu
             .create_render_pipeline_with_depth(
                 RenderPipelineDesc {
                     shader: shader.clone(),
-                    groups: vec![layout.clone()],
+                    groups: layouts,
                     vertex_entry: "vertex_main".into(),
                     fragment_entry: "fragment_main".into(),
                     vertex_buffers: vec![VertexLayout {
@@ -90,7 +178,10 @@ impl Cube {
         let indices = gpu
             .create_buffer(index_bytes.len() as u64, BufferKind::Index)
             .await?;
-        let capacity = cube_uniform::SIZE as u64;
+        let capacity = match mode {
+            CubeMode::Debug => cube_uniform::SIZE,
+            CubeMode::Lit => cube_uniform::LIT_SIZE,
+        } as u64;
         let uniform = gpu.create_buffer(capacity, BufferKind::Uniform).await?;
         gpu.reserve_frame_uploads(capacity).await?;
         let group = gpu
@@ -119,12 +210,14 @@ impl Cube {
             #[cfg(feature = "shader-hot-reload")]
             shader,
             #[cfg(feature = "shader-hot-reload")]
-            active_source: CUBE_WGSL.into(),
+            active_source: mode.shader().into(),
+            mode,
             pipeline,
             vertices,
             indices,
             uniform,
             group,
+            lit,
             camera,
             depth: None,
         })
@@ -162,11 +255,17 @@ impl Cube {
         measure_completion: bool,
     ) -> Result<(FrameStatus, Option<FrameTiming>), GpuError> {
         let depth = self.depth.as_ref().ok_or(GpuError::UnconfiguredSurface)?;
-        let matrices = self.matrices(depth.key.size)?;
+        let uniform = self.frame_uniform(depth.key.size)?;
+        let (groups, count) = self.bind_groups();
         gpu.draw_indexed_surface(
             surface,
-            CLEAR_COLOR,
-            self.draw_call(depth, &[&self.vertices], &[&self.group], &matrices),
+            self.mode.clear_color(),
+            self.draw_call(
+                depth,
+                &[&self.vertices],
+                &groups[..count],
+                uniform.as_bytes(),
+            ),
             measure_completion,
         )
     }
@@ -182,16 +281,37 @@ impl Cube {
             .depth
             .as_ref()
             .ok_or(GpuError::InvalidDescriptor("cube capture needs depth"))?;
-        let matrices = self.matrices(size)?;
+        let uniform = self.frame_uniform(size)?;
+        let (groups, count) = self.bind_groups();
         gpu.capture_indexed_rgba8(
             target,
-            CLEAR_COLOR,
-            self.draw_call(depth, &[&self.vertices], &[&self.group], &matrices),
+            self.mode.clear_color(),
+            self.draw_call(
+                depth,
+                &[&self.vertices],
+                &groups[..count],
+                uniform.as_bytes(),
+            ),
         )
         .await
     }
 
-    fn matrices(&self, [width, height]: [u32; 2]) -> Result<[u8; cube_uniform::SIZE], GpuError> {
+    fn bind_groups(&self) -> ([&BindGroupHandle; 2], usize) {
+        match &self.lit {
+            Some(lit) => ([&self.group, &lit.material], 2),
+            None => ([&self.group; 2], 1),
+        }
+    }
+
+    fn frame_uniform(&self, size: [u32; 2]) -> Result<FrameUniform, GpuError> {
+        let matrices = self.matrices(size)?;
+        Ok(match &self.lit {
+            Some(lit) => FrameUniform::Lit(cube_uniform::encode_lit(matrices, lit.light)),
+            None => FrameUniform::Debug(cube_uniform::encode(matrices)),
+        })
+    }
+
+    fn matrices(&self, [width, height]: [u32; 2]) -> Result<[Mat4; 3], GpuError> {
         let model = Transform {
             rotation: Quat::from_rotation_y(15.0_f32.to_radians()),
             ..Transform::IDENTITY
@@ -200,11 +320,7 @@ impl Cube {
         let projection =
             reversed_perspective(60.0_f32.to_radians(), width as f32 / height as f32, 0.1)
                 .ok_or(GpuError::InvalidDescriptor("invalid cube projection"))?;
-        Ok(cube_uniform::encode([
-            model,
-            self.camera.view(),
-            projection,
-        ]))
+        Ok([model, self.camera.view(), projection])
     }
 
     fn draw_call<'a>(
