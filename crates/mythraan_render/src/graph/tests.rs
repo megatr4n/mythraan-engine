@@ -1,0 +1,214 @@
+use super::*;
+
+const SIZE: [u32; 2] = [960, 540];
+
+fn color(graph: &mut Graph, name: &'static str, origin: Origin, usage: TextureUse) -> TextureId {
+    graph.texture(
+        name,
+        origin,
+        TextureDesc {
+            extent: Extent::Drawable,
+            format: Format::Color(ColorFormat::Rgba8Srgb),
+            samples: 1,
+            usage: TextureUse::COLOR.also(usage),
+        },
+    )
+}
+
+fn depth(graph: &mut Graph, name: &'static str, extent: Extent) -> TextureId {
+    graph.texture(
+        name,
+        Origin::Transient,
+        TextureDesc {
+            extent,
+            format: Format::Depth(DepthFormat::Depth32Float),
+            samples: 1,
+            usage: TextureUse::DEPTH.also(TextureUse::SAMPLED),
+        },
+    )
+}
+
+fn read(texture: TextureId) -> Access {
+    Access::Texture(texture, TextureUse::SAMPLED)
+}
+
+fn write(texture: TextureId, usage: TextureUse, store: Store) -> Write {
+    Write {
+        access: Access::Texture(texture, usage),
+        load: false,
+        store,
+    }
+}
+
+fn add(graph: &mut Graph, name: &'static str, reads: &[Access], writes: &[Write]) {
+    graph.add_pass(Pass {
+        name,
+        reads: reads.to_vec(),
+        writes: writes.to_vec(),
+    });
+}
+
+#[test]
+fn orders_shadow_before_main_and_deduplicates_dependencies() {
+    let mut graph = Graph::default();
+    let output = color(&mut graph, "window", Origin::Output, TextureUse::PRESENT);
+    let shadow = depth(&mut graph, "shadow map", Extent::Fixed([512; 2]));
+    let extra = depth(&mut graph, "shadow debug", Extent::Fixed([512; 2]));
+    let vertices = graph.buffer(
+        "vertices",
+        Origin::Input,
+        BufferDesc {
+            bytes: 128,
+            usage: BufferUse::VERTEX,
+        },
+    );
+    add(
+        &mut graph,
+        "main",
+        &[
+            read(shadow),
+            read(extra),
+            Access::Buffer(vertices, BufferUse::VERTEX),
+        ],
+        &[write(output, TextureUse::COLOR, Store::Keep)],
+    );
+    add(
+        &mut graph,
+        "shadow",
+        &[],
+        &[
+            write(shadow, TextureUse::DEPTH, Store::Keep),
+            write(extra, TextureUse::DEPTH, Store::Keep),
+        ],
+    );
+    graph.export(Access::Texture(output, TextureUse::PRESENT));
+
+    let schedule = graph.schedule(SIZE).unwrap();
+    assert_eq!(schedule.order, [1, 0]);
+    assert_eq!(schedule.dependencies, [vec![1], vec![]]);
+    assert_eq!(schedule.roots, [0]);
+}
+
+#[test]
+fn rejects_cycles_even_without_exports() {
+    let mut graph = Graph::default();
+    let a = depth(&mut graph, "a", Extent::Drawable);
+    let b = depth(&mut graph, "b", Extent::Drawable);
+    add(
+        &mut graph,
+        "first",
+        &[read(b)],
+        &[write(a, TextureUse::DEPTH, Store::Keep)],
+    );
+    add(
+        &mut graph,
+        "second",
+        &[read(a)],
+        &[write(b, TextureUse::DEPTH, Store::Keep)],
+    );
+    assert_eq!(
+        graph.schedule(SIZE).err(),
+        Some(GraphError::Cycle(vec!["first", "second"]))
+    );
+}
+
+#[test]
+fn rejects_multiple_writers_during_validation() {
+    let mut graph = Graph::default();
+    let target = depth(&mut graph, "depth", Extent::Drawable);
+    for name in ["prepass", "main"] {
+        add(
+            &mut graph,
+            name,
+            &[],
+            &[write(target, TextureUse::DEPTH, Store::Keep)],
+        );
+    }
+    assert_eq!(
+        graph.schedule(SIZE).err(),
+        Some(GraphError::MultipleWriters("depth"))
+    );
+}
+
+#[test]
+fn rejects_reads_of_uninitialized_discarded_and_in_place_outputs() {
+    let mut graph = Graph::default();
+    let target = depth(&mut graph, "depth", Extent::Drawable);
+    add(&mut graph, "reader", &[read(target)], &[]);
+    assert_eq!(
+        graph.schedule(SIZE).err(),
+        Some(GraphError::Uninitialized("depth"))
+    );
+    add(
+        &mut graph,
+        "writer",
+        &[],
+        &[write(target, TextureUse::DEPTH, Store::Discard)],
+    );
+    assert_eq!(
+        graph.schedule(SIZE).err(),
+        Some(GraphError::Discarded("depth"))
+    );
+    graph.passes.pop();
+    graph.passes[0]
+        .writes
+        .push(write(target, TextureUse::DEPTH, Store::Keep));
+    assert_eq!(
+        graph.schedule(SIZE).err(),
+        Some(GraphError::InPlace("depth"))
+    );
+}
+
+#[test]
+fn rejects_invalid_ids_accesses_and_attachment_sizes() {
+    let mut graph = Graph::default();
+    add(&mut graph, "bad", &[read(TextureId(1))], &[]);
+    assert_eq!(
+        graph.schedule(SIZE).err(),
+        Some(GraphError::InvalidResource(1))
+    );
+    graph.passes.clear();
+    let input = color(&mut graph, "input", Origin::Input, TextureUse::COPY_SRC);
+    add(&mut graph, "bad", &[read(input)], &[]);
+    assert_eq!(
+        graph.schedule(SIZE).err(),
+        Some(GraphError::InvalidAccess("input"))
+    );
+    graph.passes.clear();
+    add(
+        &mut graph,
+        "bad",
+        &[],
+        &[write(input, TextureUse::COLOR, Store::Keep)],
+    );
+    assert_eq!(
+        graph.schedule(SIZE).err(),
+        Some(GraphError::WritesInput("input"))
+    );
+    graph.passes.clear();
+    graph.export(Access::Texture(input, TextureUse::COPY_SRC));
+    assert_eq!(
+        graph.schedule(SIZE).err(),
+        Some(GraphError::InvalidExport("input"))
+    );
+    graph.exports.clear();
+    let target = color(&mut graph, "target", Origin::Output, TextureUse::PRESENT);
+    let z = depth(&mut graph, "depth", Extent::Fixed([16; 2]));
+    add(
+        &mut graph,
+        "bad",
+        &[],
+        &[
+            write(target, TextureUse::COLOR, Store::Keep),
+            write(z, TextureUse::DEPTH, Store::Discard),
+        ],
+    );
+    assert_eq!(
+        graph.schedule(SIZE).err(),
+        Some(GraphError::InvalidAttachments("bad"))
+    );
+    assert_eq!(
+        graph.schedule([0, 540]).err(),
+        Some(GraphError::InvalidDescriptor("input"))
+    );
+}
