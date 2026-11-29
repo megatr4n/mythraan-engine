@@ -128,6 +128,11 @@ fn main() {
             return Err(std::io::Error::other("a zero drawable must defer rendering").into());
         }
         renderer.resize([64, 64])?;
+        let report = renderer.adapter_report()?;
+        assert!(report.starts_with("adapter="));
+        assert!(report.contains("backend=Metal"));
+        assert!(report.contains("surface_format="));
+        assert!(report.contains("vsync_supported=true"));
         Ok((window, renderer))
     }
 

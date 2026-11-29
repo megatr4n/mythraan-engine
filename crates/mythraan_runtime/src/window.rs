@@ -180,6 +180,9 @@ impl WindowApp {
             }
             renderer
         };
+        if self.settings.benchmark {
+            eprintln!("{}", renderer.adapter_report()?);
+        }
         eprintln!("drawable={}x{} present={mode:?}", size.width, size.height);
         Ok(ActiveWindow {
             window,

@@ -20,6 +20,7 @@ mod depth;
 mod indexed;
 mod pipelines;
 mod readback;
+mod report;
 mod resources;
 mod shaders;
 mod textures;

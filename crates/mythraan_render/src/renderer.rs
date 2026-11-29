@@ -190,6 +190,11 @@ impl<W: WindowHandle> Renderer<W> {
         Ok(())
     }
 
+    /// Reports the adapter and negotiated surface format for benchmark startup logs.
+    pub fn adapter_report(&self) -> Result<String, GpuError> {
+        self.gpu.adapter_report(self.surface.as_ref())
+    }
+
     /// Updates the drawable size. A zero-sized drawable stops presenting.
     pub fn resize(&mut self, size: [u32; 2]) -> Result<(), GpuError> {
         if size == self.size {

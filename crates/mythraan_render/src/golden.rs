@@ -50,6 +50,7 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 
 async fn render(mode: CubeMode, reverse: bool) -> Result<Vec<u8>, GpuError> {
     let mut gpu = Gpu::open_headless().await?;
+    eprintln!("{}", gpu.adapter_report(None)?);
     let target = gpu.create_readback_target(SIZE).await?;
     let mut cube = Cube::new(&mut gpu, ColorFormat::Rgba8Srgb, reverse, mode).await?;
     cube.graph = cube.prepare_graph(&mut gpu, SIZE, TextureUse::COPY_SRC)?;
