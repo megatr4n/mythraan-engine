@@ -547,3 +547,7 @@ fn preferred_surface_format(
         .or_else(|| formats.first().copied())
         .ok_or_else(|| GpuError::Surface("adapter has no supported surface formats".into()))
 }
+
+#[cfg(test)]
+#[path = "model_test/native.rs"]
+mod model_native;
