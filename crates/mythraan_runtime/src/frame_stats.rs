@@ -56,15 +56,17 @@ impl FrameStats {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn empty_window_has_no_summary() {
+        use super::FrameStats;
+
         assert_eq!(FrameStats::default().take_summary(), None);
     }
 
     #[test]
     fn reports_mean_and_nearest_rank_percentiles_then_resets() {
+        use super::{Duration, FrameStats, FrameSummary};
+
         let mut stats = FrameStats::default();
         for value in (1..=100).rev() {
             stats.record(Duration::from_micros(value));
@@ -87,6 +89,8 @@ mod tests {
 
     #[test]
     fn maximum_catches_a_stall_outside_p99_and_resets() {
+        use super::{Duration, FrameStats};
+
         let mut stats = FrameStats::default();
         for _ in 0..99 {
             stats.record(Duration::from_millis(1));

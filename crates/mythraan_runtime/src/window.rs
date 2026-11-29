@@ -6,6 +6,7 @@ use std::{
 
 use mythraan_render::{FrameOutcome, PresentMode, Renderer};
 
+#[path = "window/timing.rs"]
 mod timing;
 use timing::Timing;
 use winit::{

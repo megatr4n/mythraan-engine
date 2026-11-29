@@ -21,18 +21,27 @@ pub(super) struct ReloadTiming {
 pub(super) struct Timing {
     interval_start: Instant,
     interval: CpuStats,
-    total_frames: u64,
+    pub(super) total_frames: u64,
     benchmark: Option<Benchmark>,
 }
 
 impl Timing {
     pub(super) fn new(benchmark: bool, trace: Option<PathBuf>) -> Self {
+        Self::with_timing(benchmark, trace, WARMUP, SAMPLE)
+    }
+
+    pub(super) fn with_timing(
+        benchmark: bool,
+        trace: Option<PathBuf>,
+        warmup: Duration,
+        sample: Duration,
+    ) -> Self {
         let now = Instant::now();
         Self {
             interval_start: now,
             interval: CpuStats::default(),
             total_frames: 0,
-            benchmark: benchmark.then(|| Benchmark::new(now, trace)),
+            benchmark: benchmark.then(|| Benchmark::new(now, trace, warmup, sample)),
         }
     }
 
@@ -69,16 +78,18 @@ impl Timing {
 struct Benchmark {
     start: Instant,
     last: Option<Instant>,
+    sample_duration: Duration,
     cpu: CpuStats,
     intervals: FrameStats,
     trace: Option<Trace>,
 }
 
 impl Benchmark {
-    fn new(now: Instant, trace: Option<PathBuf>) -> Self {
+    fn new(now: Instant, trace: Option<PathBuf>, warmup: Duration, sample: Duration) -> Self {
         Self {
-            start: now + WARMUP,
+            start: now + warmup,
             last: None,
+            sample_duration: sample,
             cpu: CpuStats::default(),
             intervals: FrameStats::default(),
             trace: trace.map(|path| Trace {
@@ -111,7 +122,7 @@ impl Benchmark {
                 reload,
             });
         }
-        if elapsed < SAMPLE {
+        if elapsed < self.sample_duration {
             return Ok(false);
         }
         if let (Some(cpu), Some((interval, interval_max))) = (
@@ -254,11 +265,11 @@ fn triplet(summary: &FrameSummary) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn trace_attaches_reload_duration_and_status_only_to_its_frame() {
-        let mut benchmark = Benchmark::new(Instant::now(), Some(PathBuf::new()));
+        use super::*;
+
+        let mut benchmark = Benchmark::new(Instant::now(), Some(PathBuf::new()), WARMUP, SAMPLE);
         let phases = FrameTiming {
             drawable_wait: Duration::from_nanos(1),
             command_preparation: Duration::from_nanos(2),

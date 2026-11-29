@@ -19,3 +19,8 @@ winit.workspace = true
 [[test]]
 name = "triangle_startup"
 harness = false
+
+[[test]]
+name = "frame_report"
+harness = false
+required-features = ["shader-hot-reload"]
