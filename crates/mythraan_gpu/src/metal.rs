@@ -8,7 +8,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use crate::{
     BindGroupLayoutHandle, Capabilities, ComputePipelineDesc, FRAMES_IN_FLIGHT, RenderPipelineDesc,
     device_status::{DeviceStatus, DeviceStatusError},
-    frame_timing::begin_drawable_wait,
+    frame_timing::{begin_drawable_wait, measure_diagnostic_completion},
     slots::Slots,
     submissions::Submissions,
 };
@@ -48,7 +48,7 @@ pub enum FrameStatus {
     Lost,
 }
 
-/// CPU-side durations for the three contiguous phases of a presented frame.
+/// CPU-side durations for the three phases of a presented frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FrameTiming {
     /// Elapsed time preparing the submission queue and acquiring the drawable.
@@ -57,7 +57,7 @@ pub struct FrameTiming {
     pub command_preparation: Duration,
     /// Elapsed time calling submit and present.
     pub submit_present: Duration,
-    /// Observed time from submit to execution completion in diagnostic mode.
+    /// Observed time from submit to fence completion, before resource cleanup.
     pub gpu_completion: Option<Duration>,
 }
 
@@ -351,14 +351,16 @@ impl Gpu {
         let submission = self.queue.submit([commands]);
         self.submissions.record(serial, submission.clone());
         let completion = match submit_start.filter(|_| measure_completion) {
-            Some(start) => {
-                let wait_start = Instant::now();
-                self.wait_for_submission(submission)?;
-                self.submissions.finish_all();
-                self.collect_retired();
-                let done = Instant::now();
-                Some((done.duration_since(start), done.duration_since(wait_start)))
-            }
+            Some(start) => Some(measure_diagnostic_completion(
+                self,
+                start,
+                Instant::now,
+                |gpu| gpu.wait_for_submission(submission),
+                |gpu| {
+                    gpu.submissions.finish_all();
+                    gpu.collect_retired();
+                },
+            )?),
             None => None,
         };
         self.queue.present(frame);
@@ -367,10 +369,12 @@ impl Gpu {
             (Some(acquire), Some(prepare), Some(submit)) => Some(FrameTiming {
                 drawable_wait: prepare.duration_since(acquire),
                 command_preparation: submit.duration_since(prepare),
-                submit_present: submit
-                    .elapsed()
-                    .saturating_sub(completion.map_or(Duration::ZERO, |(_, wait)| wait)),
-                gpu_completion: completion.map(|(elapsed, _)| elapsed),
+                submit_present: submit.elapsed().saturating_sub(
+                    completion
+                        .as_ref()
+                        .map_or(Duration::ZERO, |timing| timing.excluded_from_cpu),
+                ),
+                gpu_completion: completion.map(|timing| timing.gpu_completion),
             }),
             _ => None,
         };
