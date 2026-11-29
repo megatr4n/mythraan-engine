@@ -103,6 +103,22 @@ impl GlobalTransform {
         inverse.is_finite().then_some(Self(inverse))
     }
 
+    /// Returns the inverse transpose of the linear part, for transforming normals.
+    /// Normalize the transformed normal before using it in lighting.
+    /// Returns `None` for non-affine, singular, or non-finite inputs or results.
+    #[must_use]
+    pub fn normal_matrix(self) -> Option<Mat3> {
+        if !self.0.is_finite() || self.0.row(3) != Vec4::W {
+            return None;
+        }
+        let linear = Mat3::from_mat4(self.0).as_dmat3();
+        if linear.determinant() == 0.0 {
+            return None;
+        }
+        let normal = linear.inverse().transpose().as_mat3();
+        normal.is_finite().then_some(normal)
+    }
+
     /// Extracts a local transform, encoding a reflection as negative X scale.
     /// Returns `None` for non-finite or non-affine matrices, shear above tolerance,
     /// or scales that are zero or cannot be represented.
@@ -167,6 +183,43 @@ mod tests {
     use super::*;
 
     const TOLERANCE: f32 = 1.0e-5;
+
+    #[test]
+    fn normal_matrix_preserves_orthogonality_under_nonuniform_scale_and_shear() {
+        let model = Mat4::from_cols(
+            Vec4::new(2.0, 0.0, 0.0, 0.0),
+            Vec4::new(1.0, 3.0, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, 4.0, 0.0),
+            Vec4::new(5.0, 6.0, 7.0, 1.0),
+        );
+        let normal = GlobalTransform(model).normal_matrix().unwrap() * Vec3::X;
+        assert!(normal.abs_diff_eq(Vec3::new(0.5, -1.0 / 6.0, 0.0), TOLERANCE));
+        assert!(normal.dot(model.transform_vector3(Vec3::Y)).abs() < TOLERANCE);
+        assert!(normal.dot(model.transform_vector3(Vec3::Z)).abs() < TOLERANCE);
+    }
+
+    #[test]
+    fn normalized_model_direction_matches_normal_matrix_for_uniform_scale() {
+        let model = Mat4::from_scale_rotation_translation(
+            Vec3::splat(3.0),
+            Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            Vec3::splat(10.0),
+        );
+        let normal = GlobalTransform(model).normal_matrix().unwrap() * Vec3::X;
+        let direction = model.transform_vector3(Vec3::X).normalize();
+        assert!(normal.normalize().abs_diff_eq(Vec3::Y, TOLERANCE));
+        assert!(direction.abs_diff_eq(normal.normalize(), TOLERANCE));
+    }
+
+    #[test]
+    fn normal_matrix_rejects_invalid_transforms() {
+        assert_eq!(
+            GlobalTransform(Mat4::from_scale(Vec3::X)).normal_matrix(),
+            None
+        );
+        assert_eq!(GlobalTransform(Mat4::NAN).normal_matrix(), None);
+        assert_eq!(GlobalTransform(Mat4::ZERO).normal_matrix(), None);
+    }
 
     #[test]
     fn identity_preserves_transforms() {
