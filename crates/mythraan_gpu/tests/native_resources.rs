@@ -194,7 +194,78 @@ fn rejects_larger_bindings_without_replacing_the_pipeline() -> Result<(), GpuErr
             "the new binding needs 16 bytes: {result:?}"
         );
         gpu.dispatch(&pipeline, &[&group], [1, 1, 1])?;
+
+        for incompatible in [
+            source.replace("@group(0)", "@group(1)"),
+            source.replace("@binding(0)", "@binding(1)"),
+            source
+                .replace("var<storage, read_write>", "var<uniform>")
+                .replace("output = 42u;", "let value = output;"),
+            source
+                .replace("read_write", "read")
+                .replace("output = 42u;", "let value = output;"),
+        ] {
+            let valid_module = gpu.create_shader(&incompatible).await?;
+            gpu.destroy_shader(&valid_module)?;
+            let result = gpu.replace_shader(&shader, &incompatible).await;
+            assert!(
+                result.is_err(),
+                "incompatible layout accepted: {incompatible}"
+            );
+            gpu.dispatch(&pipeline, &[&group], [1, 1, 1])?;
+        }
+
+        let unused = source.replace("output = 42u;", "");
+        gpu.replace_shader(&shader, &unused).await?;
+        gpu.replace_shader(&shader, source).await?;
+        gpu.dispatch(&pipeline, &[&group], [1, 1, 1])?;
         gpu.wait_idle()
+    })
+}
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn reload_checks_buffer_sizes_for_cached_render_entry_points() -> Result<(), GpuError> {
+    use mythraan_gpu::{BindingKind, BindingLayout, RenderPipelineDesc, Visibility};
+
+    block_on(async {
+        let mut gpu = Gpu::open_headless().await?;
+        let source = "
+            @group(0) @binding(0) var<uniform> active_value: f32;
+            @group(0) @binding(1) var<uniform> spare: f32;
+            @vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
+            @fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(active_value); }
+            @fragment fn other_fs() -> @location(0) vec4<f32> { return vec4<f32>(spare); }";
+        let shader = gpu.create_shader(source).await?;
+        let layout = gpu
+            .create_bind_group_layout(&[BindingLayout {
+                binding: 0,
+                kind: BindingKind::Uniform,
+                visibility: Visibility::Graphics,
+            }])
+            .await?;
+        let descriptor = RenderPipelineDesc {
+            shader: shader.clone(),
+            groups: vec![layout],
+            vertex_entry: "vs".into(),
+            fragment_entry: "fs".into(),
+            vertex_buffers: vec![],
+            target: ColorFormat::Bgra8Srgb,
+        };
+        let pipeline = gpu.create_render_pipeline(descriptor.clone()).await?;
+        let larger_spare = source
+            .replace("spare: f32", "spare: vec4<f32>")
+            .replace("return vec4<f32>(spare)", "return spare");
+        gpu.replace_shader(&shader, &larger_spare).await?;
+        let larger_active = larger_spare
+            .replace("active_value: f32", "active_value: vec4<f32>")
+            .replace("return vec4<f32>(active_value)", "return active_value");
+        assert!(matches!(
+            gpu.replace_shader(&shader, &larger_active).await,
+            Err(GpuError::Backend(detail)) if detail.contains("group 0 binding 0 minimum from 4 to 16")
+        ));
+        assert_eq!(pipeline, gpu.create_render_pipeline(descriptor).await?);
+        Ok(())
     })
 }
 
