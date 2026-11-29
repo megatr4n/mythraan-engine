@@ -32,6 +32,7 @@ struct Fake {
     layouts: Cache<LayoutKey, Key>,
     pipelines: Cache<(Kind, Key, Key), Key>,
     queue: Submissions<()>,
+    backend_idle: bool,
     status: DeviceStatus,
 }
 
@@ -117,6 +118,7 @@ impl Fake {
             return Err(Failure::InUse(kind));
         }
 
+        self.refresh_completion();
         let retired = self.slots[kind.index()].retire(&handle.key, self.queue.latest());
         self.collect();
         if retired {
@@ -146,6 +148,7 @@ impl Fake {
             }
         }
 
+        self.refresh_completion();
         let fence = self.queue.latest();
         assert!(self.slots[Kind::Shader.index()].replace(
             &shader.key,
@@ -161,6 +164,7 @@ impl Fake {
     }
 
     fn execute(&mut self, pipeline: Id, group: Id) -> Result<(), Failure> {
+        self.refresh_completion();
         if self.queue.full().is_some() {
             self.queue.finish_oldest();
         }
@@ -168,7 +172,14 @@ impl Fake {
         self.get(self.handles.get(pipeline))?;
         self.check_group(self.handles.get(group))?;
         self.queue.record(self.queue.next().unwrap(), ());
+        self.backend_idle = false;
         Ok(())
+    }
+
+    fn refresh_completion(&mut self) {
+        if self.backend_idle {
+            self.queue.finish_all();
+        }
     }
 
     fn check_group(&self, handle: &Handle) -> Result<(), Failure> {
@@ -220,6 +231,7 @@ impl Adapter for Fake {
             Op::Destroy(id) => self.retire(self.handles.get(id).clone())?,
             Op::Reload(id, width) => self.reload(&self.handles.get(id).clone(), width)?,
             Op::Execute { pipeline, group } => self.execute(pipeline, group)?,
+            Op::Complete => self.backend_idle = true,
             Op::Finish => {
                 self.queue.finish_all();
                 self.collect();

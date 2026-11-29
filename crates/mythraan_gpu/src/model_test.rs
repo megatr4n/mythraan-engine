@@ -77,6 +77,8 @@ pub(super) enum Op {
     Destroy(Id),
     Reload(Id, Width),
     Execute { pipeline: Id, group: Id },
+    // Drain the backend queue without updating the wrapper's completion serial.
+    Complete,
     Finish,
     Lose,
 }
@@ -114,13 +116,22 @@ fn reference_trace_exercises_aliases_live_dependencies_and_rollback() {
             16 => assert_eq!(model.snapshot().retired, Ok(3)),
             17 => assert_eq!(reply, Err(Failure::Backend)),
             18 | 19 => assert_eq!(reply, Ok(None)),
-            22 => assert_eq!(reply, Err(Failure::Invalid(Kind::Sampler))),
-            26 => assert_eq!(reply, Err(Failure::Invalid(Kind::Compute))),
-            30 => assert_eq!(model.snapshot().retired, Ok(0)),
+            20 => {
+                let state = model.snapshot();
+                assert!(state.completed < state.submitted);
+            }
+            21 => {
+                let state = model.snapshot();
+                assert_eq!(state.completed, state.submitted);
+                assert_eq!(state.retired, Ok(0));
+            }
+            23 => assert_eq!(reply, Err(Failure::Invalid(Kind::Sampler))),
+            27 => assert_eq!(reply, Err(Failure::Invalid(Kind::Compute))),
+            31 => assert_eq!(model.snapshot().retired, Ok(0)),
             41 => assert!(model.snapshot().live.is_empty()),
             42..=46 => assert_eq!(reply, Err(Failure::Lost)),
             _ => {}
         }
     }
-    assert_eq!(PREFIX.len(), 31);
+    assert_eq!(PREFIX.len(), 32);
 }

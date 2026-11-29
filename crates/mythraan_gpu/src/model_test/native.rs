@@ -149,6 +149,12 @@ impl Native {
                     _ => unreachable!(),
                 }
             }
+            Op::Complete => {
+                self.gpu.poll_device(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(Duration::from_secs(5)),
+                })?;
+            }
             Op::Finish => self.gpu.wait_idle()?,
             Op::Lose => self.gpu.destroy(),
         }

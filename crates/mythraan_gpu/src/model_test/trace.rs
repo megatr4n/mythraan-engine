@@ -1,5 +1,5 @@
 use super::{Id, Kind, Model, Op, Spec, Stage, Width};
-use Op::{Create, Destroy, Execute, Finish, Reload};
+use Op::{Complete, Create, Destroy, Execute, Finish, Reload};
 use Spec::{Buffer, Group, Layout, Pipeline, Sampler, Shader, Texture};
 use Stage::{Compute, Render};
 use Width::{Scalar, Vector};
@@ -73,6 +73,7 @@ pub(in crate::model_test) const PREFIX: &[Op] = &[
         pipeline: 9,
         group: 7,
     },
+    Complete,
     Destroy(2),
     Create(21, Sampler),
     Execute {

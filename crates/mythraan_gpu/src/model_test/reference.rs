@@ -12,6 +12,7 @@ pub(in crate::model_test) struct Model {
     retired_after: Vec<u64>,
     submitted: u64,
     completed: u64,
+    backend_idle: bool,
     lost: bool,
 }
 
@@ -51,7 +52,7 @@ impl Model {
                 if self.pipeline_references(id) {
                     return Err(Failure::InUse(self.spec(name).kind()));
                 }
-                self.collect(completion.unwrap_or(self.completed));
+                self.poll_and_collect(completion);
                 self.live(name)?;
                 self.objects.get_mut(&id).unwrap().1 = false;
                 self.pipeline_minimums.remove(&id);
@@ -76,18 +77,23 @@ impl Model {
                 for &id in &pipelines {
                     self.pipeline_minimums.insert(id, width);
                 }
-                self.collect(completion.unwrap_or(self.completed));
+                self.poll_and_collect(completion);
                 self.retire(1 + pipelines.len());
                 Ok(None)
             }
             Op::Execute { pipeline, group } => {
                 let completed =
                     completion.unwrap_or(self.completed.max(self.submitted.saturating_sub(1)));
-                assert!(self.submitted - completed < 2);
-                self.collect(completed);
+                self.poll_and_collect(Some(completed));
+                assert!(self.submitted - self.completed < 2);
                 self.live(pipeline)?;
                 self.check_group(group)?;
                 self.submitted += 1;
+                self.backend_idle = false;
+                Ok(None)
+            }
+            Op::Complete => {
+                self.backend_idle = true;
                 Ok(None)
             }
             Op::Finish => {
@@ -96,6 +102,17 @@ impl Model {
             }
             Op::Lose => unreachable!(),
         }
+    }
+
+    fn poll_and_collect(&mut self, observation: Option<u64>) {
+        // A raw backend wait provides independent evidence of completion.
+        // The next API call that polls must see all pending work as done.
+        let completed = if self.backend_idle {
+            self.submitted
+        } else {
+            observation.unwrap_or(self.completed)
+        };
+        self.collect(completed);
     }
 
     fn check_group(&self, group: Id) -> Result<(), Failure> {
