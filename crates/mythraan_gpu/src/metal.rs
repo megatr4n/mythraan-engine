@@ -494,11 +494,9 @@ impl Gpu {
     ) -> Result<(), GpuError> {
         self.poll_submissions()?;
         let fence = self.submissions.latest();
-        if !slots(self).retire(handle, fence) {
-            return Err(GpuError::InvalidHandle(kind));
-        }
+        let retired = slots(self).retire(handle, fence);
         self.collect_retired();
-        Ok(())
+        retired.then_some(()).ok_or(GpuError::InvalidHandle(kind))
     }
 
     fn collect_retired(&mut self) {
