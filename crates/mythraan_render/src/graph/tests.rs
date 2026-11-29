@@ -308,7 +308,7 @@ fn orders_buffer_upload_before_use_and_rejects_uninitialized_exports() {
         Origin::Output,
         BufferDesc {
             bytes: 4,
-            usage: BufferUse(BufferUse::COPY_SRC.0 | BufferUse::COPY_DST.0),
+            usage: BufferUse::COPY_SRC.also(BufferUse::COPY_DST),
         },
     );
     let out = Access::Buffer(buffer, BufferUse::COPY_SRC);

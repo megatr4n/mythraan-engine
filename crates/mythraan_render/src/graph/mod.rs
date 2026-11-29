@@ -58,6 +58,10 @@ impl BufferUse {
     pub(crate) const COPY_SRC: Self = Self(1 << 3);
     pub(crate) const COPY_DST: Self = Self(1 << 4);
 
+    pub(crate) const fn also(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
     const fn allows(self, usage: Self) -> bool {
         usage.0.is_power_of_two() && self.0 & usage.0 == usage.0
     }

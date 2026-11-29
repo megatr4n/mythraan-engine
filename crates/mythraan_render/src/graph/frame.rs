@@ -47,9 +47,16 @@ impl FrameKey {
                 usage: TextureUse::DEPTH,
             },
         );
-        let mut input = |name, bytes, usage| {
+        let mut input = |name, bytes, usage: BufferUse| {
             Access::Buffer(
-                graph.buffer(name, Origin::Input, BufferDesc { bytes, usage }),
+                graph.buffer(
+                    name,
+                    Origin::Input,
+                    BufferDesc {
+                        bytes,
+                        usage: usage.also(BufferUse::COPY_DST),
+                    },
+                ),
                 usage,
             )
         };
