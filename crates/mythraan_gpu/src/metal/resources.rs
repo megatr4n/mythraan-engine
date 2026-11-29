@@ -403,6 +403,34 @@ mod tests {
 
     #[test]
     #[ignore = "requires a native Metal adapter"]
+    fn destroying_our_device_notifies_the_backend_observer() -> Result<(), GpuError> {
+        block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let (sender, receiver) = std::sync::mpsc::channel();
+            gpu.device.set_device_lost_callback(move |reason, _| {
+                let _ = sender.send(reason);
+            });
+
+            gpu.destroy();
+            // Poll the backend directly. The wrapper's loss latch alone
+            // cannot deliver a backend destruction notification.
+            gpu.device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(Duration::from_secs(5)),
+                })
+                .map_err(|error| GpuError::Completion(error.to_string()))?;
+            assert_eq!(
+                receiver.try_recv(),
+                Ok(wgpu::DeviceLostReason::Destroyed),
+                "expected a backend destruction callback"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
     fn cached_handles_and_public_operations_report_device_loss() -> Result<(), GpuError> {
         use raw_window_handle::{
             DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
