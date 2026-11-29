@@ -21,13 +21,14 @@ fn accepts_matching_report_rounded_to_four_decimal_places() {
 #[test]
 fn catches_each_wrong_maximum() {
     for key in ["cpu_max_ms", "interval_max_ms"] {
-        let log = LOG.replace(key, "unrecognized_max_ms");
-        assert!(check_report(&log, CSV).unwrap_err().contains(key));
+        let missing = LOG.replace(key, "unrecognized_max_ms");
+        assert!(check_report(&missing, CSV).unwrap_err().contains(key));
+        let wrong = LOG.replace(&format!("{key}=15"), &format!("{key}=25"));
+        assert!(check_report(&wrong, CSV).unwrap_err().contains(key));
     }
 }
 
 #[test]
-#[ignore = "regression awaiting reload duration validation"]
 fn rejects_a_reload_duration_that_disagrees_with_the_log() {
     let csv = CSV.replace("144260590", "30000000");
     assert!(
@@ -38,7 +39,6 @@ fn rejects_a_reload_duration_that_disagrees_with_the_log() {
 }
 
 #[test]
-#[ignore = "regression awaiting order-independent opt-in"]
 fn runs_report_check_when_opt_in_is_after_nocapture() {
     for flag in ["--ignored", "--include-ignored"] {
         assert!(requested([flag, "--nocapture"].into_iter()));
