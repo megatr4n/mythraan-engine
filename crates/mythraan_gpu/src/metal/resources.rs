@@ -256,6 +256,31 @@ mod tests {
         })
     }
 
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn allocation_after_backend_destroy_reports_device_loss() -> Result<(), GpuError> {
+        block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let old_buffer = gpu.create_buffer(4, BufferKind::Vertex).await?;
+
+            gpu.device.destroy();
+            let result = gpu.create_buffer(4, BufferKind::Vertex).await;
+            assert!(matches!(result, Err(GpuError::DeviceLost)), "{result:?}");
+            assert!(matches!(gpu.wait_idle(), Err(GpuError::DeviceLost)));
+            assert!(matches!(
+                gpu.destroy_buffer(&old_buffer),
+                Err(GpuError::DeviceLost)
+            ));
+
+            let mut replacement = Gpu::open_headless().await?;
+            assert!(matches!(
+                replacement.destroy_buffer(&old_buffer),
+                Err(GpuError::InvalidHandle("buffer"))
+            ));
+            Ok(())
+        })
+    }
+
     fn block_on<F: Future>(future: F) -> F::Output {
         struct ThreadWake(thread::Thread);
 
