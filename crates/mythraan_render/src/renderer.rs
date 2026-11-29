@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use mythraan_gpu::{FrameStatus, FrameTiming, Gpu, GpuError, PresentMode, Surface, WindowHandle};
 
-use crate::triangle::Triangle;
+use crate::{cube::Cube, triangle::Triangle};
 
 /// Per-frame outcome from the window renderer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,6 +23,7 @@ pub struct Renderer<W> {
     size: [u32; 2],
     mode: PresentMode,
     triangle: Option<Triangle>,
+    cube: Option<Cube>,
     #[cfg(feature = "shader-hot-reload")]
     shader_watch: Option<crate::shader_watch::ShaderWatch>,
 }
@@ -38,6 +39,7 @@ impl<W: WindowHandle> Renderer<W> {
             size: [0; 2],
             mode,
             triangle: None,
+            cube: None,
             #[cfg(feature = "shader-hot-reload")]
             shader_watch: None,
         };
@@ -61,6 +63,32 @@ impl<W: WindowHandle> Renderer<W> {
         let format = renderer.gpu.surface_color_format(surface)?;
         renderer.triangle = Some(Triangle::new(&mut renderer.gpu, format).await?);
         Ok(renderer)
+    }
+
+    /// Opens a renderer with the indexed verification cube and reversed-Z depth.
+    pub async fn new_cube(
+        window: Arc<W>,
+        size: [u32; 2],
+        mode: PresentMode,
+    ) -> Result<Self, GpuError> {
+        let mut renderer = Self::new(window, [0; 2], mode).await?;
+        let surface = renderer
+            .surface
+            .as_ref()
+            .ok_or(GpuError::UnconfiguredSurface)?;
+        let format = renderer.gpu.surface_color_format(surface)?;
+        renderer.cube = Some(Cube::new(&mut renderer.gpu, format, false).await?);
+        renderer.resize(size)?;
+        Ok(renderer)
+    }
+
+    /// Applies camera-local right and forward movement and yaw/pitch in radians.
+    ///
+    /// Renderers without a cube have no camera to move.
+    pub fn step_cube_camera(&mut self, movement: [f32; 2], look: [f32; 2], seconds: f32) {
+        if let Some(cube) = &mut self.cube {
+            cube.step_camera(movement, look, seconds);
+        }
     }
 
     /// Replaces the triangle's shader while preserving all live handles.
@@ -102,9 +130,24 @@ impl<W: WindowHandle> Renderer<W> {
 
     /// Updates the drawable size. A zero-sized drawable stops presenting.
     pub fn resize(&mut self, size: [u32; 2]) -> Result<(), GpuError> {
-        if size != self.size {
-            self.configure(size)?;
-            self.size = size;
+        if size == self.size {
+            return Ok(());
+        }
+        let replacement = match &self.cube {
+            Some(cube) => cube.prepare_depth(&mut self.gpu, size)?,
+            None => None,
+        };
+        if let Err(error) = self.configure(size) {
+            if let Some(depth) = replacement {
+                let _ = self.gpu.destroy_depth_texture(&depth.handle);
+            }
+            return Err(error);
+        }
+        self.size = size;
+        if let (Some(cube), Some(depth)) = (&mut self.cube, replacement)
+            && let Some(old) = cube.depth.replace(depth)
+        {
+            self.gpu.destroy_depth_texture(&old.handle)?;
         }
         Ok(())
     }
@@ -137,7 +180,9 @@ impl<W: WindowHandle> Renderer<W> {
             return Ok((FrameOutcome::Deferred, None));
         }
         if let Some(surface) = self.surface.as_mut() {
-            let (status, timing) = if let Some(triangle) = &self.triangle {
+            let (status, timing) = if let Some(cube) = &self.cube {
+                cube.draw(&mut self.gpu, surface, measure_completion)?
+            } else if let Some(triangle) = &self.triangle {
                 let buffers = [triangle.vertex_buffer()];
                 self.gpu.draw_surface(
                     surface,

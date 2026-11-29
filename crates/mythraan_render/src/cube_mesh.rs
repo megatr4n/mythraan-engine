@@ -106,6 +106,12 @@ mod tests {
         );
         let ordered = index_bytes(false);
         let reversed = index_bytes(true);
-        assert!(ordered.chunks_exact(6).eq(reversed.chunks_exact(6).rev()));
+        assert!(
+            ordered
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .eq(reversed.as_chunks::<6>().0.iter().rev())
+        );
     }
 }
