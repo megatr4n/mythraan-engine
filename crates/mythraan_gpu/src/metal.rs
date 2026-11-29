@@ -446,6 +446,11 @@ impl Gpu {
         self.poll_device(wgpu::PollType::Poll).map(|_| ())
     }
 
+    /// Explicitly destroys the device and invalidates its resources.
+    pub fn destroy(&mut self) {
+        self.device.destroy();
+    }
+
     /// Waits for all submitted work and collects retired resources.
     pub fn wait_idle(&mut self) -> Result<(), GpuError> {
         self.poll_device(wgpu::PollType::Wait {

@@ -284,6 +284,42 @@ mod tests {
 
     #[test]
     #[ignore = "requires a native Metal adapter"]
+    fn destroying_our_device_latches_loss_before_the_pending_submit_is_polled()
+    -> Result<(), GpuError> {
+        block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let layout = gpu.create_bind_group_layout(&[]).await?;
+            let buffer = gpu.create_buffer(4, BufferKind::Vertex).await?;
+            gpu.write_buffers(&[BufferUpload {
+                buffer: &buffer,
+                offset: 0,
+                bytes: &[1, 2, 3, 4],
+            }])
+            .await?;
+            assert!(gpu.submissions.completed() < gpu.submissions.latest());
+
+            // Deliberate destruction queues the backend callback until a
+            // poll sees the queue empty. Check the latch before polling.
+            gpu.destroy();
+            assert!(matches!(gpu.capabilities(), Err(GpuError::DeviceLost)));
+            assert!(matches!(
+                gpu.create_bind_group_layout(&[]).await,
+                Err(GpuError::DeviceLost)
+            ));
+            assert!(matches!(
+                gpu.create_buffer(4, BufferKind::Vertex).await,
+                Err(GpuError::DeviceLost)
+            ));
+            assert!(matches!(
+                gpu.create_bind_group(&layout, &[]).await,
+                Err(GpuError::DeviceLost)
+            ));
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
     fn cached_handles_and_public_operations_report_device_loss() -> Result<(), GpuError> {
         use raw_window_handle::{
             DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
