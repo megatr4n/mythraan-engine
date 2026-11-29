@@ -9,7 +9,7 @@ use crate::{
     BindGroupLayoutHandle, Capabilities, ComputePipelineDesc, FRAMES_IN_FLIGHT, RenderPipelineDesc,
     device_status::{DeviceStatus, DeviceStatusError},
     frame_timing::{begin_drawable_wait, measure_diagnostic_completion},
-    slots::Slots,
+    slots::{Key, Slots},
     submissions::Submissions,
 };
 
@@ -480,6 +480,21 @@ impl Gpu {
             + self.shaders.retired_count()
             + self.textures.retired_count()
             + self.samplers.retired_count())
+    }
+
+    fn retire_resource<T>(
+        &mut self,
+        handle: &Key,
+        kind: &'static str,
+        slots: impl FnOnce(&mut Self) -> &mut Slots<T>,
+    ) -> Result<(), GpuError> {
+        self.poll_submissions()?;
+        let fence = self.submissions.latest();
+        if !slots(self).retire(handle, fence) {
+            return Err(GpuError::InvalidHandle(kind));
+        }
+        self.collect_retired();
+        Ok(())
     }
 
     fn collect_retired(&mut self) {

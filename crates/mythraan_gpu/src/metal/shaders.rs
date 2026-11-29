@@ -110,8 +110,7 @@ impl Gpu {
             let sizes = shader.pipeline_buffer_sizes(&stages)?;
             compute.push((pipeline.clone(), current.replacement(module, sizes)?));
         }
-        self.check_handle_status()?;
-
+        self.poll_submissions()?;
         let fence = self.submissions.latest();
         // The live slots were checked above and this method has exclusive access.
         self.shaders.replace(&handle.0, shader, fence);
@@ -141,11 +140,7 @@ impl Gpu {
         {
             return Err(GpuError::ResourceInUse("shader"));
         }
-        if !self.shaders.retire(&handle.0, self.submissions.latest()) {
-            return Err(GpuError::InvalidHandle("shader"));
-        }
-        self.collect_retired();
-        Ok(())
+        self.retire_resource(&handle.0, "shader", |gpu| &mut gpu.shaders)
     }
 
     async fn compile_shader(&self, source: &str) -> Result<Shader, GpuError> {

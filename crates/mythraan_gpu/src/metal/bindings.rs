@@ -177,27 +177,15 @@ impl Gpu {
         {
             return Err(GpuError::ResourceInUse("bind group layout"));
         }
-        if !self.layouts.retire(&handle.0, self.submissions.latest()) {
-            return Err(GpuError::InvalidHandle("bind group layout"));
-        }
+        self.retire_resource(&handle.0, "bind group layout", |gpu| &mut gpu.layouts)?;
         self.layout_cache.remove_value(handle);
-        self.collect_retired();
         Ok(())
     }
 
     /// Invalidates a bind group and releases its backend bindings after
     /// previously submitted work completes.
     pub fn destroy_bind_group(&mut self, handle: &BindGroupHandle) -> Result<(), GpuError> {
-        self.check_status()?;
-        self.poll_submissions()?;
-        if !self
-            .bind_groups
-            .retire(&handle.0, self.submissions.latest())
-        {
-            return Err(GpuError::InvalidHandle("bind group"));
-        }
-        self.collect_retired();
-        Ok(())
+        self.retire_resource(&handle.0, "bind group", |gpu| &mut gpu.bind_groups)
     }
 
     pub(super) fn bind_group(

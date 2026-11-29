@@ -63,15 +63,10 @@ impl Gpu {
         &mut self,
         handle: &RenderPipelineHandle,
     ) -> Result<(), GpuError> {
-        self.check_status()?;
-        if !self
-            .render_pipelines
-            .retire(&handle.0, self.submissions.latest())
-        {
-            return Err(GpuError::InvalidHandle("render pipeline"));
-        }
+        self.retire_resource(&handle.0, "render pipeline", |gpu| {
+            &mut gpu.render_pipelines
+        })?;
         self.render_cache.remove_value(handle);
-        self.collect_retired();
         Ok(())
     }
 

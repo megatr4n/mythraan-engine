@@ -69,13 +69,7 @@ impl Gpu {
     /// Polls for completion without waiting, so completed work can release
     /// retired resources even when no new submissions are made.
     pub fn destroy_buffer(&mut self, handle: &BufferHandle) -> Result<(), GpuError> {
-        self.check_status()?;
-        self.poll_submissions()?;
-        if !self.buffers.retire(&handle.0, self.submissions.latest()) {
-            return Err(GpuError::InvalidHandle("buffer"));
-        }
-        self.collect_retired();
-        Ok(())
+        self.retire_resource(&handle.0, "buffer", |gpu| &mut gpu.buffers)
     }
 }
 

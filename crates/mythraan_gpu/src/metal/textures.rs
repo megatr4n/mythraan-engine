@@ -93,12 +93,7 @@ impl Gpu {
 
     /// Invalidates a texture handle and defers GPU release.
     pub fn destroy_texture(&mut self, handle: &TextureHandle) -> Result<(), GpuError> {
-        self.check_status()?;
-        if !self.textures.retire(&handle.0, self.submissions.latest()) {
-            return Err(GpuError::InvalidHandle("texture"));
-        }
-        self.collect_retired();
-        Ok(())
+        self.retire_resource(&handle.0, "texture", |gpu| &mut gpu.textures)
     }
 
     /// Creates a clamp-to-edge sampler.
@@ -123,11 +118,6 @@ impl Gpu {
 
     /// Invalidates a sampler handle and defers GPU release.
     pub fn destroy_sampler(&mut self, handle: &SamplerHandle) -> Result<(), GpuError> {
-        self.check_status()?;
-        if !self.samplers.retire(&handle.0, self.submissions.latest()) {
-            return Err(GpuError::InvalidHandle("sampler"));
-        }
-        self.collect_retired();
-        Ok(())
+        self.retire_resource(&handle.0, "sampler", |gpu| &mut gpu.samplers)
     }
 }

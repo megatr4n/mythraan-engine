@@ -39,15 +39,10 @@ impl Gpu {
         &mut self,
         handle: &ComputePipelineHandle,
     ) -> Result<(), GpuError> {
-        self.check_status()?;
-        if !self
-            .compute_pipelines
-            .retire(&handle.0, self.submissions.latest())
-        {
-            return Err(GpuError::InvalidHandle("compute pipeline"));
-        }
+        self.retire_resource(&handle.0, "compute pipeline", |gpu| {
+            &mut gpu.compute_pipelines
+        })?;
         self.compute_cache.remove_value(handle);
-        self.collect_retired();
         Ok(())
     }
 
