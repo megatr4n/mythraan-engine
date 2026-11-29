@@ -9,13 +9,15 @@ fn main() {
         sync::Arc,
         task::{Context, Poll, Wake, Waker},
         thread,
+        time::{Duration, Instant},
     };
 
     use mythraan_render::{FrameOutcome, PresentMode, Renderer};
     use winit::{
         application::ApplicationHandler,
+        dpi::PhysicalSize,
         event::WindowEvent,
-        event_loop::{ActiveEventLoop, EventLoop},
+        event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
         window::{Window, WindowId},
     };
 
@@ -23,24 +25,82 @@ fn main() {
         return;
     }
 
+    type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
+
     #[derive(Default)]
     struct Startup {
-        result: Option<Result<(), Box<dyn std::error::Error>>>,
+        active: Option<(Arc<Window>, Renderer<Window>, Instant)>,
+        result: Option<TestResult<()>>,
     }
 
     impl ApplicationHandler for Startup {
         fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-            self.result = Some(check_startup(event_loop));
+            match open_and_resize(event_loop) {
+                Ok((window, renderer)) => {
+                    self.active = Some((window, renderer, Instant::now() + Duration::from_secs(5)));
+                }
+                Err(error) => {
+                    self.result = Some(Err(error));
+                    event_loop.exit();
+                }
+            }
+        }
+
+        fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+            let Some((_, renderer, _)) = self
+                .active
+                .as_mut()
+                .filter(|(window, _, _)| window.id() == id)
+            else {
+                return;
+            };
+            if !matches!(event, WindowEvent::RedrawRequested) {
+                return;
+            }
+            let result: TestResult<()> = match renderer.draw([0.0; 4]) {
+                Ok(FrameOutcome::Presented) => {
+                    #[cfg(feature = "shader-hot-reload")]
+                    {
+                        check_shader_reattachment(renderer)
+                    }
+                    #[cfg(not(feature = "shader-hot-reload"))]
+                    {
+                        Ok(())
+                    }
+                }
+                Ok(FrameOutcome::Deferred | FrameOutcome::Recreated) => return,
+                Err(error) => Err(error.into()),
+            };
+            self.result = Some(result);
             event_loop.exit();
         }
 
-        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+            if let Some((window, _, deadline)) = &self.active {
+                let now = Instant::now();
+                if now >= *deadline {
+                    self.result = Some(Err(std::io::Error::other(
+                        "expected a presented frame after resize",
+                    )
+                    .into()));
+                    event_loop.exit();
+                } else {
+                    window.request_redraw();
+                    event_loop
+                        .set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
+                }
+            }
+        }
     }
 
-    fn check_startup(event_loop: &ActiveEventLoop) -> Result<(), Box<dyn std::error::Error>> {
-        let window = event_loop.create_window(Window::default_attributes().with_visible(false))?;
+    fn open_and_resize(
+        event_loop: &ActiveEventLoop,
+    ) -> TestResult<(Arc<Window>, Renderer<Window>)> {
+        let window = Arc::new(event_loop.create_window(
+            Window::default_attributes().with_inner_size(PhysicalSize::new(64, 64)),
+        )?);
         let mut renderer = block_on(Renderer::new_triangle(
-            Arc::new(window),
+            Arc::clone(&window),
             [0, 64],
             PresentMode::Vsync,
         ))?;
@@ -48,16 +108,7 @@ fn main() {
             return Err(std::io::Error::other("a zero drawable must defer rendering").into());
         }
         renderer.resize([64, 64])?;
-        let outcome = renderer.draw([0.0; 4])?;
-        if outcome != FrameOutcome::Presented {
-            return Err(std::io::Error::other(format!(
-                "expected a presented frame after resize, got {outcome:?}"
-            ))
-            .into());
-        }
-        #[cfg(feature = "shader-hot-reload")]
-        check_shader_reattachment(&mut renderer)?;
-        Ok(())
+        Ok((window, renderer))
     }
 
     #[cfg(feature = "shader-hot-reload")]
@@ -115,20 +166,20 @@ fn main() {
         fs::write(&staged, embedded)?;
         fs::rename(staged, original_dir.join("triangle.wgsl"))?;
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if let Some(source) = renderer.poll_triangle_shader()? {
                 assert_eq!(source, embedded);
                 block_on(renderer.reload_triangle_shader(&source))?;
                 return Ok(());
             }
-            if std::time::Instant::now() >= deadline {
+            if Instant::now() >= deadline {
                 return Err(io::Error::other(
                     "watcher suppressed the embedded shader after a direct reload",
                 )
                 .into());
             }
-            thread::sleep(std::time::Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(10));
         }
     }
 
