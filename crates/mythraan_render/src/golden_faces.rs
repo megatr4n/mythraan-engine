@@ -128,3 +128,23 @@ fn projected_face_centers_are_unique_interiors() {
     assert!(faces[0].expected[0] < faces[2].expected[0]);
     assert!(faces[2].expected[0] < faces[1].expected[0]);
 }
+
+#[test]
+fn averages_interior_pixels_without_background_or_alpha() {
+    let width = 6;
+    let face = Face {
+        label: "sample",
+        center: Vec2::new(2.0, 2.0),
+        interior: [
+            Vec2::new(1.0, 1.0),
+            Vec2::new(3.0, 1.0),
+            Vec2::new(3.0, 3.0),
+            Vec2::new(1.0, 3.0),
+        ],
+        expected: [0; 4],
+    };
+    let mut pixels = [[255; 4]; 36];
+    pixels[7..9].copy_from_slice(&[[60, 40, 20, 255], [80, 60, 40, 255]]);
+    pixels[13..15].copy_from_slice(&[[80, 60, 40, 128], [100, 80, 60, 0]]);
+    assert_eq!(face.mean_rgb(&pixels, width), ([80.0, 60.0, 40.0], 4));
+}

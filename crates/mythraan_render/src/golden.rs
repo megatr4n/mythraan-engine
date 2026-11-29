@@ -13,8 +13,6 @@ const SIZE: [u32; 2] = [96, 96];
 const PIXELS: usize = 96 * 96;
 const HEADER: &[u8] = b"P7\nWIDTH 96\nHEIGHT 96\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n";
 const METADATA: &str = concat!(
-    "format_version=1\n",
-    "scene=cube-r3\n",
     "width=96\nheight=96\n",
     "encoding=srgb-rgba8\n",
     "sample_count=1\n",
@@ -63,9 +61,13 @@ fn valid_revision(revision: &str) -> bool {
     revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn validate_metadata(text: &str) -> io::Result<()> {
+fn metadata_prefix(scene: &str) -> String {
+    format!("format_version=1\nscene={scene}\n{METADATA}")
+}
+
+fn validate_metadata(text: &str, scene: &str) -> io::Result<()> {
     if text
-        .strip_prefix(METADATA)
+        .strip_prefix(&metadata_prefix(scene))
         .and_then(|rest| rest.strip_prefix("renderer_revision="))
         .and_then(|rest| rest.strip_suffix('\n'))
         .is_some_and(valid_revision)
@@ -145,7 +147,7 @@ fn outside_checkout(dir: &Path) -> io::Result<()> {
 #[ignore = "requires a native Metal adapter"]
 fn cube_matches_golden_in_both_triangle_orders() -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/r3");
-    validate_metadata(&fs::read_to_string(root.join("cube.meta"))?)?;
+    validate_metadata(&fs::read_to_string(root.join("cube.meta"))?, "cube-r3")?;
     let reference = fs::read(root.join("cube.pam"))?;
     let expected = reference
         .strip_prefix(HEADER)
@@ -162,16 +164,30 @@ fn cube_matches_golden_in_both_triangle_orders() -> Result<(), Box<dyn std::erro
 #[test]
 #[ignore = "requires a native Metal adapter and an external reference output directory"]
 fn generate_cube_reference() -> Result<(), Box<dyn std::error::Error>> {
+    generate_reference(CubeMode::Debug, "cube", "cube-r3")
+}
+
+#[test]
+#[ignore = "requires a native Metal adapter and an external reference output directory"]
+fn generate_lit_cube_reference() -> Result<(), Box<dyn std::error::Error>> {
+    generate_reference(CubeMode::Lit, "cube_lit", "cube-lit-r3.5")
+}
+
+fn generate_reference(
+    mode: CubeMode,
+    filename: &str,
+    scene: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::var_os("MYTHRAAN_R3_GOLDEN_DIR").ok_or_else(|| {
         io::Error::other("set MYTHRAAN_R3_GOLDEN_DIR to an existing external directory")
     })?;
     let dir = Path::new(&dir);
     outside_checkout(dir)?;
     let revision = std::env::var("MYTHRAAN_R3_GOLDEN_REVISION")?;
-    let metadata = format!("{METADATA}renderer_revision={revision}\n");
-    validate_metadata(&metadata)?;
-    let forward = block_on(render(CubeMode::Debug, false))?;
-    let reverse = block_on(render(CubeMode::Debug, true))?;
+    let metadata = format!("{}renderer_revision={revision}\n", metadata_prefix(scene));
+    validate_metadata(&metadata, scene)?;
+    let forward = block_on(render(mode, false))?;
+    let reverse = block_on(render(mode, true))?;
     compare_pixels(&forward, &reverse, "generated triangle order")?;
     let background = forward
         .get(..4)
@@ -187,8 +203,17 @@ fn generate_cube_reference() -> Result<(), Box<dyn std::error::Error>> {
             io::Error::other(format!("unexpected cube coverage {foreground}/{PIXELS}")).into(),
         );
     }
-    fs::write(dir.join("cube.pam"), pam(&forward))?;
-    fs::write(dir.join("cube.meta"), metadata)?;
+    if matches!(mode, CubeMode::Lit) {
+        for face in faces::fixture_faces(SIZE) {
+            let (mean, count) = face.mean_rgb(forward.as_chunks::<4>().0, SIZE[0] as usize);
+            println!(
+                "{} mean RGB ({:.2}, {:.2}, {:.2}) from {count} interior pixels",
+                face.label, mean[0], mean[1], mean[2]
+            );
+        }
+    }
+    fs::write(dir.join(format!("{filename}.pam")), pam(&forward))?;
+    fs::write(dir.join(format!("{filename}.meta")), metadata)?;
     Ok(())
 }
 
@@ -229,11 +254,6 @@ fn lit_cube_face_centers_match_cpu_lighting() -> Result<(), Box<dyn std::error::
             (0..3).all(|i| actual[i].abs_diff(expected[i]) <= 1),
             "face {} at ({x}, {y}): GPU {actual:?}, CPU {expected:?}",
             face.label
-        );
-        let (mean, count) = face.mean_rgb(pixels, width);
-        println!(
-            "{} mean RGB ({:.2}, {:.2}, {:.2}) from {count} interior pixels",
-            face.label, mean[0], mean[1], mean[2]
         );
     }
     Ok(())
