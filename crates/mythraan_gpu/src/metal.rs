@@ -151,7 +151,7 @@ pub struct Gpu {
     submissions: Submissions<wgpu::SubmissionIndex>,
     buffers: Slots<wgpu::Buffer>,
     layouts: Slots<wgpu::BindGroupLayout>,
-    bind_groups: Slots<wgpu::BindGroup>,
+    bind_groups: Slots<bindings::BindGroup>,
     render_pipelines: Slots<shaders::Pipeline<wgpu::RenderPipeline>>,
     compute_pipelines: Slots<shaders::Pipeline<wgpu::ComputePipeline>>,
     compute_cache: crate::cache::Cache<ComputePipelineDesc, ComputePipelineHandle>,
@@ -465,11 +465,7 @@ impl Gpu {
             pass.set_vertex_buffer(slot as u32, buffer.slice(..));
         }
         for (slot, group) in draw.groups.iter().enumerate() {
-            let group = self
-                .bind_groups
-                .get(&group.0)
-                .ok_or(GpuError::InvalidHandle("bind group"))?;
-            pass.set_bind_group(slot as u32, group, &[]);
+            pass.set_bind_group(slot as u32, self.bind_group(group)?, &[]);
         }
         pass.draw(draw.vertices, 0..1);
         Ok(())

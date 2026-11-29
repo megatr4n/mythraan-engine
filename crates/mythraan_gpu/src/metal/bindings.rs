@@ -1,10 +1,18 @@
 use crate::{
-    BindGroupLayoutHandle, BindingKind, BindingLayout, Visibility, cache::LayoutKey, slots::Key,
+    BindGroupLayoutHandle, BindingKind, BindingLayout, Visibility,
+    bind_group_dependencies::{BindGroupDependencies, BoundResource},
+    cache::LayoutKey,
+    slots::Key,
 };
 
 use super::{BufferHandle, Gpu, GpuError, SamplerHandle, TextureHandle};
 
 /// Identifies bindings for one shader group.
+///
+/// The original layout and every bound buffer, texture, and sampler must
+/// remain live. Destroying any dependency makes the group unusable for new
+/// draws and dispatches, even if its slot is reused. Destroy the group to
+/// release its backend bindings after previously submitted work completes.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct BindGroupHandle(pub(super) Key);
 
@@ -26,6 +34,21 @@ pub struct BindGroupEntry<'a> {
     pub binding: u32,
     /// Resource to expose at this binding.
     pub resource: Binding<'a>,
+}
+
+impl Binding<'_> {
+    fn dependency(self) -> BoundResource {
+        match self {
+            Self::Buffer(handle) => BoundResource::Buffer(handle.0.clone()),
+            Self::Texture(handle) => BoundResource::Texture(handle.0.clone()),
+            Self::Sampler(handle) => BoundResource::Sampler(handle.0.clone()),
+        }
+    }
+}
+
+pub(super) struct BindGroup {
+    inner: wgpu::BindGroup,
+    dependencies: BindGroupDependencies,
 }
 
 enum ResolvedBinding<'a> {
@@ -75,17 +98,20 @@ impl Gpu {
     }
 
     /// Creates bindings against an existing layout.
+    ///
+    /// A [`BindGroupHandle`] remains usable while its original layout and
+    /// every bound resource are valid.
     pub async fn create_bind_group(
         &mut self,
         layout: &BindGroupLayoutHandle,
         entries: &[BindGroupEntry<'_>],
     ) -> Result<BindGroupHandle, GpuError> {
-        let layout = self.layout(layout)?;
+        let backend_layout = self.layout(layout)?;
         let bindings = entries
             .iter()
             .map(|entry| self.resolve_binding(entry.resource))
             .collect::<Result<Vec<_>, _>>()?;
-        let entries: Vec<_> = entries
+        let backend_entries: Vec<_> = entries
             .iter()
             .zip(&bindings)
             .map(|(entry, resolved)| wgpu::BindGroupEntry {
@@ -101,12 +127,22 @@ impl Gpu {
             .checked(|device| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
-                    layout,
-                    entries: &entries,
+                    layout: backend_layout,
+                    entries: &backend_entries,
                 })
             })
             .await?;
-        Ok(BindGroupHandle(self.bind_groups.insert(group)))
+        let dependencies = BindGroupDependencies {
+            layout: layout.0.clone(),
+            resources: entries
+                .iter()
+                .map(|entry| entry.resource.dependency())
+                .collect(),
+        };
+        Ok(BindGroupHandle(self.bind_groups.insert(BindGroup {
+            inner: group,
+            dependencies,
+        })))
     }
 
     /// Invalidates aliases of this cached layout and defers release.
@@ -134,8 +170,11 @@ impl Gpu {
         Ok(())
     }
 
-    /// Invalidates a bind group and defers release.
+    /// Invalidates a bind group and releases its backend bindings after
+    /// previously submitted work completes.
     pub fn destroy_bind_group(&mut self, handle: &BindGroupHandle) -> Result<(), GpuError> {
+        self.check_status()?;
+        self.poll_submissions()?;
         self.check_status()?;
         if !self
             .bind_groups
@@ -145,6 +184,21 @@ impl Gpu {
         }
         self.collect_retired();
         Ok(())
+    }
+
+    pub(super) fn bind_group(
+        &self,
+        handle: &BindGroupHandle,
+    ) -> Result<&wgpu::BindGroup, GpuError> {
+        let group = self
+            .bind_groups
+            .get(&handle.0)
+            .ok_or(GpuError::InvalidHandle("bind group"))?;
+        group
+            .dependencies
+            .validate(&self.layouts, &self.buffers, &self.textures, &self.samplers)
+            .map_err(GpuError::InvalidHandle)?;
+        Ok(&group.inner)
     }
 
     pub(super) fn layout(

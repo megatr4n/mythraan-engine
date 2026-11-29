@@ -77,11 +77,7 @@ impl Gpu {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&pipeline.inner);
             for (index, group) in groups.iter().enumerate() {
-                let group = self
-                    .bind_groups
-                    .get(&group.0)
-                    .ok_or(GpuError::InvalidHandle("bind group"))?;
-                pass.set_bind_group(index as u32, group, &[]);
+                pass.set_bind_group(index as u32, self.bind_group(group)?, &[]);
             }
             let [x, y, z] = workgroups;
             pass.dispatch_workgroups(x, y, z);

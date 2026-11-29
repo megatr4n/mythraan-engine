@@ -28,6 +28,8 @@
 //! prior device are invalid on the replacement.
 
 #[cfg(any(feature = "metal", test))]
+mod bind_group_dependencies;
+#[cfg(any(feature = "metal", test))]
 mod cache;
 mod capabilities;
 #[cfg(feature = "metal")]
