@@ -15,12 +15,12 @@ pub(crate) struct ShaderWatch {
 }
 
 impl ShaderWatch {
-    pub(crate) fn new(directory: &Path, embedded: &str) -> io::Result<Self> {
+    pub(crate) fn new(directory: &Path, active_source: &str) -> io::Result<Self> {
         Ok(Self {
             files: FileWatcher::watch(directory, Duration::from_millis(60))
                 .map_err(io::Error::other)?,
             vfs: DirVfs::new(directory)?,
-            last_attempt: embedded.into(),
+            last_attempt: active_source.into(),
             initial_read: true,
         })
     }

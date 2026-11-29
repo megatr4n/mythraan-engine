@@ -9,6 +9,8 @@ pub(crate) struct Triangle {
     shader: ShaderHandle,
     pipeline: RenderPipelineHandle,
     vertices: BufferHandle,
+    #[cfg(feature = "shader-hot-reload")]
+    active_source: String,
 }
 
 impl Triangle {
@@ -47,6 +49,8 @@ impl Triangle {
             shader,
             pipeline,
             vertices,
+            #[cfg(feature = "shader-hot-reload")]
+            active_source: TRIANGLE_WGSL.into(),
         })
     }
 
@@ -63,7 +67,15 @@ impl Triangle {
         }
     }
 
-    pub(crate) async fn reload(&self, gpu: &mut Gpu, source: &str) -> Result<(), GpuError> {
-        gpu.replace_shader(&self.shader, source).await
+    #[cfg(feature = "shader-hot-reload")]
+    pub(crate) fn active_source(&self) -> &str {
+        &self.active_source
+    }
+
+    pub(crate) async fn reload(&mut self, gpu: &mut Gpu, source: &str) -> Result<(), GpuError> {
+        gpu.replace_shader(&self.shader, source).await?;
+        #[cfg(feature = "shader-hot-reload")]
+        source.clone_into(&mut self.active_source);
+        Ok(())
     }
 }

@@ -69,22 +69,23 @@ impl<W: WindowHandle> Renderer<W> {
     pub async fn reload_triangle_shader(&mut self, source: &str) -> Result<(), GpuError> {
         let triangle = self
             .triangle
-            .as_ref()
+            .as_mut()
             .ok_or(GpuError::InvalidDescriptor("triangle is disabled"))?;
         triangle.reload(&mut self.gpu, source).await
     }
 
     /// Watches a directory for edits to `triangle.wgsl`.
     ///
-    /// The embedded program remains active until a replacement succeeds.
+    /// The current program remains active until a replacement succeeds.
     #[cfg(feature = "shader-hot-reload")]
     pub fn watch_triangle_shader(&mut self, directory: &std::path::Path) -> std::io::Result<()> {
-        if self.triangle.is_none() {
-            return Err(std::io::Error::other("triangle is disabled"));
-        }
+        let triangle = self
+            .triangle
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("triangle is disabled"))?;
         self.shader_watch = Some(crate::shader_watch::ShaderWatch::new(
             directory,
-            crate::triangle::TRIANGLE_WGSL,
+            triangle.active_source(),
         )?);
         Ok(())
     }
