@@ -73,6 +73,17 @@ impl Gpu {
         {
             return Err(GpuError::Unsupported("compute bindings"));
         }
+        if entries.iter().any(|entry| {
+            entry.visibility == Visibility::Graphics && entry.kind == BindingKind::StorageReadWrite
+        }) && !self
+            .device
+            .features()
+            .contains(wgpu::Features::VERTEX_WRITABLE_STORAGE)
+        {
+            return Err(GpuError::Unsupported(
+                "graphics read/write storage bindings",
+            ));
+        }
         if entries.len() > self.device.limits().max_bindings_per_bind_group as usize {
             return Err(GpuError::InvalidDescriptor(
                 "too many bindings in a bind group",

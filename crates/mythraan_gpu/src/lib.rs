@@ -43,6 +43,8 @@ mod capabilities;
 #[cfg(any(feature = "metal", test))]
 mod device_status;
 #[cfg(feature = "metal")]
+mod error;
+#[cfg(feature = "metal")]
 mod metal;
 #[cfg(any(feature = "metal", test))]
 mod pipeline_desc;
