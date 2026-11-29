@@ -48,7 +48,13 @@ fn main() {
             return Err(std::io::Error::other("a zero drawable must defer rendering").into());
         }
         renderer.resize([64, 64])?;
-        renderer.draw([0.0; 4])?;
+        let outcome = renderer.draw([0.0; 4])?;
+        if outcome != FrameOutcome::Presented {
+            return Err(std::io::Error::other(format!(
+                "expected a presented frame after resize, got {outcome:?}"
+            ))
+            .into());
+        }
         #[cfg(feature = "shader-hot-reload")]
         check_shader_reattachment(&mut renderer)?;
         Ok(())
