@@ -281,4 +281,29 @@ mod tests {
             2
         );
     }
+
+    #[test]
+    fn extraction_hot_path_has_no_heap_constructors() {
+        let source = include_str!("extract.rs");
+        let (_, tail) = source.split_once("pub fn collect(").unwrap();
+        let (body, _) = tail.split_once("/// Packed instance table").unwrap();
+        let forbidden = [
+            "Box",
+            "Vec",
+            "String",
+            "to_vec",
+            "to_owned",
+            "reserve",
+            "try_reserve",
+            "format",
+            "vec",
+        ];
+        assert!(!body.contains(".collect(") && !body.contains(".collect::<"));
+        for token in body.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            assert!(
+                !forbidden.contains(&token),
+                "heap operation in collector: {token}"
+            );
+        }
+    }
 }
