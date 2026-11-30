@@ -33,6 +33,14 @@ pub struct ExtractionStats {
     pub ecs: Duration,
     /// Total CPU collection time.
     pub collect: Duration,
+    /// Time transforming local bounds and dropping invalid boxes.
+    pub bounds: Duration,
+    /// Time testing world-space boxes and removing culled candidates.
+    pub cull: Duration,
+    /// Time computing normal matrices and building the visible instance list.
+    pub normal: Duration,
+    /// Time packing sorted instances into storage-buffer bytes.
+    pub pack: Duration,
     /// Time grouping visible instances by sorting.
     pub sort: Duration,
     /// Number of complete ECS query rows.
@@ -93,7 +101,18 @@ impl SceneExtraction {
         frustum: Option<&Frustum>,
         stable_order: bool,
     ) -> Result<ExtractionStats, GpuError> {
-        let started = Instant::now();
+        self.collect_timed(world, resources, frustum, stable_order, Instant::now)
+    }
+
+    fn collect_timed(
+        &mut self,
+        world: &World,
+        resources: &SceneResources,
+        frustum: Option<&Frustum>,
+        stable_order: bool,
+        mut now: impl FnMut() -> Instant,
+    ) -> Result<ExtractionStats, GpuError> {
+        let started = now();
         self.candidates.clear();
         self.visible.clear();
         self.bytes.clear();
@@ -125,37 +144,56 @@ impl SceneExtraction {
                 bounds: mesh.bounds,
             });
         }
-        stats.ecs = started.elapsed();
+        stats.ecs = now().duration_since(started);
 
-        for candidate in &self.candidates {
-            if !candidate.model.0.is_finite() {
-                stats.invalid += 1;
-                continue;
-            }
-            let bounds = candidate.bounds.transformed(&candidate.model.0);
-            if !bounds.min.is_finite() || !bounds.max.is_finite() {
-                stats.invalid += 1;
-                continue;
-            }
-            if frustum.is_some_and(|frustum| !frustum.intersects_aabb(&bounds)) {
-                continue;
-            }
-            let Some(normal) = candidate.model.normal_matrix() else {
-                stats.invalid += 1;
-                continue;
-            };
-            self.visible.push(Instance {
-                key: candidate.key,
-                entity: candidate.entity,
-                model: candidate.model,
-                normal,
+        if !self.candidates.is_empty() {
+            let start = now();
+            self.candidates.retain_mut(|candidate| {
+                if !candidate.model.0.is_finite() {
+                    stats.invalid += 1;
+                    return false;
+                }
+                candidate.bounds = candidate.bounds.transformed(&candidate.model.0);
+                let valid = candidate.bounds.min.is_finite() && candidate.bounds.max.is_finite();
+                stats.invalid += usize::from(!valid);
+                valid
             });
+            stats.bounds = now().duration_since(start);
         }
-        let sort_started = Instant::now();
-        sort_instances(&mut self.visible, stable_order);
-        stats.sort = sort_started.elapsed();
-        for instance in &self.visible {
-            instance.append_bytes(&mut self.bytes);
+
+        if let Some(frustum) = frustum.filter(|_| !self.candidates.is_empty()) {
+            let start = now();
+            self.candidates
+                .retain(|candidate| frustum.intersects_aabb(&candidate.bounds));
+            stats.cull = now().duration_since(start);
+        }
+
+        if !self.candidates.is_empty() {
+            let start = now();
+            for candidate in &self.candidates {
+                let Some(normal) = candidate.model.normal_matrix() else {
+                    stats.invalid += 1;
+                    continue;
+                };
+                self.visible.push(Instance {
+                    key: candidate.key,
+                    entity: candidate.entity,
+                    model: candidate.model,
+                    normal,
+                });
+            }
+            stats.normal = now().duration_since(start);
+        }
+
+        if !self.visible.is_empty() {
+            let start = now();
+            sort_instances(&mut self.visible, stable_order);
+            let pack_started = now();
+            stats.sort = pack_started.duration_since(start);
+            for instance in &self.visible {
+                instance.append_bytes(&mut self.bytes);
+            }
+            stats.pack = now().duration_since(pack_started);
         }
         visit_batches(&self.visible, |key, range| {
             // Capacity is checked against the u32 instance range on reservation.
@@ -165,7 +203,7 @@ impl SceneExtraction {
             });
         });
         stats.visible = self.visible.len();
-        stats.collect = started.elapsed();
+        stats.collect = now().duration_since(started);
         Ok(stats)
     }
 
@@ -260,15 +298,26 @@ mod tests {
                     .ensure_capacity(extraction.required_capacity(&world))
                     .unwrap()
             );
+            let elapsed = Duration::from_nanos(10);
+            let mut time = Instant::now();
             let result = extraction
-                .collect(&world, &resources, Some(&frustum), true)
+                .collect_timed(&world, &resources, Some(&frustum), true, || {
+                    time += elapsed;
+                    time
+                })
                 .unwrap();
+            assert_eq!((result.bounds, result.cull), (elapsed, elapsed));
+            let visible_phase = if i % 2 == 0 { elapsed } else { Duration::ZERO };
+            assert_eq!((result.normal, result.pack), (visible_phase, visible_phase));
             assert_eq!(result.objects, 3);
             assert_eq!(result.invalid, 2);
             assert_eq!(result.visible, usize::from(i % 2 == 0));
             assert_eq!(extraction.bytes().len(), result.visible * INSTANCE_BYTES);
             assert_eq!(stable(&extraction), before);
         }
+        let without_culling = extraction.collect(&world, &resources, None, true).unwrap();
+        assert_eq!(without_culling.visible, 1);
+        assert_eq!(without_culling.cull, Duration::ZERO);
         world.despawn(entity);
         let new = world.spawn().unwrap();
         assert_eq!(new.index(), entity.index());
