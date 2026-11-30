@@ -5,7 +5,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mythraan_render::FrameTiming;
+use mythraan_render::{FrameTiming, scene::SceneFrameStats};
+
+use super::test_scene::MotionStats;
+
+#[derive(Clone, Copy)]
+pub(super) struct SceneTrace {
+    pub(super) stats: SceneFrameStats,
+    pub(super) motion: MotionStats,
+}
 
 use crate::{FrameStats, FrameSummary};
 
@@ -51,6 +59,7 @@ impl Timing {
         duration: Duration,
         phases: FrameTiming,
         reload: Option<ReloadTiming>,
+        scene: Option<SceneTrace>,
     ) -> io::Result<bool> {
         self.total_frames += 1;
         self.interval.record(duration, phases);
@@ -68,7 +77,7 @@ impl Timing {
             self.interval_start = finished;
         }
         if let Some(benchmark) = &mut self.benchmark {
-            benchmark.presented(finished, duration, phases, reload)
+            benchmark.presented(finished, duration, phases, reload, scene)
         } else {
             Ok(false)
         }
@@ -105,6 +114,7 @@ impl Benchmark {
         duration: Duration,
         phases: FrameTiming,
         reload: Option<ReloadTiming>,
+        scene: Option<SceneTrace>,
     ) -> io::Result<bool> {
         if finished < self.start {
             return Ok(false);
@@ -120,6 +130,7 @@ impl Benchmark {
                 duration,
                 phases,
                 reload,
+                scene,
             });
         }
         if elapsed < self.sample_duration {
@@ -156,6 +167,7 @@ struct TraceRow {
     duration: Duration,
     phases: FrameTiming,
     reload: Option<ReloadTiming>,
+    scene: Option<SceneTrace>,
 }
 
 impl Trace {
@@ -168,7 +180,7 @@ impl Trace {
     fn write_to(&self, mut output: impl Write) -> io::Result<()> {
         writeln!(
             output,
-            "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns,gpu_completion_ns,shader_reload_ns,shader_reload_status"
+            "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns,gpu_completion_ns,shader_reload_ns,shader_reload_status,ecs_extract_ns,ecs_update_ns,changed_scan_ns,changed,collect_ns,sort_ns,encode_ns,upload_ns,objects,visible,batches,instance_upload_bytes,plan_rebuilt,resources_created,render_setup_event"
         )?;
         for row in &self.rows {
             let (reload_ns, reload_status) = row.reload.map_or_else(
@@ -180,7 +192,7 @@ impl Trace {
                     )
                 },
             );
-            writeln!(
+            write!(
                 output,
                 "{},{},{},{},{},{},{},{}",
                 row.elapsed.as_nanos(),
@@ -194,6 +206,33 @@ impl Trace {
                 reload_ns,
                 reload_status,
             )?;
+            if let Some(scene) = row.scene {
+                let stats = scene.stats;
+                let extraction = stats.extraction;
+                let values = [
+                    extraction.ecs.as_nanos(),
+                    scene.motion.update.as_nanos(),
+                    scene.motion.changed_scan.as_nanos(),
+                    scene.motion.changed as u128,
+                    extraction.collect.as_nanos(),
+                    extraction.sort.as_nanos(),
+                    stats.encode.as_nanos(),
+                    stats.upload.as_nanos(),
+                    extraction.objects as u128,
+                    extraction.visible as u128,
+                    stats.batches as u128,
+                    stats.instance_upload_bytes as u128,
+                    u128::from(stats.plan_rebuilt),
+                    u128::from(stats.resources_created),
+                    u128::from(stats.plan_rebuilt || stats.resources_created),
+                ];
+                for value in values {
+                    write!(output, ",{value}")?;
+                }
+            } else {
+                write!(output, ",,,,,,,,,,,,,,,")?;
+            }
+            writeln!(output)?;
         }
         Ok(())
     }
@@ -265,10 +304,9 @@ fn triplet(summary: &FrameSummary) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
     fn trace_attaches_reload_duration_and_status_only_to_its_frame() {
-        use super::*;
-
         let mut benchmark = Benchmark::new(Instant::now(), Some(PathBuf::new()), WARMUP, SAMPLE);
         let phases = FrameTiming {
             drawable_wait: Duration::from_nanos(1),
@@ -291,6 +329,7 @@ mod tests {
                     Duration::from_nanos(13),
                     phases,
                     Some(applied),
+                    None,
                 )
                 .unwrap()
         );
@@ -307,6 +346,7 @@ mod tests {
                         Duration::from_nanos(13),
                         phases,
                         reload,
+                        None,
                     )
                     .unwrap()
             );
@@ -317,12 +357,64 @@ mod tests {
         assert_eq!(
             String::from_utf8(csv).unwrap(),
             concat!(
-                "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns,gpu_completion_ns,shader_reload_ns,shader_reload_status\n",
-                "1,13,1,2,3,,,\n",
-                "2,13,1,2,3,,7,ok\n",
-                "3,13,1,2,3,,11,rejected\n",
-                "4,13,1,2,3,,,\n",
+                "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns,gpu_completion_ns,shader_reload_ns,shader_reload_status,ecs_extract_ns,ecs_update_ns,changed_scan_ns,changed,collect_ns,sort_ns,encode_ns,upload_ns,objects,visible,batches,instance_upload_bytes,plan_rebuilt,resources_created,render_setup_event\n",
+                "1,13,1,2,3,,,,,,,,,,,,,,,,,,\n",
+                "2,13,1,2,3,,7,ok,,,,,,,,,,,,,,,\n",
+                "3,13,1,2,3,,11,rejected,,,,,,,,,,,,,,,\n",
+                "4,13,1,2,3,,,,,,,,,,,,,,,,,,\n",
             ),
         );
+    }
+
+    #[test]
+    fn scene_csv_reports_sort_upload_and_setup_activity_in_one_row() {
+        let mut benchmark = Benchmark::new(Instant::now(), Some(PathBuf::new()), WARMUP, SAMPLE);
+        let scene = SceneTrace {
+            stats: SceneFrameStats {
+                extraction: mythraan_render::scene::ExtractionStats {
+                    ecs: Duration::from_nanos(5),
+                    collect: Duration::from_nanos(17),
+                    sort: Duration::from_nanos(7),
+                    objects: 10,
+                    visible: 8,
+                    ..Default::default()
+                },
+                upload: Duration::from_nanos(9),
+                encode: Duration::from_nanos(11),
+                instance_upload_bytes: 112,
+                batches: 2,
+                plan_rebuilt: true,
+                resources_created: false,
+            },
+            motion: MotionStats {
+                update: Duration::from_nanos(13),
+                changed_scan: Duration::from_nanos(19),
+                changed: 1,
+            },
+        };
+        benchmark
+            .presented(
+                benchmark.start,
+                Duration::from_nanos(44),
+                FrameTiming {
+                    drawable_wait: Duration::from_nanos(3),
+                    command_preparation: Duration::from_nanos(2),
+                    submit_present: Duration::from_nanos(1),
+                    gpu_completion: None,
+                },
+                None,
+                Some(scene),
+            )
+            .unwrap();
+        let mut csv = Vec::new();
+        benchmark.trace.unwrap().write_to(&mut csv).unwrap();
+        let csv = String::from_utf8(csv).unwrap();
+        let mut lines = csv.lines();
+        assert_eq!(lines.next().unwrap().split(',').count(), 23);
+        assert_eq!(
+            lines.next(),
+            Some("0,44,3,2,1,,,,5,13,19,1,17,7,11,9,10,8,2,112,1,0,1")
+        );
+        assert!(lines.next().is_none());
     }
 }

@@ -301,9 +301,17 @@ impl ApplicationHandler for WindowApp {
                 #[cfg(not(feature = "shader-hot-reload"))]
                 let reload = None;
                 active.window.pre_present_notify();
-                let (draw, _scene_stats) = if let Some(grid) = &mut active.grid {
+                let (draw, scene_stats) = if let Some(grid) = &mut active.grid {
+                    let motion = match grid.update() {
+                        Ok(motion) => motion,
+                        Err(error) => {
+                            self.fail(event_loop, error);
+                            return;
+                        }
+                    };
                     let options = mythraan_render::scene::SceneOptions {
                         measure_completion: self.measurements.gpu_completion,
+                        partial_uploads: grid.partial_uploads,
                         ..Default::default()
                     };
                     match poll_to_ready(
@@ -315,7 +323,10 @@ impl ApplicationHandler for WindowApp {
                             options,
                         ),
                     ) {
-                        Ok((outcome, timing, stats)) => (Ok((outcome, timing)), Some(stats)),
+                        Ok((outcome, timing, stats)) => (
+                            Ok((outcome, timing)),
+                            Some(timing::SceneTrace { stats, motion }),
+                        ),
                         Err(error) => (Err(error), None),
                     }
                 } else {
@@ -341,6 +352,7 @@ impl ApplicationHandler for WindowApp {
                             finished.duration_since(started),
                             phases,
                             reload,
+                            scene_stats,
                         ) {
                             Ok(true) => event_loop.exit(),
                             Ok(false) => {}

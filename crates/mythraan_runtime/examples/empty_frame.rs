@@ -15,6 +15,8 @@ fn main() -> std::process::ExitCode {
     let mut cube_debug = false;
     let mut scene = None;
     let mut mixed_batches = false;
+    let mut motion = false;
+    let mut partial_uploads = false;
     let mut arguments = std::env::args_os().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
@@ -41,6 +43,8 @@ fn main() -> std::process::ExitCode {
                 scene = Some(count);
             }
             Some("--scene-mixed") => mixed_batches = true,
+            Some("--scene-motion") => motion = true,
+            Some("--partial-uploads") => partial_uploads = true,
             Some("--no-vsync") => settings.no_vsync = true,
             Some("--benchmark") => settings.benchmark = true,
             Some("--gpu-timing") => measurements.gpu_completion = true,
@@ -53,7 +57,7 @@ fn main() -> std::process::ExitCode {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: empty_frame [--triangle | --cube | --cube-debug | --scene COUNT [--scene-mixed]] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
+                    "Usage: empty_frame [--triangle | --cube | --cube-debug | --scene COUNT [--scene-mixed] [--scene-motion] [--partial-uploads]] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
                 );
                 #[cfg(feature = "shader-hot-reload")]
                 println!(
@@ -80,10 +84,10 @@ fn main() -> std::process::ExitCode {
     let watched = shader_directory.is_some();
     #[cfg(not(feature = "shader-hot-reload"))]
     let watched = false;
-    if (mixed_batches && scene.is_none()) || (watched && scene.is_some()) {
-        eprintln!(
-            "--scene-mixed requires --scene. A shader watcher supports the single-mesh demos."
-        );
+    if ((mixed_batches || motion || partial_uploads) && scene.is_none())
+        || (watched && scene.is_some())
+    {
+        eprintln!("Grid options require --scene. A shader watcher supports the single-mesh demos.");
         return ExitCode::FAILURE;
     }
     let result = if let Some(objects) = scene {
@@ -93,6 +97,8 @@ fn main() -> std::process::ExitCode {
             mythraan_runtime::GridSettings {
                 objects,
                 mixed_batches,
+                motion,
+                partial_uploads,
             },
         )
     } else if cube {

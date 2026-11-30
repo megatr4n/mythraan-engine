@@ -1,4 +1,4 @@
-use mythraan_ecs::World;
+use mythraan_ecs::{Schedule, World};
 use mythraan_math::{aabb::Aabb, camera::Camera, glam::Vec3, transform::Transform};
 use mythraan_render::{
     Renderer,
@@ -15,6 +15,10 @@ pub struct GridSettings {
     pub objects: usize,
     /// Use sixteen mesh/material pairs, counting the ground.
     pub mixed_batches: bool,
+    /// Advance a fixed ten percent of the object's transforms every frame.
+    pub motion: bool,
+    /// Enable the partial instance upload experiment.
+    pub partial_uploads: bool,
 }
 
 impl Default for GridSettings {
@@ -22,6 +26,8 @@ impl Default for GridSettings {
         Self {
             objects: 100,
             mixed_batches: false,
+            motion: false,
+            partial_uploads: false,
         }
     }
 }
@@ -30,7 +36,14 @@ pub(super) struct TestScene {
     pub(super) scene: SceneRenderer,
     pub(super) world: World,
     pub(super) camera: Camera,
+    pub(super) partial_uploads: bool,
+    motion: Option<Schedule>,
 }
+
+#[path = "motion.rs"]
+mod motion;
+pub(super) use motion::MotionStats;
+use motion::{Mover, motion_schedule, update_motion};
 
 impl TestScene {
     pub(super) async fn new(
@@ -92,6 +105,9 @@ impl TestScene {
                 .ok_or_else(|| WindowError::Scene("missing grid material".into()))?;
             let entity = world.spawn().map_err(scene_error)?;
             world.insert(entity, cube.clone()).map_err(scene_error)?;
+            if settings.motion && i < settings.objects / 10 {
+                world.insert(entity, Mover).map_err(scene_error)?;
+            }
             world
                 .insert(entity, material.clone())
                 .map_err(scene_error)?;
@@ -120,7 +136,15 @@ impl TestScene {
             scene,
             world,
             camera,
+            partial_uploads: settings.partial_uploads,
+            motion: settings.motion.then(motion_schedule),
         })
+    }
+    pub(super) fn update(&mut self) -> Result<MotionStats, WindowError> {
+        let Some(schedule) = &mut self.motion else {
+            return Ok(MotionStats::default());
+        };
+        update_motion(&mut self.world, schedule)
     }
 }
 
