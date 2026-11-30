@@ -27,7 +27,8 @@ use crate::graph::TextureUse;
 pub struct SceneOptions {
     /// Omit instances fully outside the camera frustum.
     pub cull: bool,
-    /// Upload only the changed range of a previously submitted instance table.
+    /// Enables experimental partial uploads. Full uploads are the default.
+    #[doc(hidden)]
     pub partial_uploads: bool,
     /// Keep deterministic entity order within batches for bytewise comparisons.
     pub stable_instance_order: bool,

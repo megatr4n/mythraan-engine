@@ -17,7 +17,8 @@ pub struct GridSettings {
     pub mixed_batches: bool,
     /// Advance a fixed ten percent of the object's transforms every frame.
     pub motion: bool,
-    /// Enable the partial instance upload experiment.
+    /// Enables experimental partial uploads. Full uploads are the default.
+    #[doc(hidden)]
     pub partial_uploads: bool,
 }
 

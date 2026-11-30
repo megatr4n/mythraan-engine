@@ -44,6 +44,7 @@ fn main() -> std::process::ExitCode {
             }
             Some("--scene-mixed") => mixed_batches = true,
             Some("--scene-motion") => motion = true,
+            // Hidden experiment used by the paired motion baseline.
             Some("--partial-uploads") => partial_uploads = true,
             Some("--no-vsync") => settings.no_vsync = true,
             Some("--benchmark") => settings.benchmark = true,
@@ -57,7 +58,7 @@ fn main() -> std::process::ExitCode {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: empty_frame [--triangle | --cube | --cube-debug | --scene COUNT [--scene-mixed] [--scene-motion] [--partial-uploads]] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
+                    "Usage: empty_frame [--triangle | --cube | --cube-debug | --scene COUNT [--scene-mixed] [--scene-motion]] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
                 );
                 #[cfg(feature = "shader-hot-reload")]
                 println!(
