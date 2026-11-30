@@ -57,7 +57,7 @@ impl Gpu {
                 .color
                 .map(|handle| self.color_attachment(handle))
                 .transpose()?;
-            let view = target.as_ref().unwrap_or(output);
+            let view = target.unwrap_or(output);
             self.encode_indexed_draw(encoder, view, wgpu::Color { r, g, b, a }, &pass.draw)?;
         }
         if let Some(staging) = staging {
@@ -66,20 +66,20 @@ impl Gpu {
         Ok(staging)
     }
 
-    fn color_attachment(&self, handle: &TextureHandle) -> Result<wgpu::TextureView, GpuError> {
+    pub(super) fn color_attachment(
+        &self,
+        handle: &TextureHandle,
+    ) -> Result<&wgpu::TextureView, GpuError> {
         let texture = self
             .textures
             .get(&handle.0)
             .ok_or(GpuError::InvalidHandle("texture"))?;
-        if !texture
-            .usage()
-            .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
-        {
-            return Err(GpuError::InvalidDescriptor(
+        texture
+            .attachment
+            .as_ref()
+            .ok_or(GpuError::InvalidDescriptor(
                 "texture is not a color attachment",
-            ));
-        }
-        Ok(texture.create_view(&Default::default()))
+            ))
     }
 
     fn encode_indexed_draw(
@@ -133,5 +133,32 @@ impl Gpu {
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
         pass.draw_indexed(draw.indices.clone(), 0, 0..1);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model_test::adapter::block_on;
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn secondary_color_view_is_cached_with_the_texture_generation() -> Result<(), GpuError> {
+        block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let target = gpu.create_readback_target([16, 16]).await?;
+            assert!(std::ptr::eq(
+                gpu.color_attachment(&target)?,
+                gpu.color_attachment(&target)?
+            ));
+            gpu.destroy_texture(&target)?;
+            let replacement = gpu.create_readback_target([16, 16]).await?;
+            assert!(gpu.color_attachment(&replacement).is_ok());
+            assert!(matches!(
+                gpu.color_attachment(&target),
+                Err(GpuError::InvalidHandle("texture"))
+            ));
+            Ok(())
+        })
     }
 }

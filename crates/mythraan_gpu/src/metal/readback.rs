@@ -74,9 +74,9 @@ impl Gpu {
             .textures
             .get(&target.0)
             .ok_or(GpuError::InvalidHandle("texture"))?;
-        let view = texture.create_view(&Default::default());
+        let view = self.color_attachment(target)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let staging = self.encode_indexed_frame(&mut encoder, &view, passes, serial)?;
+        let staging = self.encode_indexed_frame(&mut encoder, view, passes, serial)?;
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture,

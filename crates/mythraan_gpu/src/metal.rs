@@ -111,7 +111,7 @@ pub struct Gpu {
         crate::cache::Cache<(RenderPipelineDesc, Option<DepthFormat>), RenderPipelineHandle>,
     layout_cache: crate::cache::Cache<crate::cache::LayoutKey, BindGroupLayoutHandle>,
     shaders: Slots<shaders::Shader>,
-    textures: Slots<wgpu::Texture>,
+    textures: Slots<textures::ColorTexture>,
     depths: Slots<wgpu::TextureView>,
     samplers: Slots<wgpu::Sampler>,
     uploads: uploads::Uploads,

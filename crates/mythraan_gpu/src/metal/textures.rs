@@ -10,6 +10,19 @@ pub struct TextureHandle(pub(super) Key);
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SamplerHandle(pub(super) Key);
 
+pub(super) struct ColorTexture {
+    inner: wgpu::Texture,
+    pub(super) attachment: Option<wgpu::TextureView>,
+}
+
+impl std::ops::Deref for ColorTexture {
+    type Target = wgpu::Texture;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
 impl ColorFormat {
     pub(super) fn backend(self) -> wgpu::TextureFormat {
         match self {
@@ -93,7 +106,7 @@ impl Gpu {
         }
         let texture = self
             .checked(|device| {
-                device.create_texture(&wgpu::TextureDescriptor {
+                let inner = device.create_texture(&wgpu::TextureDescriptor {
                     label: None,
                     size: wgpu::Extent3d {
                         width,
@@ -106,7 +119,11 @@ impl Gpu {
                     format,
                     usage,
                     view_formats: &[],
-                })
+                });
+                let attachment = usage
+                    .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+                    .then(|| inner.create_view(&Default::default()));
+                ColorTexture { inner, attachment }
             })
             .await?;
         self.check_handle_status()?;
