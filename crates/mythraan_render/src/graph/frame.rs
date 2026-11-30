@@ -12,10 +12,11 @@ pub(crate) struct FrameKey {
 impl FrameKey {
     pub(crate) fn replace_with<T, E>(
         self,
-        current: Option<Self>,
+        current: Option<(Self, &Graph)>,
+        _declaration: &Graph,
         build: impl FnOnce(Self) -> Result<T, E>,
     ) -> Result<Option<T>, E> {
-        if self.size.contains(&0) || current == Some(self) {
+        if self.size.contains(&0) || current.map(|(key, _)| key) == Some(self) {
             return Ok(None);
         }
         build(self).map(Some)
@@ -89,7 +90,7 @@ impl FrameKey {
         (graph, operation)
     }
 
-    pub(crate) fn compile_cube(self, graph: Graph, operation: &Pass) -> Result<Plan, GraphError> {
+    pub(crate) fn compile_cube(self, graph: &Graph, operation: &Pass) -> Result<Plan, GraphError> {
         let plan = graph.compile(self.size)?;
         let mismatch = || GraphError::InvalidOperation(operation.name);
         plan.encode_into(&mut [()], mismatch(), |pass| {
@@ -116,11 +117,16 @@ mod tests {
     #[test]
     fn rebuild_key_tracks_size_format_and_export_and_defers_zero_extent() {
         let original = window([32, 64]);
-        let unchanged = |next: FrameKey| next.replace_with(Some(original), Ok::<_, ()>).unwrap();
+        let (graph, _) = original.declare_cube([768, 72, 224], Some(16));
+        let unchanged = |next: FrameKey| {
+            next.replace_with(Some((original, &graph)), &graph, Ok::<_, ()>)
+                .unwrap()
+        };
         assert_eq!(unchanged(original), None);
         assert_eq!(unchanged(window([0, 64])), None);
         for next in [
-            window([64, 32]),
+            window([64, 64]),
+            window([32, 32]),
             FrameKey {
                 target: ColorFormat::Rgba8Srgb,
                 ..original
@@ -138,13 +144,13 @@ mod tests {
     fn rejects_cube_declarations_that_differ_from_the_operation() {
         let key = window([32, 64]);
         let (graph, operation) = key.declare_cube([768, 72, 224], Some(16));
-        assert!(key.compile_cube(graph, &operation).is_ok());
+        assert!(key.compile_cube(&graph, &operation).is_ok());
 
         let (mut graph, operation) = key.declare_cube([768, 72, 224], Some(16));
         let pass = &mut graph.passes[0];
         pass.reads[0] = pass.reads[1];
         assert!(
-            key.compile_cube(graph, &operation).is_err(),
+            key.compile_cube(&graph, &operation).is_err(),
             "vertex read replaced with an index read"
         );
 
@@ -161,16 +167,50 @@ mod tests {
             .reads
             .push(Access::Buffer(unused, BufferUse::UNIFORM));
         assert!(
-            key.compile_cube(graph, &operation).is_err(),
+            key.compile_cube(&graph, &operation).is_err(),
             "declared uniform is unused by the operation"
         );
 
         let (mut graph, operation) = key.declare_cube([768, 72, 224], Some(16));
         graph.passes[0].writes[1].store = Store::Keep;
         assert!(
-            key.compile_cube(graph, &operation).is_err(),
+            key.compile_cube(&graph, &operation).is_err(),
             "depth store differs from encoding"
         );
+    }
+
+    #[test]
+    #[ignore = "enabled with declaration-aware cache invalidation"]
+    fn rebuild_key_tracks_graph_passes_resources_and_samples() {
+        let key = window([32, 64]);
+        let declare = || key.declare_cube([768, 72, 224], Some(16)).0;
+        let original = declare();
+        let rebuild = |next: &Graph| {
+            key.replace_with(Some((key, &original)), next, |_| Ok::<_, ()>(()))
+                .unwrap()
+        };
+        assert_eq!(rebuild(&declare()), None);
+
+        let mut multisampled = declare();
+        let Desc::Texture(desc) = &mut multisampled.resources[1].desc else {
+            panic!("depth must be a texture");
+        };
+        desc.samples = 4;
+        assert_eq!(rebuild(&multisampled), Some(()), "sample count");
+
+        let mut pass = declare();
+        pass.passes[0].name = "changed";
+        assert_eq!(rebuild(&pass), Some(()), "pass identity");
+
+        let mut access = declare();
+        access.passes[0].reads.swap(0, 1);
+        assert_eq!(rebuild(&access), Some(()), "pass access");
+
+        let (smaller, _) = key.declare_cube([736, 72, 224], Some(16));
+        assert_eq!(rebuild(&smaller), Some(()), "buffer descriptor");
+
+        let (debug, _) = key.declare_cube([768, 72, 192], None);
+        assert_eq!(rebuild(&debug), Some(()), "debug and lit inputs");
     }
 
     #[test]
@@ -184,13 +224,13 @@ mod tests {
         }
 
         impl Sink {
-            fn prepare(&mut self, key: FrameKey) {
-                let current = self.plan.as_ref().map(|&(key, _)| key);
+            fn prepare(&mut self, key: FrameKey, graph: &Graph, operation: &Pass) {
+                // Each size uses its prebuilt declaration throughout the loop.
+                let current = self.plan.as_ref().map(|&(key, _)| (key, graph));
                 if let Some(plan) = key
-                    .replace_with(current, |key| {
+                    .replace_with(current, graph, |key| {
                         self.compiles += 1;
-                        let (graph, operation) = key.declare_cube([768, 72, 224], Some(16));
-                        let plan = key.compile_cube(graph, &operation)?;
+                        let plan = key.compile_cube(graph, operation)?;
                         self.creates += 1;
                         Ok::<_, GraphError>((key, plan))
                     })
@@ -221,9 +261,10 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            sink.prepare(key);
+            let (graph, operation) = key.declare_cube([768, 72, 224], Some(16));
+            sink.prepare(key, &graph, &operation);
             for _ in 0..iterations {
-                sink.prepare(key);
+                sink.prepare(key, &graph, &operation);
                 sink.execute(&mut scratch);
                 assert_eq!(scratch.as_ptr(), address);
                 assert_eq!((sink.compiles, sink.creates), (count + 1, count + 1));

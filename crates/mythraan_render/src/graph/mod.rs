@@ -177,7 +177,7 @@ pub(crate) struct Pass {
     pub(crate) writes: Vec<Write>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Graph {
     resources: Vec<Resource>,
     passes: Vec<Pass>,

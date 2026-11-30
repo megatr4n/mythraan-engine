@@ -46,7 +46,7 @@ impl Plan {
 }
 
 impl Graph {
-    pub(crate) fn compile(self, drawable: [u32; 2]) -> Result<Plan, GraphError> {
+    pub(crate) fn compile(&self, drawable: [u32; 2]) -> Result<Plan, GraphError> {
         let schedule = self.schedule(drawable)?;
         let mut live = vec![false; self.passes.len()];
         for root in schedule.roots {
@@ -60,12 +60,11 @@ impl Graph {
             }
         }
 
-        let mut passes: Vec<_> = self.passes.into_iter().map(Some).collect();
         let passes: Box<[Pass]> = schedule
             .order
             .into_iter()
             .filter(|&index| live[index])
-            .filter_map(|index| passes[index].take())
+            .map(|index| self.passes[index].clone())
             .collect();
         let mut resources: Vec<Option<LiveResource>> =
             self.resources.iter().map(|_| None).collect();
@@ -91,7 +90,7 @@ impl Graph {
                 record(access, index);
             }
         }
-        for export in self.exports {
+        for &export in &self.exports {
             record(export, passes.len());
         }
         Ok(Plan {

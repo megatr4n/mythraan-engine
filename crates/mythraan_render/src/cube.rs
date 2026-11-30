@@ -78,6 +78,7 @@ impl FrameUniform {
 
 pub(crate) struct CubeGraph {
     key: FrameKey,
+    declaration: crate::graph::Graph,
     plan: Plan,
     pub(crate) depth: DepthTextureHandle,
 }
@@ -255,24 +256,31 @@ impl Cube {
             target: self.target,
             output,
         };
-        key.replace_with(self.graph.as_ref().map(|graph| graph.key), |key| {
-            let frame_bytes = if self.lit.is_some() {
-                cube_uniform::LIT_SIZE
-            } else {
-                cube_uniform::SIZE
-            };
-            let (declaration, operation) = key.declare_cube(
-                [
-                    cube_mesh::VERTEX_BYTES as u64,
-                    u64::from(cube_mesh::INDEX_COUNT) * 2,
-                    frame_bytes as u64,
-                ],
-                self.lit
-                    .as_ref()
-                    .map(|_| cube_uniform::MATERIAL_SIZE as u64),
-            );
+        if size.contains(&0) {
+            return Ok(None);
+        }
+        let frame_bytes = if self.lit.is_some() {
+            cube_uniform::LIT_SIZE
+        } else {
+            cube_uniform::SIZE
+        };
+        let (declaration, operation) = key.declare_cube(
+            [
+                cube_mesh::VERTEX_BYTES as u64,
+                u64::from(cube_mesh::INDEX_COUNT) * 2,
+                frame_bytes as u64,
+            ],
+            self.lit
+                .as_ref()
+                .map(|_| cube_uniform::MATERIAL_SIZE as u64),
+        );
+        let current = self
+            .graph
+            .as_ref()
+            .map(|graph| (graph.key, &graph.declaration));
+        let replacement = key.replace_with(current, &declaration, |key| {
             let plan = key
-                .compile_cube(declaration, &operation)
+                .compile_cube(&declaration, &operation)
                 .map_err(|_| GpuError::InvalidDescriptor("invalid cube render graph"))?;
             let unsupported = || GpuError::InvalidDescriptor("unsupported cube graph pass");
             let mut attachment = None;
@@ -306,8 +314,14 @@ impl Cube {
             })?;
             let (extent, format) = attachment.ok_or_else(unsupported)?;
             let depth = gpu.create_depth_texture(extent, format)?;
-            Ok(CubeGraph { key, plan, depth })
-        })
+            Ok::<_, GpuError>((plan, depth))
+        })?;
+        Ok(replacement.map(|(plan, depth)| CubeGraph {
+            key,
+            declaration,
+            plan,
+            depth,
+        }))
     }
 
     pub(crate) fn draw(
