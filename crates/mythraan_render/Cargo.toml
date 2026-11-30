@@ -9,9 +9,9 @@ publish.workspace = true
 workspace = true
 
 [features]
-shader-hot-reload = ["dep:mythraan_core"]
+shader-hot-reload = []
 
 [dependencies]
-mythraan_core = { workspace = true, optional = true }
+mythraan_core.workspace = true
 mythraan_gpu.workspace = true
 mythraan_math.workspace = true
