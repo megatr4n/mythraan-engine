@@ -40,6 +40,7 @@ fn main() {
         active: Option<(Arc<Window>, Renderer<Window>, Instant)>,
         result: Option<TestResult<()>>,
         scene: Scene,
+        resized_cube: bool,
     }
 
     impl ApplicationHandler for Startup {
@@ -56,7 +57,7 @@ fn main() {
         }
 
         fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-            let Some((_, renderer, _)) = self
+            let Some((window, renderer, deadline)) = self
                 .active
                 .as_mut()
                 .filter(|(window, _, _)| window.id() == id)
@@ -67,6 +68,20 @@ fn main() {
                 return;
             }
             let result: TestResult<()> = match renderer.draw([0.0; 4]) {
+                Ok(FrameOutcome::Presented)
+                    if !matches!(self.scene, Scene::Triangle) && !self.resized_cube =>
+                {
+                    self.resized_cube = true;
+                    let _ = window.request_inner_size(PhysicalSize::new(96, 80));
+                    if let Err(error) = renderer.resize([96, 80]) {
+                        self.result = Some(Err(error.into()));
+                        event_loop.exit();
+                        return;
+                    }
+                    *deadline = Instant::now() + Duration::from_secs(5);
+                    window.request_redraw();
+                    return;
+                }
                 Ok(FrameOutcome::Presented) => {
                     #[cfg(feature = "shader-hot-reload")]
                     {
@@ -90,9 +105,11 @@ fn main() {
             {
                 let now = Instant::now();
                 if now >= *deadline {
-                    self.result = Some(Err(std::io::Error::other(
-                        "expected a presented frame after resize",
-                    )
+                    self.result = Some(Err(std::io::Error::other(if self.resized_cube {
+                        "expected a presented cube frame at 96x80"
+                    } else {
+                        "expected a presented frame at 64x64"
+                    })
                     .into()));
                     event_loop.exit();
                 } else {
