@@ -53,6 +53,28 @@ impl Gpu {
                 ))
             };
         }
+        self.grow_frame_uploads(capacity).await.map(|_| ())
+    }
+
+    /// Ensures room in each in-flight staging slot, waiting only on growth.
+    pub async fn grow_frame_uploads(&mut self, capacity: u64) -> Result<bool, GpuError> {
+        self.check_status()?;
+        if capacity == 0
+            || capacity > self.device.limits().max_buffer_size
+            || !capacity.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+        {
+            return Err(GpuError::InvalidDescriptor(
+                "frame upload reservation exceeds device limits",
+            ));
+        }
+        if self
+            .uploads
+            .frame_staging
+            .first()
+            .is_some_and(|slot| slot.buffer.size() >= capacity)
+        {
+            return Ok(false);
+        }
         let mut slots = Vec::with_capacity(FRAMES_IN_FLIGHT);
         for _ in 0..FRAMES_IN_FLIGHT {
             slots.push(
@@ -60,8 +82,11 @@ impl Gpu {
                     .await?,
             );
         }
+        if !self.uploads.frame_staging.is_empty() {
+            self.wait_idle()?;
+        }
         self.uploads.frame_staging = slots;
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn stage_frame_uniform(
@@ -69,6 +94,15 @@ impl Gpu {
         encoder: &mut wgpu::CommandEncoder,
         serial: u64,
         upload: &BufferUpload<'_>,
+    ) -> Result<&Staging, GpuError> {
+        self.stage_frame_buffers(encoder, serial, &[(upload, wgpu::BufferUsages::UNIFORM)])
+    }
+
+    pub(super) fn stage_frame_buffers(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        serial: u64,
+        uploads: &[(&BufferUpload<'_>, wgpu::BufferUsages)],
     ) -> Result<&Staging, GpuError> {
         let index = (serial % FRAMES_IN_FLIGHT as u64) as usize;
         let slot = self
@@ -78,22 +112,6 @@ impl Gpu {
             .ok_or(GpuError::InvalidDescriptor(
                 "frame upload space was not reserved",
             ))?;
-        let destination = self.buffer(upload.buffer)?;
-        let length = upload.bytes.len() as u64;
-        if length == 0
-            || length > slot.buffer.size()
-            || !length.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
-            || !upload.offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
-            || upload
-                .offset
-                .checked_add(length)
-                .is_none_or(|end| end > destination.size())
-            || !destination.usage().contains(wgpu::BufferUsages::UNIFORM)
-        {
-            return Err(GpuError::InvalidDescriptor(
-                "frame uniform upload outside bounds or alignment",
-            ));
-        }
         if slot.mapped.load(Ordering::Acquire) != MAPPED {
             return Err(GpuError::Backend(
                 "frame staging did not remap after its fence".into(),
@@ -103,11 +121,36 @@ impl Gpu {
             .buffer
             .get_mapped_range_mut(..)
             .map_err(|error| GpuError::Backend(error.to_string()))?;
-        mapped
-            .slice(..upload.bytes.len())
-            .copy_from_slice(upload.bytes);
+        let mut cursor = 0;
+        for &(upload, usage) in uploads {
+            let destination = self.buffer(upload.buffer)?;
+            let length = upload.bytes.len() as u64;
+            let end = cursor + upload.bytes.len();
+            if length == 0
+                || end > mapped.len()
+                || !length.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+                || !upload.offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+                || upload
+                    .offset
+                    .checked_add(length)
+                    .is_none_or(|end| end > destination.size())
+                || !destination.usage().contains(usage)
+            {
+                return Err(GpuError::InvalidDescriptor(
+                    "frame upload outside bounds or alignment",
+                ));
+            }
+            mapped.slice(cursor..end).copy_from_slice(upload.bytes);
+            encoder.copy_buffer_to_buffer(
+                &slot.buffer,
+                cursor as u64,
+                destination,
+                upload.offset,
+                length,
+            );
+            cursor = end;
+        }
         drop(mapped);
-        encoder.copy_buffer_to_buffer(&slot.buffer, 0, destination, upload.offset, length);
         Ok(slot)
     }
 

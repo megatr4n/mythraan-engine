@@ -50,6 +50,43 @@ impl Gpu {
             }
             BufferKind::Indirect => return Err(GpuError::Unsupported("indirect buffers")),
         };
+        self.create_buffer_with_usage(size, usage).await
+    }
+
+    /// Maximum size of one read-only vertex storage binding.
+    pub fn graphics_storage_limit(&self) -> Result<u64, GpuError> {
+        self.check_status()?;
+        let flags = self.adapter.get_downlevel_capabilities().flags;
+        let limits = self.device.limits();
+        if !flags.contains(wgpu::DownlevelFlags::VERTEX_STORAGE)
+            || limits.max_storage_buffers_per_shader_stage == 0
+        {
+            return Err(GpuError::Unsupported("vertex storage buffers"));
+        }
+        Ok(limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size))
+    }
+
+    /// Creates an uploadable buffer for vertex shader storage reads.
+    pub async fn create_graphics_storage_buffer(
+        &mut self,
+        size: u64,
+    ) -> Result<BufferHandle, GpuError> {
+        if size == 0 || size > self.graphics_storage_limit()? {
+            return Err(GpuError::InvalidDescriptor(
+                "instance storage exceeds device limits",
+            ));
+        }
+        self.create_buffer_with_usage(size, wgpu::BufferUsages::STORAGE)
+            .await
+    }
+
+    async fn create_buffer_with_usage(
+        &mut self,
+        size: u64,
+        usage: wgpu::BufferUsages,
+    ) -> Result<BufferHandle, GpuError> {
         let buffer = self
             .checked(|device| {
                 device.create_buffer(&wgpu::BufferDescriptor {
