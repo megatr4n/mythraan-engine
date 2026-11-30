@@ -89,7 +89,14 @@ fn orders_shadow_before_main_and_deduplicates_dependencies() {
     let mut graph = Graph::default();
     let output = color(&mut graph, "window", Origin::Output, TextureUse::PRESENT);
     let shadow = depth(&mut graph, "shadow map", Extent::Fixed([512; 2]));
-    let extra = depth(&mut graph, "shadow debug", Extent::Fixed([512; 2]));
+    let extra = graph.buffer(
+        "shadow metadata",
+        Origin::Transient,
+        BufferDesc {
+            bytes: 16,
+            usage: BufferUse::UNIFORM.also(BufferUse::COPY_DST),
+        },
+    );
     let vertices = graph.buffer(
         "vertices",
         Origin::Input,
@@ -103,7 +110,7 @@ fn orders_shadow_before_main_and_deduplicates_dependencies() {
         "main",
         &[
             read(shadow),
-            read(extra),
+            Access::Buffer(extra, BufferUse::UNIFORM),
             Access::Buffer(vertices, BufferUse::VERTEX),
         ],
         &[write(output, TextureUse::COLOR, Store::Keep)],
@@ -114,7 +121,11 @@ fn orders_shadow_before_main_and_deduplicates_dependencies() {
         &[],
         &[
             write(shadow, TextureUse::DEPTH, Store::Keep),
-            write(extra, TextureUse::DEPTH, Store::Keep),
+            Write {
+                access: Access::Buffer(extra, BufferUse::COPY_DST),
+                load: false,
+                store: Store::Keep,
+            },
         ],
     );
     graph.export(Access::Texture(output, TextureUse::PRESENT));
@@ -381,7 +392,6 @@ fn orders_buffer_upload_before_use_and_rejects_uninitialized_exports() {
 }
 
 #[test]
-#[ignore = "enabled with depth attachment count validation"]
 fn rejects_two_depth_attachments_even_when_their_descriptors_match() {
     let mut graph = Graph::default();
     let a = depth(&mut graph, "a", Extent::Drawable);
@@ -402,7 +412,6 @@ fn rejects_two_depth_attachments_even_when_their_descriptors_match() {
 }
 
 #[test]
-#[ignore = "enabled with single-sample readback validation"]
 fn rejects_multisampled_color_readback_without_resolve() {
     let mut graph = Graph::default();
     let target = graph.texture(
@@ -422,5 +431,8 @@ fn rejects_multisampled_color_readback_without_resolve() {
         &[write(target, TextureUse::COLOR, Store::Keep)],
     );
     graph.export(Access::Texture(target, TextureUse::COPY_SRC));
-    assert!(graph.compile(SIZE).is_err());
+    assert_eq!(
+        graph.compile(SIZE).err(),
+        Some(GraphError::InvalidExport("multisampled output"))
+    );
 }

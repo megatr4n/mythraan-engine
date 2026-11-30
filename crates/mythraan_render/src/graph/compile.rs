@@ -35,6 +35,7 @@ impl Graph {
         let mut writers = vec![None; self.resources.len()];
         for (index, pass) in self.passes.iter().enumerate() {
             let mut attachments = None;
+            let mut has_depth = false;
             for write in &pass.writes {
                 let resource = self.resource(write.access, Role::Write)?;
                 if resource.origin == Origin::Input {
@@ -52,6 +53,11 @@ impl Graph {
                     Desc::Texture(desc),
                 ) = (write.access, resource.desc)
                 {
+                    if matches!(write.access, Access::Texture(_, TextureUse::DEPTH))
+                        && std::mem::replace(&mut has_depth, true)
+                    {
+                        return Err(GraphError::InvalidAttachments(pass.name));
+                    }
                     let shape = (desc.dimensions(drawable), desc.samples);
                     if attachments
                         .replace(shape)
@@ -87,6 +93,11 @@ impl Graph {
         let mut roots = Vec::with_capacity(self.exports.len());
         for &access in &self.exports {
             let resource = self.resource(access, Role::Export)?;
+            if matches!(access, Access::Texture(_, TextureUse::COPY_SRC))
+                && matches!(resource.desc, Desc::Texture(desc) if desc.samples != 1)
+            {
+                return Err(GraphError::InvalidExport(resource.name));
+            }
             if resource.origin != Origin::Output {
                 return Err(GraphError::InvalidExport(resource.name));
             }
