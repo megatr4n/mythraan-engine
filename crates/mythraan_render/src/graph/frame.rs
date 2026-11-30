@@ -89,8 +89,15 @@ impl FrameKey {
         (graph, operation)
     }
 
-    pub(crate) fn compile_cube(self, graph: Graph, _operation: &Pass) -> Result<Plan, GraphError> {
-        graph.compile(self.size)
+    pub(crate) fn compile_cube(self, graph: Graph, operation: &Pass) -> Result<Plan, GraphError> {
+        let plan = graph.compile(self.size)?;
+        let mismatch = || GraphError::InvalidOperation(operation.name);
+        plan.encode_into(&mut [()], mismatch(), |pass| {
+            // The indexed draw binds the cube's fixed buffer slots and clears both
+            // attachments. Check resource identities, usages and attachment ops.
+            (pass == operation).then_some(()).ok_or_else(mismatch)
+        })?;
+        Ok(plan)
     }
 }
 
@@ -128,7 +135,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "enabled with cube binding validation"]
     fn rejects_cube_declarations_that_differ_from_the_operation() {
         let key = window([32, 64]);
         let (graph, operation) = key.declare_cube([768, 72, 224], Some(16));

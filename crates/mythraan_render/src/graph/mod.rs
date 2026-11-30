@@ -190,6 +190,7 @@ pub(crate) enum GraphError {
     InvalidDescriptor(&'static str),
     InvalidAccess(&'static str),
     InvalidAttachments(&'static str),
+    InvalidOperation(&'static str),
     WritesInput(&'static str),
     MultipleWriters(&'static str),
     Uninitialized(&'static str),
