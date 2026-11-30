@@ -2,6 +2,11 @@ use std::sync::Arc;
 
 use mythraan_gpu::{FrameStatus, FrameTiming, Gpu, GpuError, PresentMode, Surface, WindowHandle};
 
+use mythraan_ecs::World;
+use mythraan_math::camera::Camera;
+
+use crate::scene::{SceneFrameStats, SceneOptions, SceneRenderer, SceneResources};
+
 use crate::{
     cube::{Cube, CubeMode},
     graph::TextureUse,
@@ -219,6 +224,38 @@ impl<W: WindowHandle> Renderer<W> {
         Ok(())
     }
 
+    /// Uploads scene resources for drawing a caller-owned World to this window.
+    pub async fn prepare_scene(
+        &mut self,
+        resources: SceneResources,
+    ) -> Result<SceneRenderer, GpuError> {
+        let surface = self.surface.as_ref().ok_or(GpuError::UnconfiguredSurface)?;
+        let format = self.gpu.surface_color_format(surface)?;
+        SceneRenderer::new(&mut self.gpu, resources, format).await
+    }
+
+    /// Collects and presents an instanced scene with CPU and GPU timing.
+    pub async fn draw_scene_timed(
+        &mut self,
+        scene: &mut SceneRenderer,
+        world: &World,
+        camera: Camera,
+        options: SceneOptions,
+    ) -> Result<(FrameOutcome, Option<FrameTiming>, SceneFrameStats), GpuError> {
+        if self.size.contains(&0) {
+            return Ok((FrameOutcome::Deferred, None, SceneFrameStats::default()));
+        }
+        let Some(surface) = self.surface.as_mut() else {
+            let (outcome, timing) = self.recreate_surface()?;
+            return Ok((outcome, timing, SceneFrameStats::default()));
+        };
+        let (status, timing, stats) = scene
+            .present(&mut self.gpu, surface, world, self.size, camera, options)
+            .await?;
+        let (outcome, timing) = self.finish_frame(status, timing)?;
+        Ok((outcome, timing, stats))
+    }
+
     /// Clears and presents the next available frame.
     pub fn draw(&mut self, color: [f64; 4]) -> Result<FrameOutcome, GpuError> {
         self.draw_inner(color, false, false)
@@ -262,20 +299,33 @@ impl<W: WindowHandle> Renderer<W> {
             } else {
                 (self.gpu.clear(surface, color)?, None)
             };
-            match status {
-                FrameStatus::Presented => return Ok((FrameOutcome::Presented, timing)),
-                FrameStatus::Suboptimal => {
-                    self.configure(self.size)?;
-                    return Ok((FrameOutcome::Presented, timing));
-                }
-                FrameStatus::Unavailable => return Ok((FrameOutcome::Deferred, None)),
-                FrameStatus::Outdated => {
-                    self.configure(self.size)?;
-                    return Ok((FrameOutcome::Deferred, None));
-                }
-                FrameStatus::Lost => {}
-            }
+            self.finish_frame(status, timing)
+        } else {
+            self.recreate_surface()
         }
+    }
+
+    fn finish_frame(
+        &mut self,
+        status: FrameStatus,
+        timing: Option<FrameTiming>,
+    ) -> Result<(FrameOutcome, Option<FrameTiming>), GpuError> {
+        match status {
+            FrameStatus::Presented => Ok((FrameOutcome::Presented, timing)),
+            FrameStatus::Suboptimal => {
+                self.configure(self.size)?;
+                Ok((FrameOutcome::Presented, timing))
+            }
+            FrameStatus::Unavailable => Ok((FrameOutcome::Deferred, None)),
+            FrameStatus::Outdated => {
+                self.configure(self.size)?;
+                Ok((FrameOutcome::Deferred, None))
+            }
+            FrameStatus::Lost => self.recreate_surface(),
+        }
+    }
+
+    fn recreate_surface(&mut self) -> Result<(FrameOutcome, Option<FrameTiming>), GpuError> {
         drop(self.surface.take());
         let mut surface = self.gpu.create_surface(Arc::clone(&self.window))?;
         self.gpu.configure(&mut surface, self.size, self.mode)?;
