@@ -59,6 +59,7 @@ impl BufferUse {
     pub(crate) const VERTEX: Self = Self(1 << 0);
     pub(crate) const INDEX: Self = Self(1 << 1);
     pub(crate) const UNIFORM: Self = Self(1 << 2);
+    pub(crate) const STORAGE: Self = Self(1 << 5);
     pub(crate) const COPY_SRC: Self = Self(1 << 3);
     pub(crate) const COPY_DST: Self = Self(1 << 4);
 
@@ -157,6 +158,7 @@ impl Access {
                             BufferUse::VERTEX
                                 | BufferUse::INDEX
                                 | BufferUse::UNIFORM
+                                | BufferUse::STORAGE
                                 | BufferUse::COPY_SRC
                         ),
                         Role::Write => usage == BufferUse::COPY_DST,

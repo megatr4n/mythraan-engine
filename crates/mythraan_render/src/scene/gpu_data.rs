@@ -1,0 +1,167 @@
+use mythraan_gpu::{
+    BindGroupEntry, BindGroupHandle, BindGroupLayoutHandle, Binding, BindingKind, BindingLayout,
+    BufferHandle, BufferKind, BufferUpload, ColorFormat, DepthFormat, Gpu, GpuError,
+    RenderPipelineDesc, RenderPipelineHandle, VertexAttribute, VertexFormat, VertexLayout,
+    Visibility,
+};
+
+use super::SceneResources;
+
+pub(super) const GLOBAL_BYTES: usize = 160;
+
+pub(super) struct GpuMesh {
+    pub(super) vertices: BufferHandle,
+    pub(super) indices: BufferHandle,
+    pub(super) vertex_bytes: u64,
+    pub(super) index_count: u32,
+}
+
+pub(super) struct SceneGpu {
+    pub(super) meshes: Vec<Option<GpuMesh>>,
+    pub(super) materials: Vec<Option<BindGroupHandle>>,
+    pub(super) globals: BufferHandle,
+    pub(super) frame: BindGroupHandle,
+    pub(super) object_layout: BindGroupLayoutHandle,
+    pub(super) pipeline: RenderPipelineHandle,
+}
+
+impl SceneGpu {
+    pub(super) async fn new(
+        gpu: &mut Gpu,
+        resources: &SceneResources,
+        target: ColorFormat,
+    ) -> Result<Self, GpuError> {
+        let uniform_layout = layout(gpu, BindingKind::Uniform).await?;
+        let object_layout = layout(gpu, BindingKind::StorageReadOnly).await?;
+        let globals = gpu
+            .create_buffer(GLOBAL_BYTES as u64, BufferKind::Uniform)
+            .await?;
+        let frame = make_group(gpu, &uniform_layout, &globals).await?;
+        let shader = gpu
+            .create_shader(include_str!("../../shaders/scene_lit.wgsl"))
+            .await?;
+        let pipeline = gpu
+            .create_render_pipeline_with_depth(
+                RenderPipelineDesc {
+                    shader,
+                    groups: vec![
+                        uniform_layout.clone(),
+                        uniform_layout.clone(),
+                        object_layout.clone(),
+                    ],
+                    vertex_entry: "vertex_main".into(),
+                    fragment_entry: "fragment_main".into(),
+                    vertex_buffers: vec![VertexLayout {
+                        stride: 32,
+                        attributes: vec![
+                            VertexAttribute {
+                                offset: 0,
+                                location: 0,
+                                format: VertexFormat::Float32x3,
+                            },
+                            VertexAttribute {
+                                offset: 12,
+                                location: 1,
+                                format: VertexFormat::Float32x3,
+                            },
+                        ],
+                    }],
+                    target,
+                },
+                DepthFormat::Depth32Float,
+            )
+            .await?;
+        let mut meshes = Vec::new();
+        for (slot, mesh) in resources.meshes() {
+            if mesh.vertices.is_empty()
+                || !mesh.vertices.len().is_multiple_of(32)
+                || mesh.indices.is_empty()
+                || !mesh.indices.len().is_multiple_of(6)
+            {
+                return Err(GpuError::InvalidDescriptor(
+                    "invalid scene mesh vertex or index size",
+                ));
+            }
+            let index_count = u32::try_from(mesh.indices.len() / 2)
+                .map_err(|_| GpuError::InvalidDescriptor("scene mesh exceeds the index range"))?;
+            let vertices = gpu
+                .create_buffer(mesh.vertices.len() as u64, BufferKind::Vertex)
+                .await?;
+            // GPU copies require four-byte alignment.
+            let mut index_bytes = mesh.indices.to_vec();
+            index_bytes.resize(index_bytes.len().next_multiple_of(4), 0);
+            let indices = gpu
+                .create_buffer(index_bytes.len() as u64, BufferKind::Index)
+                .await?;
+            gpu.write_buffers(&[
+                BufferUpload {
+                    buffer: &vertices,
+                    offset: 0,
+                    bytes: &mesh.vertices,
+                },
+                BufferUpload {
+                    buffer: &indices,
+                    offset: 0,
+                    bytes: &index_bytes,
+                },
+            ])
+            .await?;
+            meshes.resize_with(slot + 1, || None);
+            if let Some(entry) = meshes.get_mut(slot) {
+                *entry = Some(GpuMesh {
+                    vertices,
+                    indices,
+                    index_count,
+                    vertex_bytes: mesh.vertices.len() as u64,
+                });
+            }
+        }
+        let mut materials = Vec::new();
+        for (slot, material) in resources.materials() {
+            let buffer = gpu.create_buffer(16, BufferKind::Uniform).await?;
+            gpu.write_buffers(&[BufferUpload {
+                buffer: &buffer,
+                offset: 0,
+                bytes: &crate::cube_uniform::encode_vec4(material.base),
+            }])
+            .await?;
+            let group = make_group(gpu, &uniform_layout, &buffer).await?;
+            materials.resize_with(slot + 1, || None);
+            if let Some(entry) = materials.get_mut(slot) {
+                *entry = Some(group);
+            }
+        }
+        Ok(Self {
+            meshes,
+            materials,
+            globals,
+            frame,
+            object_layout,
+            pipeline,
+        })
+    }
+}
+
+async fn layout(gpu: &mut Gpu, kind: BindingKind) -> Result<BindGroupLayoutHandle, GpuError> {
+    gpu.create_bind_group_layout(&[BindingLayout {
+        binding: 0,
+        kind,
+        visibility: Visibility::Graphics,
+    }])
+    .await
+}
+
+pub(super) async fn make_group(
+    gpu: &mut Gpu,
+    layout: &BindGroupLayoutHandle,
+    buffer: &BufferHandle,
+) -> Result<BindGroupHandle, GpuError> {
+    gpu.create_bind_group(
+        layout,
+        &[BindGroupEntry {
+            binding: 0,
+            resource: Binding::Buffer(buffer),
+        }],
+    )
+    .await
+}

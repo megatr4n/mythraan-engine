@@ -32,7 +32,34 @@ pub struct SceneResources {
     materials: Arena<Material>,
 }
 
+impl Mesh {
+    /// Returns the unit cube geometry shared with the single-object renderer.
+    #[must_use]
+    pub fn unit_cube() -> Self {
+        Self {
+            vertices: Box::new(crate::cube_mesh::vertex_bytes()),
+            indices: Box::new(crate::cube_mesh::index_bytes(false)),
+            bounds: Aabb {
+                min: mythraan_math::glam::Vec3::splat(-0.5),
+                max: mythraan_math::glam::Vec3::splat(0.5),
+            },
+        }
+    }
+}
+
 impl SceneResources {
+    pub(super) fn meshes(&self) -> impl Iterator<Item = (usize, &Mesh)> {
+        self.meshes
+            .iter_borrowed()
+            .map(|(handle, mesh)| (handle.index(), mesh))
+    }
+
+    pub(super) fn materials(&self) -> impl Iterator<Item = (usize, &Material)> {
+        self.materials
+            .iter_borrowed()
+            .map(|(handle, material)| (handle.index(), material))
+    }
+
     /// Registers a mesh and returns the component that refers to it.
     #[must_use]
     pub fn insert_mesh(&mut self, mesh: Mesh) -> MeshRef {
