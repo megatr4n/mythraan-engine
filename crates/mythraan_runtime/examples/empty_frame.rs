@@ -13,6 +13,8 @@ fn main() -> std::process::ExitCode {
     let mut triangle = false;
     let mut cube = false;
     let mut cube_debug = false;
+    let mut scene = None;
+    let mut mixed_batches = false;
     let mut arguments = std::env::args_os().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
@@ -27,6 +29,18 @@ fn main() -> std::process::ExitCode {
             Some("--triangle") => triangle = true,
             Some("--cube") => cube = true,
             Some("--cube-debug") => cube_debug = true,
+            Some("--scene") => {
+                let Some(count) = arguments
+                    .next()
+                    .and_then(|value| value.to_str()?.parse::<usize>().ok())
+                    .filter(|&count| count != 0)
+                else {
+                    eprintln!("--scene requires a positive object count");
+                    return ExitCode::FAILURE;
+                };
+                scene = Some(count);
+            }
+            Some("--scene-mixed") => mixed_batches = true,
             Some("--no-vsync") => settings.no_vsync = true,
             Some("--benchmark") => settings.benchmark = true,
             Some("--gpu-timing") => measurements.gpu_completion = true,
@@ -39,7 +53,7 @@ fn main() -> std::process::ExitCode {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: empty_frame [--triangle | --cube | --cube-debug] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
+                    "Usage: empty_frame [--triangle | --cube | --cube-debug | --scene COUNT [--scene-mixed]] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
                 );
                 #[cfg(feature = "shader-hot-reload")]
                 println!(
@@ -53,20 +67,35 @@ fn main() -> std::process::ExitCode {
             }
         }
     }
-    if [triangle, cube, cube_debug]
+    if [triangle, cube, cube_debug, scene.is_some()]
         .into_iter()
         .filter(|mode| *mode)
         .count()
         > 1
     {
-        eprintln!("Choose one of --triangle, --cube and --cube-debug.");
+        eprintln!("Choose one of --triangle, --cube, --cube-debug and --scene.");
         return ExitCode::FAILURE;
     }
     #[cfg(feature = "shader-hot-reload")]
     let watched = shader_directory.is_some();
     #[cfg(not(feature = "shader-hot-reload"))]
     let watched = false;
-    let result = if cube {
+    if (mixed_batches && scene.is_none()) || (watched && scene.is_some()) {
+        eprintln!(
+            "--scene-mixed requires --scene. A shader watcher supports the single-mesh demos."
+        );
+        return ExitCode::FAILURE;
+    }
+    let result = if let Some(objects) = scene {
+        mythraan_runtime::run_grid(
+            settings,
+            measurements,
+            mythraan_runtime::GridSettings {
+                objects,
+                mixed_batches,
+            },
+        )
+    } else if cube {
         let launch_lit = || {
             #[cfg(feature = "shader-hot-reload")]
             if let Some(directory) = shader_directory {

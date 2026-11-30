@@ -13,6 +13,11 @@ use cube_input::CubeInput;
 #[path = "window/timing.rs"]
 mod timing;
 use timing::Timing;
+
+#[path = "window/test_scene.rs"]
+mod test_scene;
+pub use test_scene::GridSettings;
+use test_scene::TestScene;
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
@@ -91,12 +96,22 @@ pub fn run_lit_cube_watched(
     run_window(settings, measurements, Scene::LitCube, Some(directory))
 }
 
+/// Runs the ECS demo grid through the instanced renderer.
+pub fn run_grid(
+    settings: WindowSettings,
+    measurements: MeasurementOptions,
+    grid: GridSettings,
+) -> Result<(), WindowError> {
+    run_window(settings, measurements, Scene::Grid(grid), None)
+}
+
 #[derive(Clone, Copy)]
 enum Scene {
     Empty,
     Triangle,
     Cube,
     LitCube,
+    Grid(GridSettings),
 }
 
 fn run_window(
@@ -149,6 +164,7 @@ impl WindowApp {
                 Scene::Triangle => "Mythraan Triangle",
                 Scene::Cube => "Mythraan Cube (Diagnostic)",
                 Scene::LitCube => "Mythraan Cube",
+                Scene::Grid(_) => "Mythraan Scene",
             })
             .with_inner_size(PhysicalSize::new(960, 540));
         let window = event_loop
@@ -162,23 +178,28 @@ impl WindowApp {
             PresentMode::Vsync
         };
         let extent = [size.width, size.height];
-        let renderer = block_on(async {
+        let mut renderer = block_on(async {
             match self.scene {
-                Scene::Empty => Renderer::new(Arc::clone(&window), extent, mode).await,
+                Scene::Empty | Scene::Grid(_) => {
+                    Renderer::new(Arc::clone(&window), extent, mode).await
+                }
                 Scene::Triangle => Renderer::new_triangle(Arc::clone(&window), extent, mode).await,
                 Scene::Cube => Renderer::new_cube(Arc::clone(&window), extent, mode).await,
                 Scene::LitCube => Renderer::new_lit_cube(Arc::clone(&window), extent, mode).await,
             }
         })?;
         #[cfg(feature = "shader-hot-reload")]
-        let renderer = {
-            let mut renderer = renderer;
+        {
             if let Some(directory) = &self.shader_directory {
                 renderer
                     .watch_scene_shader(directory)
                     .map_err(WindowError::ShaderWatch)?;
             }
-            renderer
+        }
+        let grid = if let Scene::Grid(settings) = self.scene {
+            Some(block_on(TestScene::new(&mut renderer, settings))?)
+        } else {
+            None
         };
         if self.settings.benchmark {
             eprintln!("{}", renderer.adapter_report()?);
@@ -187,6 +208,8 @@ impl WindowApp {
         Ok(ActiveWindow {
             window,
             renderer,
+            grid,
+            waker: frame_waker(),
             occluded: false,
             cube_input: (matches!(self.scene, Scene::Cube | Scene::LitCube)
                 && !self.settings.benchmark)
@@ -278,9 +301,31 @@ impl ApplicationHandler for WindowApp {
                 #[cfg(not(feature = "shader-hot-reload"))]
                 let reload = None;
                 active.window.pre_present_notify();
-                let draw = active
-                    .renderer
-                    .draw_timed(CLEAR_COLOR, self.measurements.gpu_completion);
+                let (draw, _scene_stats) = if let Some(grid) = &mut active.grid {
+                    let options = mythraan_render::scene::SceneOptions {
+                        measure_completion: self.measurements.gpu_completion,
+                        ..Default::default()
+                    };
+                    match poll_to_ready(
+                        &active.waker,
+                        active.renderer.draw_scene_timed(
+                            &mut grid.scene,
+                            &grid.world,
+                            grid.camera,
+                            options,
+                        ),
+                    ) {
+                        Ok((outcome, timing, stats)) => (Ok((outcome, timing)), Some(stats)),
+                        Err(error) => (Err(error), None),
+                    }
+                } else {
+                    (
+                        active
+                            .renderer
+                            .draw_timed(CLEAR_COLOR, self.measurements.gpu_completion),
+                        None,
+                    )
+                };
                 #[cfg(feature = "shader-hot-reload")]
                 if reload.is_some() && !matches!(draw, Ok((FrameOutcome::Presented, Some(_)))) {
                     eprintln!(
@@ -334,6 +379,8 @@ impl ApplicationHandler for WindowApp {
 struct ActiveWindow {
     window: Arc<Window>,
     renderer: Renderer<Window>,
+    grid: Option<TestScene>,
+    waker: std::task::Waker,
     occluded: bool,
     cube_input: Option<CubeInput>,
     retry_at: Option<Instant>,
@@ -413,6 +460,9 @@ pub enum WindowError {
     #[cfg(feature = "shader-hot-reload")]
     #[error("could not watch scene shader: {0}")]
     ShaderWatch(#[source] std::io::Error),
+    /// The grid could not construct or update its ECS scene.
+    #[error("grid scene error: {0}")]
+    Scene(String),
     /// The GPU renderer could not complete an operation.
     #[error(transparent)]
     Gpu(#[from] mythraan_render::GpuError),
@@ -426,11 +476,17 @@ impl std::task::Wake for ThreadWake {
     }
 }
 
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    use std::task::{Context, Poll, Waker};
+fn frame_waker() -> std::task::Waker {
+    std::task::Waker::from(Arc::new(ThreadWake(std::thread::current())))
+}
 
-    let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
-    let mut context = Context::from_waker(&waker);
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    poll_to_ready(&frame_waker(), future)
+}
+
+fn poll_to_ready<F: std::future::Future>(waker: &std::task::Waker, future: F) -> F::Output {
+    use std::task::{Context, Poll};
+    let mut context = Context::from_waker(waker);
     let mut future = std::pin::pin!(future);
     loop {
         match future.as_mut().poll(&mut context) {

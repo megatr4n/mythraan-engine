@@ -1,0 +1,153 @@
+use mythraan_ecs::World;
+use mythraan_math::{aabb::Aabb, camera::Camera, glam::Vec3, transform::Transform};
+use mythraan_render::{
+    Renderer,
+    scene::{Material, Mesh, SceneRenderer, SceneResources},
+};
+use winit::window::Window;
+
+use super::WindowError;
+
+/// Settings for the ground and cube-grid example.
+#[derive(Clone, Copy, Debug)]
+pub struct GridSettings {
+    /// Object count including the ground.
+    pub objects: usize,
+    /// Use sixteen mesh/material pairs, counting the ground.
+    pub mixed_batches: bool,
+}
+
+impl Default for GridSettings {
+    fn default() -> Self {
+        Self {
+            objects: 100,
+            mixed_batches: false,
+        }
+    }
+}
+
+pub(super) struct TestScene {
+    pub(super) scene: SceneRenderer,
+    pub(super) world: World,
+    pub(super) camera: Camera,
+}
+
+impl TestScene {
+    pub(super) async fn new(
+        renderer: &mut Renderer<Window>,
+        settings: GridSettings,
+    ) -> Result<Self, WindowError> {
+        if settings.objects == 0 {
+            return Err(WindowError::Scene(
+                "the grid requires a ground object".into(),
+            ));
+        }
+        let mut resources = SceneResources::default();
+        let ground = resources.insert_mesh(ground_mesh());
+        let surface = resources.insert_material(Material {
+            base: [0.31, 0.30, 0.29, 1.0],
+        });
+        let cube = resources.insert_mesh(Mesh::unit_cube());
+        let materials: Vec<_> = (0..if settings.mixed_batches { 15 } else { 1 })
+            .map(|i| {
+                let tint = i as f32 / 14.0;
+                resources.insert_material(Material {
+                    base: [
+                        0.44 - 0.20 * tint,
+                        0.38 + 0.10 * tint,
+                        0.33 + 0.12 * tint,
+                        1.0,
+                    ],
+                })
+            })
+            .collect();
+
+        let mut world = World::new();
+        let side = (settings.objects - 1).isqrt().max(1);
+        let columns = if side * side < settings.objects - 1 {
+            side + 1
+        } else {
+            side
+        };
+        let rows = (settings.objects - 1).div_ceil(columns).max(1);
+        let spacing = 1.65;
+        let span = columns.max(rows) as f32 * spacing;
+        let base = world.spawn().map_err(scene_error)?;
+        world.insert(base, ground).map_err(scene_error)?;
+        world.insert(base, surface).map_err(scene_error)?;
+        world
+            .insert(
+                base,
+                Transform {
+                    scale: Vec3::new(span + 2.0, 1.0, span + 2.0),
+                    ..Transform::IDENTITY
+                },
+            )
+            .map_err(scene_error)?;
+        for i in 0..settings.objects - 1 {
+            let x = (i % columns) as f32 - (columns - 1) as f32 * 0.5;
+            let z = (i / columns) as f32 - (rows - 1) as f32 * 0.5;
+            let material = materials
+                .get(i % materials.len())
+                .ok_or_else(|| WindowError::Scene("missing grid material".into()))?;
+            let entity = world.spawn().map_err(scene_error)?;
+            world.insert(entity, cube.clone()).map_err(scene_error)?;
+            world
+                .insert(entity, material.clone())
+                .map_err(scene_error)?;
+            world
+                .insert(
+                    entity,
+                    Transform {
+                        translation: Vec3::new(x * spacing, 0.5, z * spacing),
+                        ..Transform::IDENTITY
+                    },
+                )
+                .map_err(scene_error)?;
+        }
+        world.propagate_transforms().map_err(scene_error)?;
+        let eye = Vec3::new(0.60, 1.05, 0.90) * (span + 1.0);
+        let camera = Camera::looking_at(eye, Vec3::ZERO, 3.0)
+            .ok_or_else(|| WindowError::Scene("invalid grid camera".into()))?;
+        let scene = renderer.prepare_scene(resources).await?;
+        eprintln!(
+            "scene_objects={} camera_eye={:?} mixed_batches={}",
+            settings.objects,
+            eye.to_array(),
+            settings.mixed_batches
+        );
+        Ok(Self {
+            scene,
+            world,
+            camera,
+        })
+    }
+}
+
+fn scene_error(error: impl std::fmt::Display) -> WindowError {
+    WindowError::Scene(error.to_string())
+}
+
+fn ground_mesh() -> Mesh {
+    let vertices = [
+        [-0.5_f32, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0],
+        [0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 0.0],
+        [0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0, 1.0],
+        [-0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 0.0, 1.0],
+    ];
+    Mesh {
+        vertices: vertices
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+        indices: [0u16, 1, 2, 0, 2, 3]
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+        bounds: Aabb {
+            min: Vec3::new(-0.5, 0.0, -0.5),
+            max: Vec3::new(0.5, 0.0, 0.5),
+        },
+    }
+}
