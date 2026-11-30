@@ -91,6 +91,7 @@ impl SceneExtraction {
         world: &World,
         resources: &SceneResources,
         frustum: Option<&Frustum>,
+        stable_order: bool,
     ) -> Result<ExtractionStats, GpuError> {
         let started = Instant::now();
         self.candidates.clear();
@@ -151,7 +152,7 @@ impl SceneExtraction {
             });
         }
         let sort_started = Instant::now();
-        sort_instances(&mut self.visible);
+        sort_instances(&mut self.visible, stable_order);
         stats.sort = sort_started.elapsed();
         for instance in &self.visible {
             instance.append_bytes(&mut self.bytes);
@@ -260,7 +261,7 @@ mod tests {
                     .unwrap()
             );
             let result = extraction
-                .collect(&world, &resources, Some(&frustum))
+                .collect(&world, &resources, Some(&frustum), true)
                 .unwrap();
             assert_eq!(result.objects, 3);
             assert_eq!(result.invalid, 2);
@@ -275,7 +276,7 @@ mod tests {
         world.insert(new, white).unwrap();
         assert_eq!(
             extraction
-                .collect(&world, &resources, Some(&frustum))
+                .collect(&world, &resources, Some(&frustum), true)
                 .unwrap()
                 .objects,
             2

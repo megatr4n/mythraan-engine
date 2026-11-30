@@ -312,7 +312,8 @@ impl ApplicationHandler for WindowApp {
                     let options = mythraan_render::scene::SceneOptions {
                         measure_completion: self.measurements.gpu_completion,
                         partial_uploads: grid.partial_uploads,
-                        ..Default::default()
+                        stable_instance_order: motion.changed != 0,
+                        cull: true,
                     };
                     match poll_to_ready(
                         &active.waker,

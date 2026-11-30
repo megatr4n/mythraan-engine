@@ -29,6 +29,8 @@ pub struct SceneOptions {
     pub cull: bool,
     /// Upload only the changed range of a previously submitted instance table.
     pub partial_uploads: bool,
+    /// Keep deterministic entity order within batches for bytewise comparisons.
+    pub stable_instance_order: bool,
     /// Run the serialized GPU-completion diagnostic.
     pub measure_completion: bool,
 }
@@ -38,6 +40,7 @@ impl Default for SceneOptions {
         Self {
             cull: true,
             partial_uploads: false,
+            stable_instance_order: false,
             measure_completion: false,
         }
     }
@@ -170,7 +173,7 @@ impl SceneRenderer {
         extent: [u32; 2],
         camera: Camera,
         output: TextureUse,
-        cull: bool,
+        options: SceneOptions,
     ) -> Result<([u8; GLOBAL_BYTES], ExtractionStats), GpuError> {
         self.ensure_capacity(gpu, world).await?;
         let table = self
@@ -201,7 +204,7 @@ impl SceneRenderer {
             reversed_perspective(60.0_f32.to_radians(), width as f32 / height as f32, 0.1)
                 .ok_or(GpuError::InvalidDescriptor("invalid scene projection"))?;
         let view = camera.view();
-        let frustum = if cull {
+        let frustum = if options.cull {
             Some(
                 Frustum::from_infinite_reversed_view_projection(&(projection * view))
                     .ok_or(GpuError::InvalidDescriptor("invalid scene frustum"))?,
@@ -210,9 +213,12 @@ impl SceneRenderer {
             None
         };
         let started = Instant::now();
-        let mut stats = self
-            .extraction
-            .collect(world, &self.resources, frustum.as_ref())?;
+        let mut stats = self.extraction.collect(
+            world,
+            &self.resources,
+            frustum.as_ref(),
+            options.stable_instance_order || options.partial_uploads,
+        )?;
         self.batches.clear();
         for batch in self.extraction.batches() {
             let mesh = self
@@ -311,14 +317,7 @@ impl SceneRenderer {
         options: SceneOptions,
     ) -> Result<(FrameStatus, Option<FrameTiming>, SceneFrameStats), GpuError> {
         let (globals, extraction) = self
-            .prepare(
-                gpu,
-                world,
-                extent,
-                camera,
-                TextureUse::PRESENT,
-                options.cull,
-            )
+            .prepare(gpu, world, extent, camera, TextureUse::PRESENT, options)
             .await?;
         let start = Instant::now();
         let range = self.instance_upload_range(options.partial_uploads);
@@ -356,14 +355,7 @@ impl SceneRenderer {
         options: SceneOptions,
     ) -> Result<(Vec<u8>, ExtractionStats), GpuError> {
         let (globals, stats) = self
-            .prepare(
-                gpu,
-                world,
-                extent,
-                camera,
-                TextureUse::COPY_SRC,
-                options.cull,
-            )
+            .prepare(gpu, world, extent, camera, TextureUse::COPY_SRC, options)
             .await?;
         let packet = self.packet(
             &globals,

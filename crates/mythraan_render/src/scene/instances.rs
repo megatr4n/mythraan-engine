@@ -51,9 +51,15 @@ pub struct InstanceBatch {
     pub instances: Range<u32>,
 }
 
-/// Groups opaque instances in place using entity identity for repeatable packed bytes.
-pub fn sort_instances(instances: &mut [Instance]) {
-    instances.sort_unstable_by_key(|instance| (instance.key, instance.entity));
+/// Groups opaque instances in place.
+///
+/// Stable order sorts equal-key instances by entity for repeatable packed bytes.
+pub fn sort_instances(instances: &mut [Instance], stable_order: bool) {
+    if stable_order {
+        instances.sort_unstable_by_key(|instance| (instance.key, instance.entity));
+    } else {
+        instances.sort_unstable_by_key(|instance| instance.key);
+    }
 }
 
 /// Reads an already sorted array and visits its contiguous mesh/material groups.
@@ -103,7 +109,7 @@ mod tests {
             instance(c, 4),
             instance(a, 1),
         ];
-        sort_instances(&mut input);
+        sort_instances(&mut input, true);
         let mut batches = Vec::new();
         visit_batches(&input, |key, range| batches.push((key, range)));
         assert_eq!(batches, [(a, 0..2), (b, 2..3), (c, 3..4)]);
