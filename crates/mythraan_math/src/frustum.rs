@@ -5,10 +5,11 @@ use glam::{DVec3, Mat4, Vec3};
 use crate::aabb::Aabb;
 use crate::plane::Plane;
 
-/// A view volume bounded by six inward-facing planes with unit normals.
+/// A view volume bounded by inward-facing planes with unit normals.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frustum {
-    planes: [Plane; 6],
+    planes: [Plane; 5],
+    depth_limit: Option<Plane>,
 }
 
 impl Frustum {
@@ -17,6 +18,20 @@ impl Frustum {
     /// Returns `None` for a non-finite matrix or a plane with a zero normal.
     #[must_use]
     pub fn from_view_projection(view_projection: &Mat4) -> Option<Self> {
+        Self::from_clip_matrix(view_projection, false)
+    }
+
+    /// Extracts the five planes of an infinite reversed-Z perspective.
+    ///
+    /// The clip depth range is `[0, 1]`. The lower depth inequality is
+    /// redundant for this projection and does not define a finite plane.
+    /// Returns `None` if the projection is finite or invalid.
+    #[must_use]
+    pub fn from_infinite_reversed_view_projection(view_projection: &Mat4) -> Option<Self> {
+        Self::from_clip_matrix(view_projection, true)
+    }
+
+    fn from_clip_matrix(view_projection: &Mat4, infinite: bool) -> Option<Self> {
         if !view_projection.is_finite() {
             return None;
         }
@@ -26,24 +41,36 @@ impl Frustum {
         let y = matrix.row(1);
         let z = matrix.row(2);
         let w = matrix.row(3);
+        let depth_limit = if infinite {
+            if z.truncate() != DVec3::ZERO || z.w <= 0.0 {
+                return None;
+            }
+            None
+        } else {
+            Some(Plane::from_equation(z)?)
+        };
         let planes = [
             Plane::from_equation(w + x)?,
             Plane::from_equation(w - x)?,
             Plane::from_equation(w + y)?,
             Plane::from_equation(w - y)?,
-            Plane::from_equation(z)?,
             Plane::from_equation(w - z)?,
         ];
+        Some(Self {
+            planes,
+            depth_limit,
+        })
+    }
 
-        Some(Self { planes })
+    fn planes(&self) -> impl Iterator<Item = &Plane> {
+        self.planes.iter().chain(self.depth_limit.iter())
     }
 
     /// Returns whether a world-space point lies inside or on the boundary.
     #[must_use]
     pub fn contains_point(&self, point: Vec3) -> bool {
         let point = point.as_dvec3();
-        self.planes
-            .iter()
+        self.planes()
             .all(|plane| plane.signed_distance_f64(point) >= 0.0)
     }
 
@@ -55,7 +82,7 @@ impl Frustum {
     pub fn intersects_aabb(&self, bounds: &Aabb) -> bool {
         let min = bounds.min.as_dvec3();
         let max = bounds.max.as_dvec3();
-        self.planes.iter().all(|plane| {
+        self.planes().all(|plane| {
             let normal = plane.normal_f64();
             let furthest = DVec3::select(normal.cmpge(DVec3::ZERO), max, min);
             plane.signed_distance_f64(furthest) >= 0.0
@@ -85,7 +112,7 @@ mod tests {
     fn perspective_planes_have_unit_normals() {
         let frustum = perspective();
 
-        for plane in frustum.planes {
+        for plane in frustum.planes() {
             assert!((plane.normal_f64().length() - 1.0).abs() < 1.0e-12);
         }
     }
@@ -163,5 +190,89 @@ mod tests {
     fn rejects_invalid_view_projection_matrices() {
         assert_eq!(Frustum::from_view_projection(&Mat4::ZERO), None);
         assert_eq!(Frustum::from_view_projection(&Mat4::NAN), None);
+    }
+
+    #[test]
+    fn infinite_reversed_depth_keeps_distant_objects_and_rejects_the_near_side() {
+        use crate::camera::reversed_perspective;
+        let projection = reversed_perspective(FRAC_PI_2, 1.0, 0.5).unwrap();
+        let frustum = Frustum::from_infinite_reversed_view_projection(&projection).unwrap();
+        assert_eq!(frustum.planes().count(), 5);
+        assert!(frustum.contains_point(Vec3::new(0.0, 0.0, -1_000_000.0)));
+        assert!(frustum.contains_point(Vec3::new(0.0, 0.0, -0.5)));
+        assert!(!frustum.contains_point(Vec3::new(0.0, 0.0, -0.25)));
+        assert!(!frustum.contains_point(Vec3::Z));
+        assert!(
+            Frustum::from_infinite_reversed_view_projection(&Mat4::perspective_rh(
+                FRAC_PI_2, 1.0, 1.0, 9.0
+            ))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn infinite_reversed_culling_matches_an_eight_corner_clip_oracle() {
+        use crate::camera::reversed_perspective;
+        let mut seed = 0x8d24_341bu32;
+        let mut scalar = |min: f32, max: f32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            min + (max - min) * ((seed >> 8) as f32 / (1u32 << 24) as f32)
+        };
+        let mut vector =
+            |min: f32, max: f32| Vec3::new(scalar(min, max), scalar(min, max), scalar(min, max));
+        let cases = if cfg!(miri) { 128 } else { 4096 };
+        let projection = reversed_perspective(1.05, 1.65, 0.1).unwrap();
+        let mut rejected = 0;
+        let mut kept = 0;
+        for _ in 0..cases {
+            let eye = vector(-8.0, 8.0);
+            let direction = vector(-1.0, 1.0).normalize();
+            let vp = projection * Mat4::look_to_rh(eye, direction, Vec3::Y);
+            let frustum = Frustum::from_infinite_reversed_view_projection(&vp).unwrap();
+            let center = vector(-50.0, 50.0);
+            let extents = vector(0.0, 9.0);
+            let bounds = Aabb {
+                min: center - extents,
+                max: center + extents,
+            };
+            let matrix = vp.as_dmat4();
+            let mut outside = [true; 6];
+            for corner in 0..8 {
+                let point = glam::DVec3::new(
+                    f64::from(if corner & 1 == 0 {
+                        bounds.min.x
+                    } else {
+                        bounds.max.x
+                    }),
+                    f64::from(if corner & 2 == 0 {
+                        bounds.min.y
+                    } else {
+                        bounds.max.y
+                    }),
+                    f64::from(if corner & 4 == 0 {
+                        bounds.min.z
+                    } else {
+                        bounds.max.z
+                    }),
+                );
+                let p = matrix * point.extend(1.0);
+                let tests = [
+                    p.x < -p.w,
+                    p.x > p.w,
+                    p.y < -p.w,
+                    p.y > p.w,
+                    p.z < 0.0,
+                    p.z > p.w,
+                ];
+                for (all_outside, corner_outside) in outside.iter_mut().zip(tests) {
+                    *all_outside &= corner_outside;
+                }
+            }
+            let keep = !outside.contains(&true);
+            assert_eq!(frustum.intersects_aabb(&bounds), keep);
+            kept += usize::from(keep);
+            rejected += usize::from(!keep);
+        }
+        assert!(kept > 0 && rejected > 0);
     }
 }
