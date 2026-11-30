@@ -379,3 +379,48 @@ fn orders_buffer_upload_before_use_and_rejects_uninitialized_exports() {
     })
     .unwrap();
 }
+
+#[test]
+#[ignore = "enabled with depth attachment count validation"]
+fn rejects_two_depth_attachments_even_when_their_descriptors_match() {
+    let mut graph = Graph::default();
+    let a = depth(&mut graph, "a", Extent::Drawable);
+    let b = depth(&mut graph, "b", Extent::Drawable);
+    add(
+        &mut graph,
+        "double depth",
+        &[],
+        &[
+            write(a, TextureUse::DEPTH, Store::Keep),
+            write(b, TextureUse::DEPTH, Store::Keep),
+        ],
+    );
+    assert_eq!(
+        graph.compile(SIZE).err(),
+        Some(GraphError::InvalidAttachments("double depth"))
+    );
+}
+
+#[test]
+#[ignore = "enabled with single-sample readback validation"]
+fn rejects_multisampled_color_readback_without_resolve() {
+    let mut graph = Graph::default();
+    let target = graph.texture(
+        "multisampled output",
+        Origin::Output,
+        TextureDesc {
+            extent: Extent::Drawable,
+            format: Format::Color(ColorFormat::Rgba8Srgb),
+            samples: 4,
+            usage: TextureUse::COLOR.also(TextureUse::COPY_SRC),
+        },
+    );
+    add(
+        &mut graph,
+        "main",
+        &[],
+        &[write(target, TextureUse::COLOR, Store::Keep)],
+    );
+    graph.export(Access::Texture(target, TextureUse::COPY_SRC));
+    assert!(graph.compile(SIZE).is_err());
+}
