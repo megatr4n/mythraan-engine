@@ -1,0 +1,10 @@
+format_version=1
+scene=instanced-grid-r5
+width=96
+height=96
+encoding=srgb-rgba8
+sample_count=1
+tier=0
+backend=Metal
+adapter=Intel Iris Plus Graphics 640
+renderer_revision=6b2e9c4ff231da24a01e5e197a01ba2db42cf38d

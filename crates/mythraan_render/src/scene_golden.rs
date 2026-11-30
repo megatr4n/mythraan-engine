@@ -209,3 +209,20 @@ fn generate_instanced_scene_reference() -> Result<(), Box<dyn std::error::Error>
     )?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn instanced_scene_matches_golden() -> Result<(), Box<dyn std::error::Error>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/r5");
+    validate_metadata(
+        &fs::read_to_string(root.join("scene.meta"))?,
+        "instanced-grid-r5",
+    )?;
+    let reference = fs::read(root.join("scene.pam"))?;
+    let expected = reference
+        .strip_prefix(HEADER)
+        .ok_or_else(|| io::Error::other("unexpected R5 PAM header"))?;
+    let pixels = block_on(render_scene())?;
+    compare_pixels(expected, &pixels, "instanced-grid-r5")?;
+    Ok(())
+}

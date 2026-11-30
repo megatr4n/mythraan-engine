@@ -35,3 +35,7 @@
 # Keep the R3 image raster and its versioned header byte-for-byte.
 /crates/mythraan_render/tests/data/r3/*.pam binary
 /crates/mythraan_render/tests/data/r3/*.meta text eol=lf
+
+# Keep the R5 scene image and metadata stable across checkouts.
+/crates/mythraan_render/tests/data/r5/*.pam binary
+/crates/mythraan_render/tests/data/r5/*.meta text eol=lf
