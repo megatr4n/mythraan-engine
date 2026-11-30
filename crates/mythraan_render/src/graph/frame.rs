@@ -21,11 +21,11 @@ impl FrameKey {
         build(self).map(Some)
     }
 
-    pub(crate) fn compile_cube(
+    pub(crate) fn declare_cube(
         self,
         [vertices, indices, uniform]: [u64; 3],
         material: Option<u64>,
-    ) -> Result<Plan, GraphError> {
+    ) -> (Graph, Pass) {
         let mut graph = Graph::default();
         let color = graph.texture(
             "color",
@@ -68,7 +68,7 @@ impl FrameKey {
         if let Some(bytes) = material {
             reads.push(input("material uniform", bytes, BufferUse::UNIFORM));
         }
-        graph.add_pass(Pass {
+        let operation = Pass {
             name: "cube",
             reads,
             writes: vec![
@@ -83,8 +83,13 @@ impl FrameKey {
                     store: Store::Discard,
                 },
             ],
-        });
+        };
+        graph.add_pass(operation.clone());
         graph.export(Access::Texture(color, self.output));
+        (graph, operation)
+    }
+
+    pub(crate) fn compile_cube(self, graph: Graph, _operation: &Pass) -> Result<Plan, GraphError> {
         graph.compile(self.size)
     }
 }
@@ -123,6 +128,46 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "enabled with cube binding validation"]
+    fn rejects_cube_declarations_that_differ_from_the_operation() {
+        let key = window([32, 64]);
+        let (graph, operation) = key.declare_cube([768, 72, 224], Some(16));
+        assert!(key.compile_cube(graph, &operation).is_ok());
+
+        let (mut graph, operation) = key.declare_cube([768, 72, 224], Some(16));
+        let pass = &mut graph.passes[0];
+        pass.reads[0] = pass.reads[1];
+        assert!(
+            key.compile_cube(graph, &operation).is_err(),
+            "vertex read replaced with an index read"
+        );
+
+        let (mut graph, operation) = key.declare_cube([768, 72, 224], Some(16));
+        let unused = graph.buffer(
+            "unused uniform",
+            Origin::Input,
+            BufferDesc {
+                bytes: 16,
+                usage: BufferUse::UNIFORM,
+            },
+        );
+        graph.passes[0]
+            .reads
+            .push(Access::Buffer(unused, BufferUse::UNIFORM));
+        assert!(
+            key.compile_cube(graph, &operation).is_err(),
+            "declared uniform is unused by the operation"
+        );
+
+        let (mut graph, operation) = key.declare_cube([768, 72, 224], Some(16));
+        graph.passes[0].writes[1].store = Store::Keep;
+        assert!(
+            key.compile_cube(graph, &operation).is_err(),
+            "depth store differs from encoding"
+        );
+    }
+
+    #[test]
     fn steady_state_uses_fixed_scratch_and_never_compiles_or_creates_again() {
         #[derive(Default)]
         struct Sink {
@@ -138,7 +183,8 @@ mod tests {
                 if let Some(plan) = key
                     .replace_with(current, |key| {
                         self.compiles += 1;
-                        let plan = key.compile_cube([768, 72, 224], Some(16))?;
+                        let (graph, operation) = key.declare_cube([768, 72, 224], Some(16));
+                        let plan = key.compile_cube(graph, &operation)?;
                         self.creates += 1;
                         Ok::<_, GraphError>((key, plan))
                     })

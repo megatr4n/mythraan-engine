@@ -170,7 +170,7 @@ pub(crate) struct Write {
     pub(crate) store: Store,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Pass {
     pub(crate) name: &'static str,
     pub(crate) reads: Vec<Access>,
