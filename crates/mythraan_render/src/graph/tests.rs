@@ -2,6 +2,42 @@ use super::*;
 
 const SIZE: [u32; 2] = [960, 540];
 
+#[test]
+fn plan_traversal_avoids_heap_constructors() {
+    let source = include_str!("traversal.rs");
+    let heap_operations = [
+        "Box",
+        "Vec",
+        "VecDeque",
+        "String",
+        "Arc",
+        "Rc",
+        "HashMap",
+        "HashSet",
+        "BTreeMap",
+        "BTreeSet",
+        "vec",
+        "format",
+        "collect",
+        "to_vec",
+        "to_owned",
+        "to_string",
+        "into_boxed_slice",
+        "reserve",
+        "try_reserve",
+        "alloc",
+        "realloc",
+    ];
+    for token in
+        source.split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+    {
+        assert!(
+            !heap_operations.contains(&token),
+            "heap operation in plan traversal: {token}"
+        );
+    }
+}
+
 fn color(graph: &mut Graph, name: &'static str, origin: Origin, usage: TextureUse) -> TextureId {
     graph.texture(
         name,
