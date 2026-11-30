@@ -321,12 +321,7 @@ impl SceneRenderer {
             )
             .await?;
         let start = Instant::now();
-        let bytes = self.extraction.bytes();
-        let range = if options.partial_uploads {
-            upload_range(bytes, &self.submitted)
-        } else {
-            0..bytes.len()
-        };
+        let range = self.instance_upload_range(options.partial_uploads);
         let comparison = start.elapsed();
         let upload_bytes = range.len();
         let packet = self.packet(&globals, range, extraction.visible)?;
@@ -342,10 +337,7 @@ impl SceneRenderer {
         };
         if matches!(status, FrameStatus::Presented | FrameStatus::Suboptimal) {
             let start = Instant::now();
-            self.submitted.clear();
-            if options.partial_uploads {
-                self.submitted.extend_from_slice(self.extraction.bytes());
-            }
+            self.remember_upload(options.partial_uploads);
             stats.upload += start.elapsed();
             stats.plan_rebuilt = std::mem::take(&mut self.rebuilt);
             stats.resources_created = std::mem::take(&mut self.created);
@@ -361,15 +353,42 @@ impl SceneRenderer {
         world: &World,
         extent: [u32; 2],
         camera: Camera,
-        cull: bool,
+        options: SceneOptions,
     ) -> Result<(Vec<u8>, ExtractionStats), GpuError> {
         let (globals, stats) = self
-            .prepare(gpu, world, extent, camera, TextureUse::COPY_SRC, cull)
+            .prepare(
+                gpu,
+                world,
+                extent,
+                camera,
+                TextureUse::COPY_SRC,
+                options.cull,
+            )
             .await?;
-        let packet = self.packet(&globals, 0..self.extraction.bytes().len(), stats.visible)?;
+        let packet = self.packet(
+            &globals,
+            self.instance_upload_range(options.partial_uploads),
+            stats.visible,
+        )?;
         let pixels = gpu.capture_indexed_scene_rgba8(target, packet).await?;
-        self.submitted.clear();
+        self.remember_upload(options.partial_uploads);
         Ok((pixels, stats))
+    }
+
+    fn instance_upload_range(&self, partial: bool) -> Range<usize> {
+        let bytes = self.extraction.bytes();
+        if partial {
+            upload_range(bytes, &self.submitted)
+        } else {
+            0..bytes.len()
+        }
+    }
+
+    fn remember_upload(&mut self, partial: bool) {
+        self.submitted.clear();
+        if partial {
+            self.submitted.extend_from_slice(self.extraction.bytes());
+        }
     }
 }
 

@@ -2,7 +2,7 @@ use mythraan_ecs::World;
 use mythraan_math::{aabb::Aabb, camera::Camera, glam::Vec3, transform::Transform};
 
 use super::*;
-use crate::scene::{Material, Mesh, SceneRenderer, SceneResources};
+use crate::scene::{Material, Mesh, SceneOptions, SceneRenderer, SceneResources};
 
 async fn render_scene() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut catalog = SceneResources::default();
@@ -36,7 +36,14 @@ async fn render_scene() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
 
     world.propagate_transforms()?;
     let (_, floor_only) = renderer
-        .capture(&mut gpu, &target, &world, SIZE, camera, true)
+        .capture(
+            &mut gpu,
+            &target,
+            &world,
+            SIZE,
+            camera,
+            SceneOptions::default(),
+        )
         .await?;
     assert_eq!(floor_only.visible, 1);
     for (translation, material) in [
@@ -59,11 +66,28 @@ async fn render_scene() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     world.propagate_transforms()?;
 
     let (culled, stats) = renderer
-        .capture(&mut gpu, &target, &world, SIZE, camera, true)
+        .capture(
+            &mut gpu,
+            &target,
+            &world,
+            SIZE,
+            camera,
+            SceneOptions::default(),
+        )
         .await?;
     assert_eq!((stats.objects, stats.visible, stats.invalid), (5, 4, 0));
     let (full, stats) = renderer
-        .capture(&mut gpu, &target, &world, SIZE, camera, false)
+        .capture(
+            &mut gpu,
+            &target,
+            &world,
+            SIZE,
+            camera,
+            SceneOptions {
+                cull: false,
+                ..Default::default()
+            },
+        )
         .await?;
     assert_eq!((stats.objects, stats.visible), (5, 5));
     assert_eq!(
@@ -86,6 +110,46 @@ async fn render_scene() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     assert!(
         red_count > 25 && green_count > 25,
         "expected both cube materials in batches with nonzero first_instance: red={red_count}, green={green_count}"
+    );
+    let partial = SceneOptions {
+        partial_uploads: true,
+        ..Default::default()
+    };
+    let (primed, _) = renderer
+        .capture(&mut gpu, &target, &world, SIZE, camera, partial)
+        .await?;
+    assert_eq!(primed, culled);
+    let (unchanged, _) = renderer
+        .capture(&mut gpu, &target, &world, SIZE, camera, partial)
+        .await?;
+    assert_eq!(unchanged, culled);
+    let (mover, _) = world
+        .query::<&Transform>()
+        .find(|(_, transform)| transform.translation.x == -1.3)
+        .ok_or_else(|| io::Error::other("fixture mover is missing"))?;
+    world
+        .get_mut::<Transform>(mover)
+        .ok_or_else(|| io::Error::other("fixture transform is missing"))?
+        .translation
+        .y += 0.3;
+    world.propagate_transforms()?;
+    let (partial_image, _) = renderer
+        .capture(&mut gpu, &target, &world, SIZE, camera, partial)
+        .await?;
+    let (full_image, _) = renderer
+        .capture(
+            &mut gpu,
+            &target,
+            &world,
+            SIZE,
+            camera,
+            SceneOptions::default(),
+        )
+        .await?;
+    assert_ne!(partial_image, culled);
+    assert_eq!(
+        partial_image, full_image,
+        "partial upload differs from the full-upload control"
     );
     Ok(culled)
 }
