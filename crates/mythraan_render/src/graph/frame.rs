@@ -13,10 +13,10 @@ impl FrameKey {
     pub(crate) fn replace_with<T, E>(
         self,
         current: Option<(Self, &Graph)>,
-        _declaration: &Graph,
+        declaration: &Graph,
         build: impl FnOnce(Self) -> Result<T, E>,
     ) -> Result<Option<T>, E> {
-        if self.size.contains(&0) || current.map(|(key, _)| key) == Some(self) {
+        if self.size.contains(&0) || current == Some((self, declaration)) {
             return Ok(None);
         }
         build(self).map(Some)
@@ -180,7 +180,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "enabled with declaration-aware cache invalidation"]
     fn rebuild_key_tracks_graph_passes_resources_and_samples() {
         let key = window([32, 64]);
         let declare = || key.declare_cube([768, 72, 224], Some(16)).0;
