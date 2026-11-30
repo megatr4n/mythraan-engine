@@ -7,7 +7,9 @@ use crate::scene::{Material, Mesh, SceneOptions, SceneRenderer, SceneResources};
 async fn render_scene() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut catalog = SceneResources::default();
     let ground_mesh = catalog.insert_mesh(ground());
-    let cube = catalog.insert_mesh(Mesh::unit_cube());
+    let cube_mesh = Mesh::unit_cube();
+    let cube_center_y = -cube_mesh.bounds.min.y;
+    let cube = catalog.insert_mesh(cube_mesh);
     let grey = catalog.insert_material(Material {
         base: [0.30, 0.29, 0.28, 1.0],
     });
@@ -46,11 +48,11 @@ async fn render_scene() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         )
         .await?;
     assert_eq!(floor_only.visible, 1);
-    for (translation, material) in [
-        (Vec3::new(-1.3, 0.5, 0.1), red.clone()),
-        (Vec3::new(-0.1, 0.5, -1.1), red.clone()),
-        (Vec3::new(1.35, 0.6, 0.25), green),
-        (Vec3::new(100.0, 0.5, 0.0), red),
+    for (x, z, material) in [
+        (-1.3, 0.1, red.clone()),
+        (-0.1, -1.1, red.clone()),
+        (1.35, 0.25, green),
+        (100.0, 0.0, red),
     ] {
         let entity = world.spawn()?;
         world.insert(entity, cube.clone())?;
@@ -58,7 +60,7 @@ async fn render_scene() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         world.insert(
             entity,
             Transform {
-                translation,
+                translation: Vec3::new(x, cube_center_y, z),
                 ..Transform::IDENTITY
             },
         )?;
@@ -131,7 +133,7 @@ async fn render_scene() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         .get_mut::<Transform>(mover)
         .ok_or_else(|| io::Error::other("fixture transform is missing"))?
         .translation
-        .y += 0.3;
+        .x += 0.3;
     world.propagate_transforms()?;
     let (partial_image, _) = renderer
         .capture(&mut gpu, &target, &world, SIZE, camera, partial)
