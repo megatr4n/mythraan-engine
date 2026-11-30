@@ -436,3 +436,60 @@ fn rejects_multisampled_color_readback_without_resolve() {
         Some(GraphError::InvalidExport("multisampled output"))
     );
 }
+
+#[test]
+#[ignore = "enabled with graph-local resource identities"]
+fn rejects_foreign_texture_export_with_a_matching_slot() {
+    let mut other = Graph::default();
+    let foreign = color(&mut other, "foreign", Origin::Output, TextureUse::PRESENT);
+    let mut graph = Graph::default();
+    let local = color(&mut graph, "local", Origin::Output, TextureUse::PRESENT);
+    add(
+        &mut graph,
+        "draw",
+        &[],
+        &[write(local, TextureUse::COLOR, Store::Keep)],
+    );
+    graph.export(Access::Texture(foreign, TextureUse::PRESENT));
+    assert_eq!(
+        graph.compile(SIZE).err(),
+        Some(GraphError::InvalidResource(0))
+    );
+}
+
+#[test]
+#[ignore = "enabled with graph-local resource identities"]
+fn rejects_foreign_buffer_export_and_plan_lookup_with_a_matching_slot() {
+    let mut other = Graph::default();
+    let mut graph = Graph::default();
+    let buffer = |graph: &mut Graph| {
+        graph.buffer(
+            "copy target",
+            Origin::Output,
+            BufferDesc {
+                bytes: 16,
+                usage: BufferUse::COPY_DST.also(BufferUse::COPY_SRC),
+            },
+        )
+    };
+    let foreign = Access::Buffer(buffer(&mut other), BufferUse::COPY_SRC);
+    let local = buffer(&mut graph);
+    add(
+        &mut graph,
+        "copy",
+        &[],
+        &[Write {
+            access: Access::Buffer(local, BufferUse::COPY_DST),
+            load: false,
+            store: Store::Keep,
+        }],
+    );
+    graph.export(Access::Buffer(local, BufferUse::COPY_SRC));
+    let plan = graph.compile(SIZE).unwrap();
+    assert!(plan.resource_at(foreign, 0).is_none());
+    graph.export(foreign);
+    assert_eq!(
+        graph.compile(SIZE).err(),
+        Some(GraphError::InvalidResource(0))
+    );
+}
