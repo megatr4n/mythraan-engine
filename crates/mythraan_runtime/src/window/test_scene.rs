@@ -103,10 +103,13 @@ impl TestScene {
             let material = materials
                 .get(i % materials.len())
                 .ok_or_else(|| WindowError::Scene("missing grid material".into()))?;
+            let x = x * spacing;
             let entity = world.spawn().map_err(scene_error)?;
             world.insert(entity, cube.clone()).map_err(scene_error)?;
             if settings.motion && i < settings.objects / 10 {
-                world.insert(entity, Mover).map_err(scene_error)?;
+                world
+                    .insert(entity, Mover { rest_x: x })
+                    .map_err(scene_error)?;
             }
             world
                 .insert(entity, material.clone())
@@ -115,7 +118,7 @@ impl TestScene {
                 .insert(
                     entity,
                     Transform {
-                        translation: Vec3::new(x * spacing, 0.5, z * spacing),
+                        translation: Vec3::new(x, 0.5, z * spacing),
                         ..Transform::IDENTITY
                     },
                 )
