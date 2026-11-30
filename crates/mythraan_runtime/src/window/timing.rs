@@ -170,6 +170,30 @@ struct TraceRow {
     scene: Option<SceneTrace>,
 }
 
+const SCENE_CSV_COLUMNS: [&str; 21] = [
+    "ecs_extract_ns",
+    "ecs_update_ns",
+    "changed_scan_ns",
+    "changed",
+    "collect_ns",
+    "sort_ns",
+    "encode_ns",
+    "upload_ns",
+    "objects",
+    "visible",
+    "batches",
+    "instance_upload_bytes",
+    "plan_rebuilt",
+    "resources_created",
+    "render_setup_event",
+    "bounds_ns",
+    "cull_ns",
+    "normal_ns",
+    "pack_ns",
+    "system_ns",
+    "propagate_ns",
+];
+
 impl Trace {
     fn write(&self) -> io::Result<()> {
         let mut output = BufWriter::new(File::create(&self.path)?);
@@ -178,10 +202,14 @@ impl Trace {
     }
 
     fn write_to(&self, mut output: impl Write) -> io::Result<()> {
-        writeln!(
+        write!(
             output,
-            "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns,gpu_completion_ns,shader_reload_ns,shader_reload_status,ecs_extract_ns,ecs_update_ns,changed_scan_ns,changed,collect_ns,sort_ns,encode_ns,upload_ns,objects,visible,batches,instance_upload_bytes,plan_rebuilt,resources_created,render_setup_event"
+            "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns,gpu_completion_ns,shader_reload_ns,shader_reload_status"
         )?;
+        for column in SCENE_CSV_COLUMNS {
+            write!(output, ",{column}")?;
+        }
+        writeln!(output)?;
         for row in &self.rows {
             let (reload_ns, reload_status) = row.reload.map_or_else(
                 || (String::new(), ""),
@@ -209,7 +237,7 @@ impl Trace {
             if let Some(scene) = row.scene {
                 let stats = scene.stats;
                 let extraction = stats.extraction;
-                let values = [
+                let values: [u128; SCENE_CSV_COLUMNS.len()] = [
                     extraction.ecs.as_nanos(),
                     scene.motion.update.as_nanos(),
                     scene.motion.changed_scan.as_nanos(),
@@ -225,12 +253,20 @@ impl Trace {
                     u128::from(stats.plan_rebuilt),
                     u128::from(stats.resources_created),
                     u128::from(stats.plan_rebuilt || stats.resources_created),
+                    extraction.bounds.as_nanos(),
+                    extraction.cull.as_nanos(),
+                    extraction.normal.as_nanos(),
+                    extraction.pack.as_nanos(),
+                    scene.motion.system.as_nanos(),
+                    scene.motion.propagate.as_nanos(),
                 ];
                 for value in values {
                     write!(output, ",{value}")?;
                 }
             } else {
-                write!(output, ",,,,,,,,,,,,,,,")?;
+                for _ in SCENE_CSV_COLUMNS {
+                    write!(output, ",")?;
+                }
             }
             writeln!(output)?;
         }
@@ -357,17 +393,17 @@ mod tests {
         assert_eq!(
             String::from_utf8(csv).unwrap(),
             concat!(
-                "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns,gpu_completion_ns,shader_reload_ns,shader_reload_status,ecs_extract_ns,ecs_update_ns,changed_scan_ns,changed,collect_ns,sort_ns,encode_ns,upload_ns,objects,visible,batches,instance_upload_bytes,plan_rebuilt,resources_created,render_setup_event\n",
-                "1,13,1,2,3,,,,,,,,,,,,,,,,,,\n",
-                "2,13,1,2,3,,7,ok,,,,,,,,,,,,,,,\n",
-                "3,13,1,2,3,,11,rejected,,,,,,,,,,,,,,,\n",
-                "4,13,1,2,3,,,,,,,,,,,,,,,,,,\n",
+                "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns,gpu_completion_ns,shader_reload_ns,shader_reload_status,ecs_extract_ns,ecs_update_ns,changed_scan_ns,changed,collect_ns,sort_ns,encode_ns,upload_ns,objects,visible,batches,instance_upload_bytes,plan_rebuilt,resources_created,render_setup_event,bounds_ns,cull_ns,normal_ns,pack_ns,system_ns,propagate_ns\n",
+                "1,13,1,2,3,,,,,,,,,,,,,,,,,,,,,,,,\n",
+                "2,13,1,2,3,,7,ok,,,,,,,,,,,,,,,,,,,,,\n",
+                "3,13,1,2,3,,11,rejected,,,,,,,,,,,,,,,,,,,,,\n",
+                "4,13,1,2,3,,,,,,,,,,,,,,,,,,,,,,,,\n",
             ),
         );
     }
 
     #[test]
-    fn scene_csv_reports_sort_upload_and_setup_activity_in_one_row() {
+    fn scene_csv_reports_phase_times_only_on_their_presented_frame() {
         let mut benchmark = Benchmark::new(Instant::now(), Some(PathBuf::new()), WARMUP, SAMPLE);
         let scene = SceneTrace {
             stats: SceneFrameStats {
@@ -375,6 +411,10 @@ mod tests {
                     ecs: Duration::from_nanos(5),
                     collect: Duration::from_nanos(17),
                     sort: Duration::from_nanos(7),
+                    bounds: Duration::from_nanos(21),
+                    cull: Duration::from_nanos(22),
+                    normal: Duration::from_nanos(23),
+                    pack: Duration::from_nanos(24),
                     objects: 10,
                     visible: 8,
                     ..Default::default()
@@ -388,33 +428,64 @@ mod tests {
             },
             motion: MotionStats {
                 update: Duration::from_nanos(13),
+                system: Duration::from_nanos(3),
+                propagate: Duration::from_nanos(8),
                 changed_scan: Duration::from_nanos(19),
                 changed: 1,
             },
         };
-        benchmark
-            .presented(
-                benchmark.start,
-                Duration::from_nanos(44),
-                FrameTiming {
-                    drawable_wait: Duration::from_nanos(3),
-                    command_preparation: Duration::from_nanos(2),
-                    submit_present: Duration::from_nanos(1),
-                    gpu_completion: None,
-                },
-                None,
-                Some(scene),
-            )
-            .unwrap();
+        let phases = FrameTiming {
+            drawable_wait: Duration::from_nanos(3),
+            command_preparation: Duration::from_nanos(2),
+            submit_present: Duration::from_nanos(1),
+            gpu_completion: None,
+        };
+        for (finished, timing) in [
+            (benchmark.start - Duration::from_nanos(1), Some(scene)),
+            (benchmark.start, Some(scene)),
+            (
+                benchmark.start + Duration::from_nanos(1),
+                Some(SceneTrace {
+                    motion: MotionStats::default(),
+                    stats: SceneFrameStats::default(),
+                }),
+            ),
+            (benchmark.start + Duration::from_nanos(2), None),
+        ] {
+            assert!(
+                !benchmark
+                    .presented(finished, Duration::from_nanos(44), phases, None, timing)
+                    .unwrap()
+            );
+        }
         let mut csv = Vec::new();
         benchmark.trace.unwrap().write_to(&mut csv).unwrap();
         let csv = String::from_utf8(csv).unwrap();
         let mut lines = csv.lines();
-        assert_eq!(lines.next().unwrap().split(',').count(), 23);
+        let columns: Vec<_> = lines.next().unwrap().split(',').collect();
+        assert_eq!(columns.len(), 29);
+        assert_eq!(
+            &columns[23..],
+            [
+                "bounds_ns",
+                "cull_ns",
+                "normal_ns",
+                "pack_ns",
+                "system_ns",
+                "propagate_ns"
+            ]
+        );
         assert_eq!(
             lines.next(),
-            Some("0,44,3,2,1,,,,5,13,19,1,17,7,11,9,10,8,2,112,1,0,1")
+            Some("0,44,3,2,1,,,,5,13,19,1,17,7,11,9,10,8,2,112,1,0,1,21,22,23,24,3,8")
         );
+        let inactive = lines.next().unwrap().split(',').collect::<Vec<_>>();
+        assert_eq!(inactive[0], "1");
+        assert_eq!(&inactive[23..], &["0"; 6]);
+        let non_scene = lines.next().unwrap().split(',').collect::<Vec<_>>();
+        assert_eq!(non_scene[0], "2");
+        assert_eq!(non_scene.len(), 29);
+        assert_eq!(&non_scene[23..], &[""; 6]);
         assert!(lines.next().is_none());
     }
 }

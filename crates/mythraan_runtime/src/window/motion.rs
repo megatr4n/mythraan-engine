@@ -7,6 +7,8 @@ use mythraan_math::transform::{GlobalTransform, Transform};
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct MotionStats {
     pub(crate) update: Duration,
+    pub(crate) system: Duration,
+    pub(crate) propagate: Duration,
     pub(crate) changed_scan: Duration,
     pub(crate) changed: usize,
 }
@@ -40,18 +42,21 @@ pub(super) fn update_motion(
 ) -> Result<MotionStats, WindowError> {
     let start = Instant::now();
     world.advance_change_tick().map_err(scene_error)?;
+    let system_started = Instant::now();
     let _ = schedule.run(world).map_err(scene_error)?;
+    let propagate_started = Instant::now();
     world.propagate_transforms().map_err(scene_error)?;
-    let update = start.elapsed();
-    let start = Instant::now();
+    let scan_started = Instant::now();
     let mut changed = 0;
     world
         .query_filtered_mut::<&GlobalTransform, Changed<GlobalTransform>>()
         .map_err(scene_error)?
         .for_each(|_, _| changed += 1);
     Ok(MotionStats {
-        update,
-        changed_scan: start.elapsed(),
+        update: scan_started.duration_since(start),
+        system: propagate_started.duration_since(system_started),
+        propagate: scan_started.duration_since(propagate_started),
+        changed_scan: scan_started.elapsed(),
         changed,
     })
 }
@@ -81,7 +86,9 @@ mod tests {
         world.propagate_transforms().unwrap();
         let mut schedule = motion_schedule();
         for step in 0..5 {
-            assert_eq!(update_motion(&mut world, &mut schedule).unwrap().changed, 2);
+            let stats = update_motion(&mut world, &mut schedule).unwrap();
+            assert_eq!(stats.changed, 2);
+            assert!(stats.system + stats.propagate <= stats.update);
             let offset = if step % 2 == 0 { 0.18 } else { 0.0 };
             for (entity, transform) in world.query::<&Transform>() {
                 let x = entity.index() as f32;
