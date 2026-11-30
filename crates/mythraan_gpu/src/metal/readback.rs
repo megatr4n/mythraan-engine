@@ -1,6 +1,8 @@
 use crate::readback_rows::RgbaRows;
 
-use super::{Gpu, GpuError, IndexedDraw, IndexedPass, TextureHandle};
+use super::{
+    BatchEncoding, Gpu, GpuError, IndexedDraw, IndexedPass, IndexedScene, TextureHandle, WindowDraw,
+};
 
 impl Gpu {
     /// Clears and draws to a readback target, then returns tightly packed RGBA8.
@@ -32,6 +34,27 @@ impl Gpu {
         &mut self,
         target: &TextureHandle,
         passes: &[IndexedPass<'_>],
+    ) -> Result<Vec<u8>, GpuError> {
+        self.capture_draw(target, WindowDraw::Indexed(passes)).await
+    }
+
+    /// Captures an instanced scene to an sRGB readback target.
+    pub async fn capture_indexed_scene_rgba8(
+        &mut self,
+        target: &TextureHandle,
+        scene: IndexedScene<'_>,
+    ) -> Result<Vec<u8>, GpuError> {
+        self.capture_draw(
+            target,
+            WindowDraw::Scene(scene, &mut BatchEncoding::default()),
+        )
+        .await
+    }
+
+    async fn capture_draw(
+        &mut self,
+        target: &TextureHandle,
+        draw: WindowDraw<'_>,
     ) -> Result<Vec<u8>, GpuError> {
         self.check_status()?;
         let texture = self
@@ -76,7 +99,19 @@ impl Gpu {
             .ok_or(GpuError::InvalidHandle("texture"))?;
         let view = self.color_attachment(target)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let staging = self.encode_indexed_frame(&mut encoder, view, passes, serial)?;
+        let staging = match draw {
+            WindowDraw::Indexed(passes) => {
+                self.encode_indexed_frame(&mut encoder, view, passes, serial)?
+            }
+            WindowDraw::Scene(scene, timing) => {
+                Some(self.encode_scene(&mut encoder, view, scene, serial, timing)?)
+            }
+            WindowDraw::Linear(_) => {
+                return Err(GpuError::InvalidDescriptor(
+                    "readback requires indexed geometry",
+                ));
+            }
+        };
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture,
