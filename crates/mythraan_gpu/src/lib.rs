@@ -65,10 +65,11 @@ pub use cache::{BindingKind, BindingLayout, Visibility};
 pub use capabilities::{Capabilities, QualityTier};
 #[cfg(feature = "metal")]
 pub use metal::{
-    BindGroupEntry, BindGroupHandle, Binding, BufferHandle, BufferKind, BufferUpload,
-    ComputePipelineHandle, DepthTextureHandle, FrameStatus, FrameTiming, Gpu, GpuError,
-    IndexedDraw, IndexedPass, PresentMode, RenderPipelineHandle, SamplerHandle, Sampling, Surface,
-    SurfaceDraw, TextureHandle, TextureKind, WindowHandle,
+    BatchEncoding, BindGroupEntry, BindGroupHandle, Binding, BufferHandle, BufferKind,
+    BufferUpload, ComputePipelineHandle, DepthTextureHandle, FrameStatus, FrameTiming, Gpu,
+    GpuError, IndexedBatch, IndexedDraw, IndexedPass, IndexedScene, PresentMode,
+    RenderPipelineHandle, SamplerHandle, Sampling, Surface, SurfaceDraw, TextureHandle,
+    TextureKind, WindowHandle,
 };
 #[cfg(any(feature = "metal", test))]
 pub use pipeline_desc::{

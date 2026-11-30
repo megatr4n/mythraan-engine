@@ -89,9 +89,23 @@ impl Gpu {
         clear: wgpu::Color,
         draw: &IndexedDraw<'_>,
     ) -> Result<(), GpuError> {
+        let depth = self.depth_view(draw.depth, color)?;
+        let indices = self.index_buffer(draw.index_buffer, &draw.indices)?;
+        let mut pass = begin_indexed_pass(encoder, color, depth, clear);
+        self.bind_draw_inputs(&mut pass, draw.pipeline, draw.vertex_buffers, draw.groups)?;
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
+        pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+        Ok(())
+    }
+
+    pub(super) fn depth_view(
+        &self,
+        handle: &DepthTextureHandle,
+        color: &wgpu::TextureView,
+    ) -> Result<&wgpu::TextureView, GpuError> {
         let depth = self
             .depths
-            .get(&draw.depth.0)
+            .get(&handle.0)
             .ok_or(GpuError::InvalidHandle("depth texture"))?;
         if depth.texture().size() != color.texture().size()
             || depth.texture().sample_count() != color.texture().sample_count()
@@ -100,40 +114,53 @@ impl Gpu {
                 "depth and color attachment extents or sample counts differ",
             ));
         }
-        let indices = self.buffer(draw.index_buffer)?;
-        if !indices.usage().contains(wgpu::BufferUsages::INDEX)
-            || draw.indices.start > draw.indices.end
-            || u64::from(draw.indices.end) * 2 > indices.size()
+        Ok(depth)
+    }
+
+    pub(super) fn index_buffer(
+        &self,
+        handle: &BufferHandle,
+        range: &Range<u32>,
+    ) -> Result<&wgpu::Buffer, GpuError> {
+        let buffer = self.buffer(handle)?;
+        if !buffer.usage().contains(wgpu::BufferUsages::INDEX)
+            || range.start > range.end
+            || u64::from(range.end) * 2 > buffer.size()
         {
             return Err(GpuError::InvalidDescriptor(
                 "index buffer usage or range is invalid",
             ));
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: color,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(0.0),
-                    store: wgpu::StoreOp::Discard,
-                }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
-        self.bind_draw_inputs(&mut pass, draw.pipeline, draw.vertex_buffers, draw.groups)?;
-        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
-        pass.draw_indexed(draw.indices.clone(), 0, 0..1);
-        Ok(())
+        Ok(buffer)
     }
+}
+
+pub(super) fn begin_indexed_pass<'encoder>(
+    encoder: &'encoder mut wgpu::CommandEncoder,
+    color: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+    clear: wgpu::Color,
+) -> wgpu::RenderPass<'encoder> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: color,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(clear),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(0.0),
+                store: wgpu::StoreOp::Discard,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]

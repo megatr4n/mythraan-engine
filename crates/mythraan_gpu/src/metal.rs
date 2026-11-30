@@ -14,6 +14,7 @@ use crate::{
     submissions::Submissions,
 };
 
+mod batches;
 mod bindings;
 mod compute;
 mod depth;
@@ -26,6 +27,7 @@ mod shaders;
 mod textures;
 mod uploads;
 pub use crate::error::{GpuError, PresentMode};
+pub use batches::{BatchEncoding, IndexedBatch, IndexedScene};
 pub use bindings::{BindGroupEntry, BindGroupHandle, Binding};
 pub use compute::ComputePipelineHandle;
 pub use depth::DepthTextureHandle;
@@ -83,6 +85,7 @@ pub struct SurfaceDraw<'a> {
 enum WindowDraw<'a> {
     Linear(SurfaceDraw<'a>),
     Indexed(&'a [IndexedPass<'a>]),
+    Scene(IndexedScene<'a>, &'a mut BatchEncoding),
 }
 
 /// A window surface owned independently of its window event loop.
@@ -360,6 +363,23 @@ impl Gpu {
         )
     }
 
+    /// Uploads instance data, encodes one opaque pass, and presents.
+    pub fn draw_indexed_scene(
+        &mut self,
+        surface: &mut Surface,
+        scene: IndexedScene<'_>,
+        measure_completion: bool,
+    ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
+        let mut encoding = BatchEncoding::default();
+        let (status, timing) = self.paint::<true>(
+            surface,
+            [0.0; 4],
+            measure_completion,
+            Some(WindowDraw::Scene(scene, &mut encoding)),
+        )?;
+        Ok((status, timing, encoding))
+    }
+
     fn paint<const TIMED: bool>(
         &mut self,
         surface: &mut Surface,
@@ -391,6 +411,8 @@ impl Gpu {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let staging = if let Some(WindowDraw::Indexed(passes)) = draw {
             self.encode_indexed_frame(&mut encoder, &view, passes, serial)?
+        } else if let Some(WindowDraw::Scene(scene, encoding)) = draw {
+            Some(self.encode_scene(&mut encoder, &view, scene, serial, encoding)?)
         } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
