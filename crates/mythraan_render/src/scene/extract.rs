@@ -1,0 +1,284 @@
+use std::time::{Duration, Instant};
+
+use mythraan_ecs::World;
+use mythraan_gpu::GpuError;
+use mythraan_math::{aabb::Aabb, frustum::Frustum, transform::GlobalTransform};
+
+use super::{
+    BatchKey, INSTANCE_BYTES, Instance, InstanceBatch, MaterialRef, MeshRef, SceneResources,
+    sort_instances, visit_batches,
+};
+
+struct Candidate {
+    key: BatchKey,
+    entity: (u32, u32),
+    model: GlobalTransform,
+    bounds: Aabb,
+}
+
+/// CPU scratch, packed instance bytes and draw ranges for scene extraction.
+#[derive(Default)]
+pub struct SceneExtraction {
+    candidates: Vec<Candidate>,
+    visible: Vec<Instance>,
+    bytes: Vec<u8>,
+    batches: Vec<InstanceBatch>,
+    capacity: usize,
+}
+
+/// Measurements from a scene extraction.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExtractionStats {
+    /// Elapsed time reading the ECS and resolving resource references.
+    pub ecs: Duration,
+    /// Total CPU collection time.
+    pub collect: Duration,
+    /// Time grouping visible instances by sorting.
+    pub sort: Duration,
+    /// Number of complete ECS query rows.
+    pub objects: usize,
+    /// Number of valid objects chosen for drawing.
+    pub visible: usize,
+    /// Rows skipped for stale data or invalid transforms.
+    pub invalid: usize,
+}
+
+impl SceneExtraction {
+    /// Counts complete ECS tuples. Use the query's upper bound when it fits.
+    #[must_use]
+    pub fn required_capacity(&self, world: &World) -> usize {
+        let query = world.query::<(&GlobalTransform, &MeshRef, &MaterialRef)>();
+        match query.size_hint().1 {
+            Some(candidates) if candidates <= self.capacity => candidates,
+            _ => query.count(),
+        }
+    }
+
+    /// Reserves the complete extraction working set at a sync point.
+    pub fn ensure_capacity(&mut self, required: usize) -> Result<bool, GpuError> {
+        if required <= self.capacity {
+            return Ok(false);
+        }
+        let bytes = required
+            .checked_mul(INSTANCE_BYTES)
+            .filter(|_| u32::try_from(required).is_ok())
+            .ok_or(GpuError::InvalidDescriptor(
+                "scene exceeds the instance index range",
+            ))?;
+        let allocation =
+            |_| GpuError::InvalidDescriptor("could not reserve scene extraction scratch");
+        self.candidates
+            .try_reserve_exact(required - self.candidates.len())
+            .map_err(allocation)?;
+        self.visible
+            .try_reserve_exact(required - self.visible.len())
+            .map_err(allocation)?;
+        self.bytes
+            .try_reserve_exact(bytes - self.bytes.len())
+            .map_err(allocation)?;
+        self.batches
+            .try_reserve_exact(required - self.batches.len())
+            .map_err(allocation)?;
+        self.capacity = required;
+        Ok(true)
+    }
+
+    /// Extracts, culls and groups one frame into the reserved storage.
+    ///
+    /// Supply no frustum to collect the scene without culling.
+    pub fn collect(
+        &mut self,
+        world: &World,
+        resources: &SceneResources,
+        frustum: Option<&Frustum>,
+    ) -> Result<ExtractionStats, GpuError> {
+        let started = Instant::now();
+        self.candidates.clear();
+        self.visible.clear();
+        self.bytes.clear();
+        self.batches.clear();
+        let mut stats = ExtractionStats::default();
+        for (entity, (&model, mesh_ref, material)) in
+            world.query::<(&GlobalTransform, &MeshRef, &MaterialRef)>()
+        {
+            stats.objects += 1;
+            let Some(mesh) = resources
+                .mesh(mesh_ref)
+                .filter(|_| resources.material(material).is_some())
+            else {
+                stats.invalid += 1;
+                continue;
+            };
+            if self.candidates.len() == self.capacity {
+                return Err(GpuError::InvalidDescriptor(
+                    "scene extraction requires capacity at a sync point",
+                ));
+            }
+            self.candidates.push(Candidate {
+                key: BatchKey {
+                    mesh: mesh_ref.slot(),
+                    material: material.slot(),
+                },
+                entity: (entity.index(), entity.generation()),
+                model,
+                bounds: mesh.bounds,
+            });
+        }
+        stats.ecs = started.elapsed();
+
+        for candidate in &self.candidates {
+            if !candidate.model.0.is_finite() {
+                stats.invalid += 1;
+                continue;
+            }
+            let bounds = candidate.bounds.transformed(&candidate.model.0);
+            if !bounds.min.is_finite() || !bounds.max.is_finite() {
+                stats.invalid += 1;
+                continue;
+            }
+            if frustum.is_some_and(|frustum| !frustum.intersects_aabb(&bounds)) {
+                continue;
+            }
+            let Some(normal) = candidate.model.normal_matrix() else {
+                stats.invalid += 1;
+                continue;
+            };
+            self.visible.push(Instance {
+                key: candidate.key,
+                entity: candidate.entity,
+                model: candidate.model,
+                normal,
+            });
+        }
+        let sort_started = Instant::now();
+        sort_instances(&mut self.visible);
+        stats.sort = sort_started.elapsed();
+        for instance in &self.visible {
+            instance.append_bytes(&mut self.bytes);
+        }
+        visit_batches(&self.visible, |key, range| {
+            // Capacity is checked against the u32 instance range on reservation.
+            self.batches.push(InstanceBatch {
+                key,
+                instances: range.start as u32..range.end as u32,
+            });
+        });
+        stats.visible = self.visible.len();
+        stats.collect = started.elapsed();
+        Ok(stats)
+    }
+
+    /// Packed instance table for the last collected frame.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Opaque draw batches for the last collected frame.
+    #[must_use]
+    pub fn batches(&self) -> &[InstanceBatch] {
+        &self.batches
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::{Material, Mesh};
+    use mythraan_math::{
+        camera::reversed_perspective,
+        glam::{Mat4, Vec3},
+    };
+
+    fn mesh() -> Mesh {
+        Mesh {
+            vertices: [].into(),
+            indices: [].into(),
+            bounds: Aabb {
+                min: Vec3::splat(-0.5),
+                max: Vec3::splat(0.5),
+            },
+        }
+    }
+
+    #[test]
+    fn extraction_reuses_scratch_and_rejects_foreign_and_stale_references() {
+        let mut resources = SceneResources::default();
+        let live = resources.insert_mesh(mesh());
+        let stale = resources.insert_mesh(mesh());
+        let _ = resources.remove_mesh(&stale);
+        let replacement = resources.insert_mesh(mesh());
+        assert_eq!(stale.slot(), replacement.slot());
+        let foreign = SceneResources::default().insert_mesh(mesh());
+        let white = resources.insert_material(Material { base: [1.0; 4] });
+        let mut world = World::new();
+        let mut add = |mesh| {
+            let entity = world.spawn().unwrap();
+            world.insert(entity, mesh).unwrap();
+            world.insert(entity, white.clone()).unwrap();
+            world
+                .insert(
+                    entity,
+                    GlobalTransform(Mat4::from_translation(Vec3::NEG_Z * 3.0)),
+                )
+                .unwrap();
+            entity
+        };
+        let entity = add(live);
+        add(stale);
+        add(foreign);
+        let mut extraction = SceneExtraction::default();
+        assert_eq!(extraction.required_capacity(&world), 3);
+        assert!(extraction.ensure_capacity(3).unwrap());
+        let stable = |e: &SceneExtraction| {
+            (
+                e.candidates.as_ptr(),
+                e.visible.as_ptr(),
+                e.bytes.as_ptr(),
+                e.batches.as_ptr(),
+                e.candidates.capacity(),
+                e.visible.capacity(),
+                e.bytes.capacity(),
+                e.batches.capacity(),
+            )
+        };
+        let before = stable(&extraction);
+        let projection = reversed_perspective(1.0, 1.0, 0.1).unwrap();
+        let frustum = Frustum::from_infinite_reversed_view_projection(&projection).unwrap();
+        let iterations = if cfg!(miri) { 8 } else { 256 };
+        for i in 0..iterations {
+            let visible = if i % 2 == 0 {
+                Vec3::NEG_Z * 3.0
+            } else {
+                Vec3::Z
+            };
+            *world.get_mut::<GlobalTransform>(entity).unwrap() =
+                GlobalTransform(Mat4::from_translation(visible));
+            assert!(
+                !extraction
+                    .ensure_capacity(extraction.required_capacity(&world))
+                    .unwrap()
+            );
+            let result = extraction
+                .collect(&world, &resources, Some(&frustum))
+                .unwrap();
+            assert_eq!(result.objects, 3);
+            assert_eq!(result.invalid, 2);
+            assert_eq!(result.visible, usize::from(i % 2 == 0));
+            assert_eq!(extraction.bytes().len(), result.visible * INSTANCE_BYTES);
+            assert_eq!(stable(&extraction), before);
+        }
+        world.despawn(entity);
+        let new = world.spawn().unwrap();
+        assert_eq!(new.index(), entity.index());
+        assert_ne!(new.generation(), entity.generation());
+        world.insert(new, white).unwrap();
+        assert_eq!(
+            extraction
+                .collect(&world, &resources, Some(&frustum))
+                .unwrap()
+                .objects,
+            2
+        );
+    }
+}

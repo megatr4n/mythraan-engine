@@ -67,3 +67,15 @@ impl SceneResources {
         self.materials.get(&reference.0)
     }
 }
+
+impl MeshRef {
+    pub(super) fn slot(&self) -> usize {
+        self.0.index()
+    }
+}
+
+impl MaterialRef {
+    pub(super) fn slot(&self) -> usize {
+        self.0.index()
+    }
+}

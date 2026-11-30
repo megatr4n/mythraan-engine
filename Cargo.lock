@@ -1026,6 +1026,7 @@ name = "mythraan_render"
 version = "0.1.0"
 dependencies = [
  "mythraan_core",
+ "mythraan_ecs",
  "mythraan_gpu",
  "mythraan_math",
 ]

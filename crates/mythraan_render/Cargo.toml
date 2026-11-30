@@ -13,5 +13,6 @@ shader-hot-reload = []
 
 [dependencies]
 mythraan_core.workspace = true
+mythraan_ecs.workspace = true
 mythraan_gpu.workspace = true
 mythraan_math.workspace = true
