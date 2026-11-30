@@ -1,13 +1,17 @@
 use mythraan_gpu::{ColorFormat, DepthFormat};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct GraphId(u64);
 
 #[cfg(test)]
 mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct TextureId(usize);
+pub(crate) struct TextureId(usize, GraphId);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct BufferId(usize);
+pub(crate) struct BufferId(usize, GraphId);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Origin {
@@ -112,7 +116,21 @@ pub(crate) enum Access {
 impl Access {
     pub(crate) const fn index(self) -> usize {
         match self {
-            Self::Texture(TextureId(id), _) | Self::Buffer(BufferId(id), _) => id,
+            Self::Texture(TextureId(id, _), _) | Self::Buffer(BufferId(id, _), _) => id,
+        }
+    }
+
+    const fn graph(self) -> GraphId {
+        match self {
+            Self::Texture(TextureId(_, graph), _) | Self::Buffer(BufferId(_, graph), _) => graph,
+        }
+    }
+
+    fn same_slot(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Texture(a, use_a), Self::Texture(b, use_b)) => a.0 == b.0 && use_a == use_b,
+            (Self::Buffer(a, use_a), Self::Buffer(b, use_b)) => a.0 == b.0 && use_a == use_b,
+            _ => false,
         }
     }
 
@@ -177,8 +195,9 @@ pub(crate) struct Pass {
     pub(crate) writes: Vec<Write>,
 }
 
-#[derive(Debug, Default, Eq, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct Graph {
+    id: GraphId,
     resources: Vec<Resource>,
     passes: Vec<Pass>,
     exports: Vec<Access>,
@@ -186,6 +205,7 @@ pub(crate) struct Graph {
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum GraphError {
+    IdentityExhausted,
     InvalidResource(usize),
     InvalidDescriptor(&'static str),
     InvalidAccess(&'static str),
@@ -201,13 +221,45 @@ pub(crate) enum GraphError {
 }
 
 impl Graph {
+    pub(crate) fn new() -> Result<Self, GraphError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| GraphError::IdentityExhausted)?;
+        Ok(Self {
+            id: GraphId(id),
+            resources: Vec::new(),
+            passes: Vec::new(),
+            exports: Vec::new(),
+        })
+    }
+
+    pub(crate) fn same_declaration(&self, other: &Self) -> bool {
+        let access =
+            |a: Access, b: Access| a.graph() == self.id && b.graph() == other.id && a.same_slot(b);
+        let reads = |a: &[Access], b: &[Access]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| access(a, b))
+        };
+        self.resources == other.resources
+            && reads(&self.exports, &other.exports)
+            && self.passes.len() == other.passes.len()
+            && self.passes.iter().zip(&other.passes).all(|(a, b)| {
+                a.name == b.name
+                    && reads(&a.reads, &b.reads)
+                    && a.writes.len() == b.writes.len()
+                    && a.writes.iter().zip(&b.writes).all(|(a, b)| {
+                        access(a.access, b.access) && a.load == b.load && a.store == b.store
+                    })
+            })
+    }
+
     pub(crate) fn texture(
         &mut self,
         name: &'static str,
         origin: Origin,
         desc: TextureDesc,
     ) -> TextureId {
-        let id = TextureId(self.resources.len());
+        let id = TextureId(self.resources.len(), self.id);
         self.resources.push(Resource {
             name,
             origin,
@@ -222,7 +274,7 @@ impl Graph {
         origin: Origin,
         desc: BufferDesc,
     ) -> BufferId {
-        let id = BufferId(self.resources.len());
+        let id = BufferId(self.resources.len(), self.id);
         self.resources.push(Resource {
             name,
             origin,
@@ -240,6 +292,9 @@ impl Graph {
     }
 
     fn resource(&self, access: Access, role: Role) -> Result<Resource, GraphError> {
+        if access.graph() != self.id {
+            return Err(GraphError::InvalidResource(access.index()));
+        }
         let resource = self
             .resources
             .get(access.index())

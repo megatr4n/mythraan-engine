@@ -16,7 +16,10 @@ impl FrameKey {
         declaration: &Graph,
         build: impl FnOnce(Self) -> Result<T, E>,
     ) -> Result<Option<T>, E> {
-        if self.size.contains(&0) || current == Some((self, declaration)) {
+        if self.size.contains(&0)
+            || current
+                .is_some_and(|(key, current)| key == self && current.same_declaration(declaration))
+        {
             return Ok(None);
         }
         build(self).map(Some)
@@ -26,8 +29,8 @@ impl FrameKey {
         self,
         [vertices, indices, uniform]: [u64; 3],
         material: Option<u64>,
-    ) -> (Graph, Pass) {
-        let mut graph = Graph::default();
+    ) -> Result<(Graph, Pass), GraphError> {
+        let mut graph = Graph::new()?;
         let color = graph.texture(
             "color",
             Origin::Output,
@@ -87,7 +90,7 @@ impl FrameKey {
         };
         graph.add_pass(operation.clone());
         graph.export(Access::Texture(color, self.output));
-        (graph, operation)
+        Ok((graph, operation))
     }
 
     pub(crate) fn compile_cube(self, graph: &Graph, operation: &Pass) -> Result<Plan, GraphError> {
@@ -117,7 +120,7 @@ mod tests {
     #[test]
     fn rebuild_key_tracks_size_format_and_export_and_defers_zero_extent() {
         let original = window([32, 64]);
-        let (graph, _) = original.declare_cube([768, 72, 224], Some(16));
+        let (graph, _) = original.declare_cube([768, 72, 224], Some(16)).unwrap();
         let unchanged = |next: FrameKey| {
             next.replace_with(Some((original, &graph)), &graph, Ok::<_, ()>)
                 .unwrap()
@@ -143,10 +146,10 @@ mod tests {
     #[test]
     fn rejects_cube_declarations_that_differ_from_the_operation() {
         let key = window([32, 64]);
-        let (graph, operation) = key.declare_cube([768, 72, 224], Some(16));
+        let (graph, operation) = key.declare_cube([768, 72, 224], Some(16)).unwrap();
         assert!(key.compile_cube(&graph, &operation).is_ok());
 
-        let (mut graph, operation) = key.declare_cube([768, 72, 224], Some(16));
+        let (mut graph, operation) = key.declare_cube([768, 72, 224], Some(16)).unwrap();
         let pass = &mut graph.passes[0];
         pass.reads[0] = pass.reads[1];
         assert!(
@@ -154,7 +157,7 @@ mod tests {
             "vertex read replaced with an index read"
         );
 
-        let (mut graph, operation) = key.declare_cube([768, 72, 224], Some(16));
+        let (mut graph, operation) = key.declare_cube([768, 72, 224], Some(16)).unwrap();
         let unused = graph.buffer(
             "unused uniform",
             Origin::Input,
@@ -171,7 +174,7 @@ mod tests {
             "declared uniform is unused by the operation"
         );
 
-        let (mut graph, operation) = key.declare_cube([768, 72, 224], Some(16));
+        let (mut graph, operation) = key.declare_cube([768, 72, 224], Some(16)).unwrap();
         graph.passes[0].writes[1].store = Store::Keep;
         assert!(
             key.compile_cube(&graph, &operation).is_err(),
@@ -182,7 +185,7 @@ mod tests {
     #[test]
     fn rebuild_key_tracks_graph_passes_resources_and_samples() {
         let key = window([32, 64]);
-        let declare = || key.declare_cube([768, 72, 224], Some(16)).0;
+        let declare = || key.declare_cube([768, 72, 224], Some(16)).unwrap().0;
         let original = declare();
         let rebuild = |next: &Graph| {
             key.replace_with(Some((key, &original)), next, |_| Ok::<_, ()>(()))
@@ -205,10 +208,10 @@ mod tests {
         access.passes[0].reads.swap(0, 1);
         assert_eq!(rebuild(&access), Some(()), "pass access");
 
-        let (smaller, _) = key.declare_cube([736, 72, 224], Some(16));
+        let (smaller, _) = key.declare_cube([736, 72, 224], Some(16)).unwrap();
         assert_eq!(rebuild(&smaller), Some(()), "buffer descriptor");
 
-        let (debug, _) = key.declare_cube([768, 72, 192], None);
+        let (debug, _) = key.declare_cube([768, 72, 192], None).unwrap();
         assert_eq!(rebuild(&debug), Some(()), "debug and lit inputs");
     }
 
@@ -260,7 +263,7 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            let (graph, operation) = key.declare_cube([768, 72, 224], Some(16));
+            let (graph, operation) = key.declare_cube([768, 72, 224], Some(16)).unwrap();
             sink.prepare(key, &graph, &operation);
             for _ in 0..iterations {
                 sink.prepare(key, &graph, &operation);

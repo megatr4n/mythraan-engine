@@ -86,7 +86,7 @@ fn add(graph: &mut Graph, name: &'static str, reads: &[Access], writes: &[Write]
 
 #[test]
 fn orders_shadow_before_main_and_deduplicates_dependencies() {
-    let mut graph = Graph::default();
+    let mut graph = Graph::new().unwrap();
     let output = color(&mut graph, "window", Origin::Output, TextureUse::PRESENT);
     let shadow = depth(&mut graph, "shadow map", Extent::Fixed([512; 2]));
     let extra = graph.buffer(
@@ -138,7 +138,7 @@ fn orders_shadow_before_main_and_deduplicates_dependencies() {
 
 #[test]
 fn rejects_cycles_even_without_exports() {
-    let mut graph = Graph::default();
+    let mut graph = Graph::new().unwrap();
     let a = depth(&mut graph, "a", Extent::Drawable);
     let b = depth(&mut graph, "b", Extent::Drawable);
     add(
@@ -161,7 +161,7 @@ fn rejects_cycles_even_without_exports() {
 
 #[test]
 fn rejects_multiple_writers_during_validation() {
-    let mut graph = Graph::default();
+    let mut graph = Graph::new().unwrap();
     let target = depth(&mut graph, "depth", Extent::Drawable);
     for name in ["prepass", "main"] {
         add(
@@ -179,7 +179,7 @@ fn rejects_multiple_writers_during_validation() {
 
 #[test]
 fn rejects_reads_of_uninitialized_discarded_and_in_place_outputs() {
-    let mut graph = Graph::default();
+    let mut graph = Graph::new().unwrap();
     let target = depth(&mut graph, "depth", Extent::Drawable);
     add(&mut graph, "reader", &[read(target)], &[]);
     assert_eq!(
@@ -208,8 +208,9 @@ fn rejects_reads_of_uninitialized_discarded_and_in_place_outputs() {
 
 #[test]
 fn rejects_invalid_ids_accesses_and_attachment_sizes() {
-    let mut graph = Graph::default();
-    add(&mut graph, "bad", &[read(TextureId(1))], &[]);
+    let mut graph = Graph::new().unwrap();
+    let missing = TextureId(1, graph.id);
+    add(&mut graph, "bad", &[read(missing)], &[]);
     assert_eq!(
         graph.schedule(SIZE).err(),
         Some(GraphError::InvalidResource(1))
@@ -262,7 +263,7 @@ fn rejects_invalid_ids_accesses_and_attachment_sizes() {
 
 #[test]
 fn culls_unused_depth_and_tracks_shadow_main_and_present_uses() {
-    let mut graph = Graph::default();
+    let mut graph = Graph::new().unwrap();
     let output = color(&mut graph, "window", Origin::Output, TextureUse::PRESENT);
     let shadow = depth(&mut graph, "shadow", Extent::Fixed([512; 2]));
     let unused = depth(&mut graph, "culled depth", Extent::Fixed([128; 2]));
@@ -317,7 +318,7 @@ fn culls_unused_depth_and_tracks_shadow_main_and_present_uses() {
 #[test]
 fn ties_follow_declaration_order_and_both_roots_survive() {
     for _ in 0..8 {
-        let mut graph = Graph::default();
+        let mut graph = Graph::new().unwrap();
         let a = color(&mut graph, "a", Origin::Output, TextureUse::COPY_SRC);
         let b = color(&mut graph, "b", Origin::Output, TextureUse::COPY_SRC);
         add(
@@ -349,7 +350,7 @@ fn ties_follow_declaration_order_and_both_roots_survive() {
 
 #[test]
 fn orders_buffer_upload_before_use_and_rejects_uninitialized_exports() {
-    let mut graph = Graph::default();
+    let mut graph = Graph::new().unwrap();
     let buffer = graph.buffer(
         "copy output",
         Origin::Output,
@@ -393,7 +394,7 @@ fn orders_buffer_upload_before_use_and_rejects_uninitialized_exports() {
 
 #[test]
 fn rejects_two_depth_attachments_even_when_their_descriptors_match() {
-    let mut graph = Graph::default();
+    let mut graph = Graph::new().unwrap();
     let a = depth(&mut graph, "a", Extent::Drawable);
     let b = depth(&mut graph, "b", Extent::Drawable);
     add(
@@ -413,7 +414,7 @@ fn rejects_two_depth_attachments_even_when_their_descriptors_match() {
 
 #[test]
 fn rejects_multisampled_color_readback_without_resolve() {
-    let mut graph = Graph::default();
+    let mut graph = Graph::new().unwrap();
     let target = graph.texture(
         "multisampled output",
         Origin::Output,
@@ -438,11 +439,10 @@ fn rejects_multisampled_color_readback_without_resolve() {
 }
 
 #[test]
-#[ignore = "enabled with graph-local resource identities"]
 fn rejects_foreign_texture_export_with_a_matching_slot() {
-    let mut other = Graph::default();
+    let mut other = Graph::new().unwrap();
     let foreign = color(&mut other, "foreign", Origin::Output, TextureUse::PRESENT);
-    let mut graph = Graph::default();
+    let mut graph = Graph::new().unwrap();
     let local = color(&mut graph, "local", Origin::Output, TextureUse::PRESENT);
     add(
         &mut graph,
@@ -458,10 +458,9 @@ fn rejects_foreign_texture_export_with_a_matching_slot() {
 }
 
 #[test]
-#[ignore = "enabled with graph-local resource identities"]
 fn rejects_foreign_buffer_export_and_plan_lookup_with_a_matching_slot() {
-    let mut other = Graph::default();
-    let mut graph = Graph::default();
+    let mut other = Graph::new().unwrap();
+    let mut graph = Graph::new().unwrap();
     let buffer = |graph: &mut Graph| {
         graph.buffer(
             "copy target",

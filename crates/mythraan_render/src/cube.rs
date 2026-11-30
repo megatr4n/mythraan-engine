@@ -264,16 +264,19 @@ impl Cube {
         } else {
             cube_uniform::SIZE
         };
-        let (declaration, operation) = key.declare_cube(
-            [
-                cube_mesh::VERTEX_BYTES as u64,
-                u64::from(cube_mesh::INDEX_COUNT) * 2,
-                frame_bytes as u64,
-            ],
-            self.lit
-                .as_ref()
-                .map(|_| cube_uniform::MATERIAL_SIZE as u64),
-        );
+        let invalid_graph = |_| GpuError::InvalidDescriptor("invalid cube render graph");
+        let (declaration, operation) = key
+            .declare_cube(
+                [
+                    cube_mesh::VERTEX_BYTES as u64,
+                    u64::from(cube_mesh::INDEX_COUNT) * 2,
+                    frame_bytes as u64,
+                ],
+                self.lit
+                    .as_ref()
+                    .map(|_| cube_uniform::MATERIAL_SIZE as u64),
+            )
+            .map_err(invalid_graph)?;
         let current = self
             .graph
             .as_ref()
@@ -281,7 +284,7 @@ impl Cube {
         let replacement = key.replace_with(current, &declaration, |key| {
             let plan = key
                 .compile_cube(&declaration, &operation)
-                .map_err(|_| GpuError::InvalidDescriptor("invalid cube render graph"))?;
+                .map_err(invalid_graph)?;
             let unsupported = || GpuError::InvalidDescriptor("unsupported cube graph pass");
             let mut attachment = None;
             plan.visit(|index, pass| {

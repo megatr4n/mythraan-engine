@@ -12,12 +12,16 @@ pub(crate) struct LiveResource {
 
 #[derive(Debug)]
 pub(crate) struct Plan {
+    graph: GraphId,
     passes: Box<[Pass]>,
     resources: Box<[Option<LiveResource>]>,
 }
 
 impl Plan {
     pub(crate) fn resource_at(&self, access: Access, pass: usize) -> Option<&Resource> {
+        if access.graph() != self.graph {
+            return None;
+        }
         let live = self.resources.get(access.index())?.as_ref()?;
         live.uses.contains(&pass).then_some(&live.resource)
     }
@@ -72,6 +76,7 @@ impl Graph {
             record(export, passes.len());
         }
         Ok(Plan {
+            graph: self.id,
             passes,
             resources: resources.into_boxed_slice(),
         })
