@@ -36,3 +36,7 @@ harness = false
 [[bench]]
 name = "membership"
 harness = false
+
+[[bench]]
+name = "transform_propagation"
+harness = false
