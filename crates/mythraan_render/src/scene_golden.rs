@@ -226,3 +226,90 @@ fn instanced_scene_matches_golden() -> Result<(), Box<dyn std::error::Error>> {
     compare_pixels(expected, &pixels, "instanced-grid-r5")?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn rotated_nonuniform_scene_normal_matches_analytic_pixel() -> Result<(), Box<dyn std::error::Error>>
+{
+    use mythraan_math::{
+        color::Color,
+        glam::{Quat, Vec4},
+    };
+
+    block_on(async {
+        let mut catalog = SceneResources::default();
+        let vertices: [[f32; 8]; 3] = [
+            [-0.6, -0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.6, -0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.6, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        ];
+        let mesh = catalog.insert_mesh(Mesh {
+            vertices: vertices
+                .into_iter()
+                .flatten()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+            indices: [0u16, 1, 2]
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect(),
+            bounds: Aabb {
+                min: Vec3::new(-0.6, -0.5, 0.0),
+                max: Vec3::new(0.6, 0.6, 0.0),
+            },
+        });
+        let base = [0.5, 0.5, 0.5, 1.0];
+        let material = catalog.insert_material(Material { base });
+        let mut world = World::new();
+        let entity = world.spawn()?;
+        let rotation = Quat::from_rotation_y(-1.0);
+        world.insert(entity, mesh)?;
+        world.insert(entity, material)?;
+        world.insert(
+            entity,
+            Transform {
+                rotation,
+                scale: Vec3::new(2.0, 0.5, 1.5),
+                ..Transform::IDENTITY
+            },
+        )?;
+        world.propagate_transforms()?;
+        let camera = Camera::looking_at(Vec3::Z * 3.0, Vec3::ZERO, 1.0).unwrap();
+        let mut gpu = Gpu::open_headless().await?;
+        let target = gpu.create_readback_target(SIZE).await?;
+        let mut scene = SceneRenderer::new(&mut gpu, catalog, ColorFormat::Rgba8Srgb).await?;
+        let (pixels, stats) = scene
+            .capture(
+                &mut gpu,
+                &target,
+                &world,
+                SIZE,
+                camera,
+                SceneOptions::default(),
+            )
+            .await?;
+        assert_eq!(stats.visible, 1);
+        let [direction, light] = crate::cube_lighting::light_uniforms().map(Vec4::from_array);
+        // The input normal is the scale axis +Z, so normalization cancels
+        // its inverse scale. This expectation never reads the packed matrix.
+        let linear = crate::cube_lighting::lambert(
+            Vec4::from_array(base).truncate(),
+            rotation * Vec3::Z,
+            direction.truncate(),
+            light.truncate(),
+            direction.w,
+            light.w,
+        );
+        let expected = Color::from_linear_rgba(linear.extend(1.0).to_array())
+            .to_srgba()
+            .map(|channel| (channel * 255.0).round() as u8);
+        let [width, height] = SIZE.map(|side| side as usize);
+        let center = (height / 2 * width + width / 2) * 4;
+        let actual = &pixels[center..center + 4];
+        assert!(
+            actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
+            "center {actual:?}, expected {expected:?}"
+        );
+        Ok(())
+    })
+}

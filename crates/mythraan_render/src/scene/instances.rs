@@ -137,4 +137,39 @@ mod tests {
         assert_eq!([at(64), at(84), at(104)], [0.5, 0.25, 0.125]);
         assert_eq!([at(76), at(92), at(108)], [0.0; 3]);
     }
+
+    #[test]
+    fn packs_rotated_nonuniform_normal_columns() {
+        use mythraan_math::glam::Quat;
+
+        let rotation = Quat::from_rotation_y(-1.0);
+        let scale = Vec3::new(2.0, 0.5, 1.5);
+        let mut input = instance(
+            BatchKey {
+                mesh: 1,
+                material: 1,
+            },
+            0,
+        );
+        input.model = GlobalTransform(Mat4::from_scale_rotation_translation(
+            scale,
+            rotation,
+            Vec3::ZERO,
+        ));
+        input.normal = input.model.normal_matrix().unwrap();
+        let mut bytes = Vec::with_capacity(INSTANCE_BYTES);
+        input.append_bytes(&mut bytes);
+        assert_eq!(bytes.len(), INSTANCE_BYTES);
+        let at = |offset| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+        for (column, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+            let offset = 64 + 16 * column;
+            let packed = Vec3::new(at(offset), at(offset + 4), at(offset + 8));
+            let expected = rotation * (axis / scale);
+            assert!(
+                packed.abs_diff_eq(expected, 1.0e-6),
+                "{packed:?} != {expected:?}"
+            );
+            assert_eq!(at(offset + 12), 0.0);
+        }
+    }
 }
