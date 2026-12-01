@@ -211,6 +211,44 @@ mod tests {
     }
 
     #[test]
+    fn transformed_small_boxes_at_large_coordinates_match_clip_corners() {
+        use crate::camera::reversed_perspective;
+        let projection = reversed_perspective(60.0_f32.to_radians(), 1.0, 0.1).unwrap();
+        let local = Aabb {
+            min: Vec3::splat(-0.5),
+            max: Vec3::splat(0.5),
+        };
+        for z in [-4_194_304.0, -2_097_152.0, 2_097_152.0, 4_194_304.0] {
+            for depth in [0.18, 0.22, 0.34] {
+                let eye = Vec3::new(0.0, 0.0, z);
+                let model = Mat4::from_scale_rotation_translation(
+                    Vec3::new(0.08, 0.08, depth),
+                    glam::Quat::IDENTITY,
+                    eye,
+                );
+                let vp = projection * Mat4::from_translation(-eye);
+                let frustum = Frustum::from_infinite_reversed_view_projection(&vp).unwrap();
+                let clip = vp.as_dmat4() * model.as_dmat4();
+                let outside_near = (0..8).all(|corner| {
+                    let point = DVec3::new(
+                        if corner & 1 == 0 { -0.5 } else { 0.5 },
+                        if corner & 2 == 0 { -0.5 } else { 0.5 },
+                        if corner & 4 == 0 { -0.5 } else { 0.5 },
+                    );
+                    let projected = clip * point.extend(1.0);
+                    projected.z > projected.w
+                });
+                if !outside_near {
+                    assert!(
+                        frustum.intersects_aabb(&local.transformed(&model)),
+                        "box intersects the near plane at camera z={z}, depth={depth}",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn infinite_reversed_culling_matches_an_eight_corner_clip_oracle() {
         use crate::camera::reversed_perspective;
         let mut seed = 0x8d24_341bu32;

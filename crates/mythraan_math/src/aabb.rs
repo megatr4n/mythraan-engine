@@ -81,9 +81,23 @@ impl Aabb {
         }
 
         let translation = matrix.w_axis.truncate().as_dvec3();
+        let min = min + translation;
+        let max = max + translation;
+        let rounded_min = min.as_vec3();
+        let rounded_max = max.as_vec3();
+        // Move inward-rounded faces one f32 step outward to enclose the
+        // original extrema, including sub-ULP boxes in world space.
         Self {
-            min: (min + translation).as_vec3(),
-            max: (max + translation).as_vec3(),
+            min: Vec3::select(
+                rounded_min.as_dvec3().cmpgt(min),
+                Vec3::from_array(rounded_min.to_array().map(f32::next_down)),
+                rounded_min,
+            ),
+            max: Vec3::select(
+                rounded_max.as_dvec3().cmplt(max),
+                Vec3::from_array(rounded_max.to_array().map(f32::next_up)),
+                rounded_max,
+            ),
         }
     }
 }
