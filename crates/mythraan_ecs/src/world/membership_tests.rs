@@ -331,3 +331,34 @@ fn failed_reservation_preserves_scan_and_active_membership() {
     assert!(world.despawn(target));
     assert_membership(&world, target);
 }
+
+#[test]
+fn failed_flat_cache_write_retries_the_insert() {
+    use super::membership::FAIL_NEXT_WORD_RESERVE;
+    use crate::{SparseSetError, WorldInsertError};
+
+    let mut world = World::new();
+    let root = world.spawn().unwrap();
+    // Keep Transform in plane 0 and place its newly created cache in plane 1.
+    for op in &OPS[..63] {
+        (op.put)(&mut world, root, 0);
+    }
+    world.insert(root, Transform::IDENTITY).unwrap();
+    world.propagate_transforms().unwrap();
+    world.advance_change_tick().unwrap();
+    let extra = world.spawn().unwrap();
+    world.insert(extra, Transform::IDENTITY).unwrap();
+
+    FAIL_NEXT_WORD_RESERVE.set(true);
+    assert!(matches!(
+        world.propagate_transforms(),
+        Err(WorldInsertError::Storage(SparseSetError::Reserve(_)))
+    ));
+    assert!(world.get::<GlobalTransform>(extra).is_none());
+    world.propagate_transforms().unwrap();
+    assert_eq!(
+        world.get::<GlobalTransform>(extra),
+        Some(&GlobalTransform::IDENTITY)
+    );
+    assert_membership(&world, extra);
+}

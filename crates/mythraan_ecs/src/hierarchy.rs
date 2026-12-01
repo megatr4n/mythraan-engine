@@ -34,6 +34,10 @@ pub(crate) struct Hierarchy {
 }
 
 impl Hierarchy {
+    pub(crate) fn is_flat(&self) -> bool {
+        self.parents.is_empty()
+    }
+
     pub(crate) fn parent(&self, child: Entity) -> Option<&Parent> {
         self.parents.get(child)
     }

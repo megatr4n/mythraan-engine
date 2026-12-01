@@ -135,6 +135,15 @@ impl World {
         if !self.is_alive(entity) {
             return false;
         }
+        // If component cleanup unwinds, some derived rows may already be
+        // gone even though their local rows still exist.
+        let flat_cache_complete = std::mem::take(&mut self.transforms.flat_cache_complete);
+        let removed = self.despawn_subtree(entity);
+        self.transforms.flat_cache_complete = removed && flat_cache_complete;
+        removed
+    }
+
+    fn despawn_subtree(&mut self, entity: Entity) -> bool {
         let mut leaf = entity;
         loop {
             if let Some(child) = self

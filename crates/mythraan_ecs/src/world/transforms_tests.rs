@@ -1,0 +1,125 @@
+use mythraan_math::{glam::Vec3, rng::Rng};
+
+use crate::CommandBuffer;
+
+use super::*;
+
+fn snapshot(world: &World) -> Vec<(Entity, GlobalTransform, u64)> {
+    let Some(globals) = world.storage::<GlobalTransform>() else {
+        return Vec::new();
+    };
+    let (_, ticks, values) = globals.query_parts_ref();
+    let mut rows: Vec<_> = (0..values.len())
+        .map(|row| (globals.entities()[row], values[row], ticks[row].changed()))
+        .collect();
+    rows.sort_unstable_by_key(|(entity, _, _)| (entity.index(), entity.generation()));
+    rows
+}
+
+#[test]
+fn flat_propagation_matches_full_traversal_across_seeded_worlds() {
+    let seeds = if cfg!(miri) { 4 } else { 256 };
+    for seed in 0..seeds {
+        let mut rng = Rng::from_seed(seed);
+        let mut worlds = [World::new(), World::new()];
+        let mut nodes = [Vec::new(), Vec::new()];
+        for n in 0..(5 + rng.next_u32() % 12) {
+            for (world, nodes) in worlds.iter_mut().zip(&mut nodes) {
+                let entity = world.spawn().unwrap();
+                nodes.push(entity);
+                world
+                    .insert(
+                        entity,
+                        Transform {
+                            translation: Vec3::X * n as f32,
+                            ..Transform::IDENTITY
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+
+        for step in 0..36 {
+            let index = 1 + rng.next_u32() as usize % (nodes[0].len() - 1);
+            let child_offset = (rng.next_u32() % 91) as f32;
+            // Each cycle exercises a first link, a pass under a stable
+            // hierarchy, and the return to flat propagation.
+            let operation = step % 12;
+            for (world, nodes) in worlds.iter_mut().zip(&mut nodes) {
+                if step % 5 != 0 {
+                    world.advance_change_tick().unwrap();
+                }
+                let entity = nodes[index];
+                match operation {
+                    0 | 1 | 4 | 7 => {
+                        world.get_mut::<Transform>(entity).unwrap().translation.y = child_offset;
+                        if operation == 7 {
+                            world.get_mut::<Transform>(nodes[0]).unwrap().translation.z =
+                                child_offset;
+                        }
+                    }
+                    2 => {
+                        // Exercise dense fill, including a callback with no
+                        // write for the remaining rows.
+                        world
+                            .query_mut::<&mut Transform>()
+                            .unwrap()
+                            .for_each(|e, local| {
+                                if e == entity {
+                                    local.translation.z = child_offset;
+                                }
+                            });
+                    }
+                    3 => {
+                        let _access = world.query_mut::<&mut Transform>().unwrap();
+                    }
+                    5 => world.set_parent(nodes[1], Some(nodes[0])).unwrap(),
+                    6 => {
+                        world.get_mut::<Transform>(nodes[0]).unwrap().translation.x = child_offset;
+                        if child_offset < 45.0 {
+                            world.set_parent(nodes[1], Some(nodes[2])).unwrap();
+                        }
+                    }
+                    8 => world.set_parent(nodes[1], None).unwrap(),
+                    9 => {
+                        let mut commands = CommandBuffer::new();
+                        commands.despawn(entity);
+                        let fresh = commands.spawn();
+                        commands.insert(&fresh, Transform::IDENTITY);
+                        let report = commands.flush(world);
+                        assert!(report.failures().is_empty());
+                        let fresh = report.resolve(&fresh).unwrap();
+                        assert_eq!(fresh.index(), entity.index());
+                        assert_ne!(fresh.generation(), entity.generation());
+                        nodes[index] = fresh;
+                        assert!(world.get::<GlobalTransform>(entity).is_none());
+                    }
+                    10 => {
+                        assert!(world.remove::<GlobalTransform>(entity).is_some());
+                        world
+                            .get_mut::<GlobalTransform>(nodes[0])
+                            .unwrap()
+                            .0
+                            .w_axis
+                            .y += 99.0;
+                    }
+                    11 => {
+                        assert!(world.remove::<Transform>(entity).is_some());
+                        world.insert(entity, Transform::IDENTITY).unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            worlds[0].propagate_transforms().unwrap();
+            worlds[1].propagate_transforms_full().unwrap();
+            assert_eq!(
+                snapshot(&worlds[0]),
+                snapshot(&worlds[1]),
+                "seed {seed}, step {step}"
+            );
+            let before = snapshot(&worlds[0]);
+            worlds[0].propagate_transforms().unwrap();
+            assert_eq!(snapshot(&worlds[0]), before);
+        }
+    }
+}
