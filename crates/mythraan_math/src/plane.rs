@@ -62,6 +62,15 @@ impl Plane {
     pub(crate) fn signed_distance_f64(self, point: DVec3) -> f64 {
         self.normal.dot(point) + self.offset
     }
+
+    pub(crate) fn keeps_point(self, point: DVec3) -> bool {
+        let distance = self.signed_distance_f64(point);
+        // A zero distance can round slightly negative after normalizing
+        // the plane and evaluating the dot product.
+        distance >= 0.0
+            || distance
+                >= -8.0 * f64::EPSILON * (self.normal.abs().dot(point.abs()) + self.offset.abs())
+    }
 }
 
 impl Ray {

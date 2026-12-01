@@ -70,8 +70,7 @@ impl Frustum {
     #[must_use]
     pub fn contains_point(&self, point: Vec3) -> bool {
         let point = point.as_dvec3();
-        self.planes()
-            .all(|plane| plane.signed_distance_f64(point) >= 0.0)
+        self.planes().all(|plane| plane.keeps_point(point))
     }
 
     /// Returns false when any frustum plane excludes the entire world-space box.
@@ -85,7 +84,7 @@ impl Frustum {
         self.planes().all(|plane| {
             let normal = plane.normal_f64();
             let furthest = DVec3::select(normal.cmpge(DVec3::ZERO), max, min);
-            plane.signed_distance_f64(furthest) >= 0.0
+            plane.keeps_point(furthest)
         })
     }
 }
@@ -208,6 +207,25 @@ mod tests {
             ))
             .is_none()
         );
+    }
+
+    #[test]
+    fn infinite_reversed_culling_keeps_exact_side_contact() {
+        let projection =
+            crate::camera::reversed_perspective(60.0_f32.to_radians(), 323.0 / 540.0, 0.1).unwrap();
+        let z = -projection.x_axis.x;
+        let bounds = Aabb {
+            min: Vec3::new(1.0, 0.0, z),
+            max: Vec3::new(1.25, 0.25, z + 0.03125),
+        };
+        let clip = projection.as_dmat4() * bounds.min.as_dvec3().extend(1.0);
+        assert_eq!(clip.x, clip.w);
+        let frustum = Frustum::from_infinite_reversed_view_projection(&projection).unwrap();
+        assert!(frustum.intersects_aabb(&bounds));
+        assert!(!frustum.intersects_aabb(&Aabb {
+            min: bounds.min + Vec3::X * 0.001,
+            max: bounds.max,
+        }));
     }
 
     #[test]
