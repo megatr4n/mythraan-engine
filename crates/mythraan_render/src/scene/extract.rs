@@ -356,4 +356,31 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn collect_errors_when_reservation_cannot_hold_valid_rows() {
+        let mut resources = SceneResources::default();
+        let mesh = resources.insert_mesh(mesh());
+        let material = resources.insert_material(Material { base: [1.0; 4] });
+        let mut world = World::new();
+        for _ in 0..2 {
+            let entity = world.spawn().unwrap();
+            world.insert(entity, mesh.clone()).unwrap();
+            world.insert(entity, material.clone()).unwrap();
+            world
+                .insert(entity, GlobalTransform(Mat4::IDENTITY))
+                .unwrap();
+        }
+        let mut extraction = SceneExtraction::default();
+        extraction.ensure_capacity(1).unwrap();
+        assert!(matches!(
+            extraction.collect(&world, &resources, None, true),
+            Err(GpuError::InvalidDescriptor(
+                "scene extraction requires capacity at a sync point"
+            ))
+        ));
+        extraction.ensure_capacity(2).unwrap();
+        let retry = extraction.collect(&world, &resources, None, true).unwrap();
+        assert_eq!((retry.objects, retry.visible), (2, 2));
+    }
 }
