@@ -122,6 +122,14 @@ impl<T> Slots<T> {
         true
     }
 
+    #[cfg(feature = "metal")]
+    pub(crate) fn live_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| entry.value.is_some())
+            .count()
+    }
+
     pub(crate) fn retired_count(&self) -> usize {
         self.retired.len()
     }

@@ -136,3 +136,43 @@ fn reference_trace_exercises_aliases_live_dependencies_and_rollback() {
     }
     assert_eq!(PREFIX.len(), 32);
 }
+
+#[test]
+fn scene_scopes_retire_at_the_latest_submission_without_accumulating() {
+    use crate::{resource_scope::DropQueue, slots::Slots};
+
+    let dropped = DropQueue::default();
+    let other = DropQueue::default();
+    let mut slots = Slots::default();
+    let lifetime = std::sync::Arc::new(());
+    let mut previous = Vec::new();
+    let mut fence = 0;
+    for resources in [3, 7, 4, 9, 5] {
+        let mut scene = dropped.scope();
+        assert!(dropped.owns(&scene));
+        assert!(!other.owns(&scene));
+        let handles: Vec<_> = (0..resources)
+            .map(|_| {
+                let handle = slots.insert(lifetime.clone());
+                scene.track(handle.clone());
+                handle
+            })
+            .collect();
+        assert!(previous.iter().all(|handle| slots.get(handle).is_none()));
+        fence += 1;
+        drop(scene);
+        for scope in dropped.take() {
+            for handle in scope.into_iter().rev() {
+                assert!(slots.retire(&handle, fence));
+            }
+        }
+        assert!(handles.iter().all(|handle| slots.get(handle).is_none()));
+        assert_eq!(slots.retired_count(), resources);
+        slots.collect(fence - 1);
+        assert_eq!(std::sync::Arc::strong_count(&lifetime), 1 + resources);
+        slots.collect(fence);
+        assert_eq!(std::sync::Arc::strong_count(&lifetime), 1);
+        assert_eq!(slots.retired_count(), 0);
+        previous = handles;
+    }
+}

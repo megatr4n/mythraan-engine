@@ -6,7 +6,7 @@ use std::{
 use mythraan_ecs::World;
 use mythraan_gpu::{
     BindGroupHandle, BufferHandle, BufferUpload, ColorFormat, FrameStatus, FrameTiming, Gpu,
-    GpuError, IndexedBatch, IndexedScene, Surface, TextureHandle,
+    GpuError, IndexedBatch, IndexedScene, ResourceScope, ScopedResource, Surface, TextureHandle,
 };
 use mythraan_math::{
     camera::{Camera, reversed_perspective},
@@ -70,6 +70,7 @@ struct ObjectTable {
     buffer: BufferHandle,
     group: BindGroupHandle,
     bytes: usize,
+    _ownership: ResourceScope,
 }
 
 /// GPU state and reusable frame scratch for a caller-owned ECS scene.
@@ -142,25 +143,19 @@ impl SceneRenderer {
             .map_err(allocation_error)?;
         gpu.grow_frame_uploads((bytes + GLOBAL_BYTES) as u64)
             .await?;
+        let mut ownership = gpu.resource_scope()?;
         let buffer = gpu.create_graphics_storage_buffer(bytes as u64).await?;
-        let group = match make_group(gpu, &self.gpu_data.object_layout, &buffer).await {
-            Ok(group) => group,
-            Err(error) => {
-                gpu.destroy_buffer(&buffer)?;
-                return Err(error);
-            }
-        };
-        let previous = self.table.replace(ObjectTable {
+        ownership.track(ScopedResource::Buffer(buffer.clone()));
+        let group = make_group(gpu, &self.gpu_data.object_layout, &buffer).await?;
+        ownership.track(ScopedResource::BindGroup(group.clone()));
+        self.table = Some(ObjectTable {
             buffer,
             group,
             bytes,
+            _ownership: ownership,
         });
         self.submitted.clear();
         self.created = true;
-        if let Some(old) = previous {
-            gpu.destroy_bind_group(&old.group)?;
-            gpu.destroy_buffer(&old.buffer)?;
-        }
         if let Some(old) = self.graph.take() {
             gpu.destroy_depth_texture(&old.depth)?;
         }
@@ -400,4 +395,47 @@ fn pack_globals(view: Mat4, projection: Mat4) -> [u8; GLOBAL_BYTES] {
         *output = value.to_le_bytes();
     }
     bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mythraan_math::glam::Vec3;
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn dropping_scenes_retires_their_resources() -> Result<(), GpuError> {
+        crate::golden::block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let size = [16, 16];
+            let target = gpu.create_readback_target(size).await?;
+            let baseline = gpu.live_resource_count()?;
+            let world = World::new();
+            let camera = Camera::looking_at(Vec3::Z, Vec3::ZERO, 1.0).unwrap();
+            for _ in 0..3 {
+                let mut scene =
+                    SceneRenderer::new(&mut gpu, SceneResources::default(), ColorFormat::Rgba8Srgb)
+                        .await?;
+                scene
+                    .capture(
+                        &mut gpu,
+                        &target,
+                        &world,
+                        size,
+                        camera,
+                        SceneOptions::default(),
+                    )
+                    .await?;
+                let globals = scene.gpu_data.globals.clone();
+                drop(scene);
+                gpu.wait_idle()?;
+                assert_eq!(gpu.live_resource_count()?, baseline);
+                assert!(matches!(
+                    gpu.destroy_buffer(&globals),
+                    Err(GpuError::InvalidHandle(_))
+                ));
+            }
+            Ok(())
+        })
+    }
 }

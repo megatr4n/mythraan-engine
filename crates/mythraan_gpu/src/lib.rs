@@ -55,6 +55,8 @@ mod pipeline_desc;
 #[cfg(any(feature = "metal", test))]
 mod readback_rows;
 #[cfg(any(feature = "metal", test))]
+mod resource_scope;
+#[cfg(any(feature = "metal", test))]
 mod shader_interface;
 #[cfg(any(feature = "metal", test))]
 mod slots;
@@ -68,8 +70,8 @@ pub use metal::{
     BatchEncoding, BindGroupEntry, BindGroupHandle, Binding, BufferHandle, BufferKind,
     BufferUpload, ComputePipelineHandle, DepthTextureHandle, FrameStatus, FrameTiming, Gpu,
     GpuError, IndexedBatch, IndexedDraw, IndexedPass, IndexedScene, PresentMode,
-    RenderPipelineHandle, SamplerHandle, Sampling, Surface, SurfaceDraw, TextureHandle,
-    TextureKind, WindowHandle,
+    RenderPipelineHandle, ResourceScope, SamplerHandle, Sampling, ScopedResource, Surface,
+    SurfaceDraw, TextureHandle, TextureKind, WindowHandle,
 };
 #[cfg(any(feature = "metal", test))]
 pub use pipeline_desc::{

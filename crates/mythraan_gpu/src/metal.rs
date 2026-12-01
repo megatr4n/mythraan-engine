@@ -10,6 +10,7 @@ use crate::{
     RenderPipelineDesc,
     device_status::{DeviceStatus, DeviceStatusError},
     frame_timing::{begin_drawable_wait, measure_diagnostic_completion},
+    resource_scope::DropQueue,
     slots::{Key, Slots},
     submissions::Submissions,
 };
@@ -19,6 +20,7 @@ mod bindings;
 mod compute;
 mod depth;
 mod indexed;
+mod owned;
 mod pipelines;
 mod readback;
 mod report;
@@ -32,6 +34,7 @@ pub use bindings::{BindGroupEntry, BindGroupHandle, Binding};
 pub use compute::ComputePipelineHandle;
 pub use depth::DepthTextureHandle;
 pub use indexed::{IndexedDraw, IndexedPass};
+pub use owned::{ResourceScope, ScopedResource};
 pub use pipelines::RenderPipelineHandle;
 pub use resources::{BufferHandle, BufferKind};
 pub use textures::{SamplerHandle, Sampling, TextureHandle, TextureKind};
@@ -105,6 +108,7 @@ pub struct Gpu {
     status: Arc<DeviceStatus>,
     submissions: Submissions<wgpu::SubmissionIndex>,
     buffers: Slots<wgpu::Buffer>,
+    dropped_resources: DropQueue<ScopedResource>,
     layouts: Slots<wgpu::BindGroupLayout>,
     bind_groups: Slots<bindings::BindGroup>,
     render_pipelines: Slots<shaders::Pipeline<wgpu::RenderPipeline>>,
@@ -180,6 +184,7 @@ impl Gpu {
             status,
             submissions: Submissions::default(),
             buffers: Slots::default(),
+            dropped_resources: DropQueue::default(),
             layouts: Slots::default(),
             bind_groups: Slots::default(),
             render_pipelines: Slots::default(),
@@ -599,6 +604,7 @@ impl Gpu {
     }
 
     fn collect_retired(&mut self) {
+        self.retire_dropped_resources();
         let completed = self.submissions.completed();
         self.buffers.collect(completed);
         self.layouts.collect(completed);

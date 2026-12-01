@@ -1,4 +1,6 @@
-use mythraan_gpu::{ColorFormat, DepthFormat, DepthTextureHandle, Gpu, GpuError};
+use mythraan_gpu::{
+    ColorFormat, DepthFormat, DepthTextureHandle, Gpu, GpuError, ResourceScope, ScopedResource,
+};
 
 use crate::graph::{
     Access, BufferDesc, BufferUse, Extent, Format, Graph, Origin, Pass, Plan, Store, TextureDesc,
@@ -12,6 +14,7 @@ pub(super) struct SceneGraph {
     pub(super) output: TextureUse,
     pub(super) depth: DepthTextureHandle,
     pub(super) plan: Plan,
+    _ownership: ResourceScope,
 }
 
 impl SceneGraph {
@@ -89,12 +92,15 @@ impl SceneGraph {
         });
         graph.export(Access::Texture(target, output));
         let plan = graph.compile(size).map_err(invalid)?;
+        let mut ownership = gpu.resource_scope()?;
         let depth = gpu.create_depth_texture(size, DepthFormat::Depth32Float)?;
+        ownership.track(ScopedResource::DepthTexture(depth.clone()));
         Ok(Self {
             size,
             output,
             depth,
             plan,
+            _ownership: ownership,
         })
     }
 }

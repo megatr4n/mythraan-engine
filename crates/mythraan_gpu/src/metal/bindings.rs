@@ -67,6 +67,22 @@ impl Gpu {
         &mut self,
         entries: &[BindingLayout],
     ) -> Result<BindGroupLayoutHandle, GpuError> {
+        self.build_bind_group_layout(entries, true).await
+    }
+
+    /// Creates a layout with exclusive ownership instead of sharing the layout cache.
+    pub async fn create_uncached_bind_group_layout(
+        &mut self,
+        entries: &[BindingLayout],
+    ) -> Result<BindGroupLayoutHandle, GpuError> {
+        self.build_bind_group_layout(entries, false).await
+    }
+
+    async fn build_bind_group_layout(
+        &mut self,
+        entries: &[BindingLayout],
+        cache: bool,
+    ) -> Result<BindGroupLayoutHandle, GpuError> {
         self.check_status()?;
         if entries
             .iter()
@@ -93,7 +109,7 @@ impl Gpu {
         }
         let key = LayoutKey::new(entries)
             .ok_or(GpuError::InvalidDescriptor("duplicate binding number"))?;
-        if let Some(handle) = self.layout_cache.get(&key) {
+        if cache && let Some(handle) = self.layout_cache.get(&key) {
             self.check_handle_status()?;
             return Ok(handle.clone());
         }
@@ -108,7 +124,9 @@ impl Gpu {
             .await?;
         self.check_handle_status()?;
         let handle = BindGroupLayoutHandle(self.layouts.insert(layout));
-        self.layout_cache.insert(key, handle.clone());
+        if cache {
+            self.layout_cache.insert(key, handle.clone());
+        }
         Ok(handle)
     }
 

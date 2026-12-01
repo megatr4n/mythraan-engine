@@ -1,8 +1,8 @@
 use mythraan_gpu::{
     BindGroupEntry, BindGroupHandle, BindGroupLayoutHandle, Binding, BindingKind, BindingLayout,
     BufferHandle, BufferKind, BufferUpload, ColorFormat, DepthFormat, Gpu, GpuError,
-    RenderPipelineDesc, RenderPipelineHandle, VertexAttribute, VertexFormat, VertexLayout,
-    Visibility,
+    RenderPipelineDesc, RenderPipelineHandle, ResourceScope, ScopedResource, VertexAttribute,
+    VertexFormat, VertexLayout, Visibility,
 };
 
 use super::SceneResources;
@@ -23,6 +23,7 @@ pub(super) struct SceneGpu {
     pub(super) frame: BindGroupHandle,
     pub(super) object_layout: BindGroupLayoutHandle,
     pub(super) pipeline: RenderPipelineHandle,
+    pub(super) _ownership: ResourceScope,
 }
 
 impl SceneGpu {
@@ -31,15 +32,21 @@ impl SceneGpu {
         resources: &SceneResources,
         target: ColorFormat,
     ) -> Result<Self, GpuError> {
+        let mut ownership = gpu.resource_scope()?;
         let uniform_layout = layout(gpu, BindingKind::Uniform).await?;
+        ownership.track(ScopedResource::BindGroupLayout(uniform_layout.clone()));
         let object_layout = layout(gpu, BindingKind::StorageReadOnly).await?;
+        ownership.track(ScopedResource::BindGroupLayout(object_layout.clone()));
         let globals = gpu
             .create_buffer(GLOBAL_BYTES as u64, BufferKind::Uniform)
             .await?;
+        ownership.track(ScopedResource::Buffer(globals.clone()));
         let frame = make_group(gpu, &uniform_layout, &globals).await?;
+        ownership.track(ScopedResource::BindGroup(frame.clone()));
         let shader = gpu
             .create_shader(include_str!("../../shaders/scene_lit.wgsl"))
             .await?;
+        ownership.track(ScopedResource::Shader(shader.clone()));
         let pipeline = gpu
             .create_render_pipeline_with_depth(
                 RenderPipelineDesc {
@@ -71,6 +78,7 @@ impl SceneGpu {
                 DepthFormat::Depth32Float,
             )
             .await?;
+        ownership.track(ScopedResource::RenderPipeline(pipeline.clone()));
         let mut meshes = Vec::new();
         for (slot, mesh) in resources.meshes() {
             if mesh.vertices.is_empty()
@@ -87,12 +95,14 @@ impl SceneGpu {
             let vertices = gpu
                 .create_buffer(mesh.vertices.len() as u64, BufferKind::Vertex)
                 .await?;
+            ownership.track(ScopedResource::Buffer(vertices.clone()));
             // GPU copies require four-byte alignment.
             let mut index_bytes = mesh.indices.to_vec();
             index_bytes.resize(index_bytes.len().next_multiple_of(4), 0);
             let indices = gpu
                 .create_buffer(index_bytes.len() as u64, BufferKind::Index)
                 .await?;
+            ownership.track(ScopedResource::Buffer(indices.clone()));
             gpu.write_buffers(&[
                 BufferUpload {
                     buffer: &vertices,
@@ -119,6 +129,7 @@ impl SceneGpu {
         let mut materials = Vec::new();
         for (slot, material) in resources.materials() {
             let buffer = gpu.create_buffer(16, BufferKind::Uniform).await?;
+            ownership.track(ScopedResource::Buffer(buffer.clone()));
             gpu.write_buffers(&[BufferUpload {
                 buffer: &buffer,
                 offset: 0,
@@ -126,6 +137,7 @@ impl SceneGpu {
             }])
             .await?;
             let group = make_group(gpu, &uniform_layout, &buffer).await?;
+            ownership.track(ScopedResource::BindGroup(group.clone()));
             materials.resize_with(slot + 1, || None);
             if let Some(entry) = materials.get_mut(slot) {
                 *entry = Some(group);
@@ -138,12 +150,13 @@ impl SceneGpu {
             frame,
             object_layout,
             pipeline,
+            _ownership: ownership,
         })
     }
 }
 
 async fn layout(gpu: &mut Gpu, kind: BindingKind) -> Result<BindGroupLayoutHandle, GpuError> {
-    gpu.create_bind_group_layout(&[BindingLayout {
+    gpu.create_uncached_bind_group_layout(&[BindingLayout {
         binding: 0,
         kind,
         visibility: Visibility::Graphics,
