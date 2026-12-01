@@ -23,7 +23,7 @@ pub(super) struct SceneGpu {
     pub(super) frame: BindGroupHandle,
     pub(super) object_layout: BindGroupLayoutHandle,
     pub(super) pipeline: RenderPipelineHandle,
-    pub(super) _ownership: ResourceScope,
+    pub(super) ownership: ResourceScope,
 }
 
 impl SceneGpu {
@@ -150,7 +150,7 @@ impl SceneGpu {
             frame,
             object_layout,
             pipeline,
-            _ownership: ownership,
+            ownership,
         })
     }
 }

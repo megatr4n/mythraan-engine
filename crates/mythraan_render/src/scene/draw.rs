@@ -115,7 +115,11 @@ impl SceneRenderer {
         })
     }
 
-    async fn ensure_capacity(&mut self, gpu: &mut Gpu, world: &World) -> Result<(), GpuError> {
+    async fn prepare_capacity(
+        &mut self,
+        gpu: &mut Gpu,
+        world: &World,
+    ) -> Result<Option<ObjectTable>, GpuError> {
         let required = self.extraction.required_capacity(world).max(1);
         let bytes = required
             .checked_mul(INSTANCE_BYTES)
@@ -127,7 +131,7 @@ impl SceneRenderer {
             .as_ref()
             .is_some_and(|table| table.bytes >= bytes)
         {
-            return Ok(());
+            return Ok(None);
         }
         if bytes as u64 > gpu.graphics_storage_limit()? {
             return Err(GpuError::InvalidDescriptor(
@@ -148,18 +152,12 @@ impl SceneRenderer {
         ownership.track(ScopedResource::Buffer(buffer.clone()));
         let group = make_group(gpu, &self.gpu_data.object_layout, &buffer).await?;
         ownership.track(ScopedResource::BindGroup(group.clone()));
-        self.table = Some(ObjectTable {
+        Ok(Some(ObjectTable {
             buffer,
             group,
             bytes,
             _ownership: ownership,
-        });
-        self.submitted.clear();
-        self.created = true;
-        if let Some(old) = self.graph.take() {
-            gpu.destroy_depth_texture(&old.depth)?;
-        }
-        Ok(())
+        }))
     }
 
     async fn prepare(
@@ -171,30 +169,7 @@ impl SceneRenderer {
         output: TextureUse,
         options: SceneOptions,
     ) -> Result<([u8; GLOBAL_BYTES], ExtractionStats), GpuError> {
-        self.ensure_capacity(gpu, world).await?;
-        let table = self
-            .table
-            .as_ref()
-            .ok_or(GpuError::InvalidDescriptor("missing scene table"))?;
-        if !self
-            .graph
-            .as_ref()
-            .is_some_and(|graph| graph.size == extent && graph.output == output)
-        {
-            let graph = SceneGraph::new(
-                gpu,
-                &self.gpu_data,
-                table.bytes as u64,
-                extent,
-                self.color,
-                output,
-            )?;
-            self.rebuilt = true;
-            self.created = true;
-            if let Some(old) = self.graph.replace(graph) {
-                gpu.destroy_depth_texture(&old.depth)?;
-            }
-        }
+        gpu.check_resource_scope(&self.gpu_data.ownership)?;
         let [width, height] = extent;
         let projection =
             reversed_perspective(60.0_f32.to_radians(), width as f32 / height as f32, 0.1)
@@ -208,6 +183,36 @@ impl SceneRenderer {
         } else {
             None
         };
+        let replacement = self.prepare_capacity(gpu, world).await?;
+        let table = replacement
+            .as_ref()
+            .or(self.table.as_ref())
+            .ok_or(GpuError::InvalidDescriptor("missing scene table"))?;
+        if replacement.is_some()
+            || !self
+                .graph
+                .as_ref()
+                .is_some_and(|graph| graph.size == extent && graph.output == output)
+        {
+            let graph = SceneGraph::new(
+                gpu,
+                &self.gpu_data,
+                table.bytes as u64,
+                extent,
+                self.color,
+                output,
+            )?;
+            if let Some(old) = &self.graph {
+                gpu.destroy_depth_texture(&old.depth)?;
+            }
+            self.graph = Some(graph);
+            self.rebuilt = true;
+            self.created = true;
+        }
+        if let Some(table) = replacement {
+            self.table = Some(table);
+            self.submitted.clear();
+        }
         let started = Instant::now();
         let mut stats = self.extraction.collect(
             world,
@@ -435,6 +440,42 @@ mod tests {
                     Err(GpuError::InvalidHandle(_))
                 ));
             }
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires two native Metal devices opened on the adapter"]
+    fn failed_foreign_capture_preserves_graph() -> Result<(), GpuError> {
+        crate::golden::block_on(async {
+            let mut owner = Gpu::open_headless().await?;
+            let mut foreign = Gpu::open_headless().await?;
+            let small = owner.create_readback_target([32, 32]).await?;
+            let large = owner.create_readback_target([64, 64]).await?;
+            let wrong = foreign.create_readback_target([64, 64]).await?;
+            let world = World::new();
+            let camera = Camera::looking_at(Vec3::Z, Vec3::ZERO, 1.0).unwrap();
+            let options = SceneOptions::default();
+            let mut scene = SceneRenderer::new(
+                &mut owner,
+                SceneResources::default(),
+                ColorFormat::Rgba8Srgb,
+            )
+            .await?;
+            scene
+                .capture(&mut owner, &small, &world, [32, 32], camera, options)
+                .await?;
+            assert!(matches!(
+                scene
+                    .capture(&mut foreign, &wrong, &world, [64, 64], camera, options)
+                    .await,
+                Err(GpuError::InvalidHandle(_))
+            ));
+            assert_eq!(scene.graph.as_ref().unwrap().size, [32, 32]);
+            let (pixels, _) = scene
+                .capture(&mut owner, &large, &world, [64, 64], camera, options)
+                .await?;
+            assert_eq!(pixels.len(), 64 * 64 * 4);
             Ok(())
         })
     }
