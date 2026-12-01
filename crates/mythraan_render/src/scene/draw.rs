@@ -83,6 +83,8 @@ pub struct SceneRenderer {
     extraction: SceneExtraction,
     batches: Vec<IndexedBatch>,
     submitted: Vec<u8>,
+    #[cfg(test)]
+    check_readback: fn() -> Result<(), GpuError>,
     rebuilt: bool,
     created: bool,
 }
@@ -110,6 +112,8 @@ impl SceneRenderer {
             extraction: SceneExtraction::default(),
             batches: Vec::new(),
             submitted: Vec::new(),
+            #[cfg(test)]
+            check_readback: || Ok(()),
             rebuilt: false,
             created: true,
         })
@@ -250,61 +254,21 @@ impl SceneRenderer {
         Ok((pack_globals(view, projection), stats))
     }
 
-    fn packet<'a>(
-        &'a self,
-        globals: &'a [u8],
-        upload: Range<usize>,
-        count: usize,
-    ) -> Result<IndexedScene<'a>, GpuError> {
-        let graph = self
-            .graph
-            .as_ref()
-            .ok_or(GpuError::InvalidDescriptor("missing scene graph"))?;
-        let table = self
-            .table
-            .as_ref()
-            .ok_or(GpuError::InvalidDescriptor("missing scene table"))?;
-        let error = GpuError::InvalidDescriptor("invalid opaque scene pass");
-        let mut scratch = [None];
-        graph.plan.encode_into(
-            &mut scratch,
-            GpuError::InvalidDescriptor("scene requires one opaque pass"),
-            |pass| {
-                if pass.name != "instanced opaque scene" {
-                    return Err(GpuError::InvalidDescriptor("invalid opaque scene pass"));
-                }
-                let instance_upload =
-                    if upload.is_empty() {
-                        None
-                    } else {
-                        Some(BufferUpload {
-                            buffer: &table.buffer,
-                            offset: upload.start as u64,
-                            bytes: self.extraction.bytes().get(upload.clone()).ok_or(
-                                GpuError::InvalidDescriptor("invalid instance upload range"),
-                            )?,
-                        })
-                    };
-                Ok(Some(IndexedScene {
-                    pipeline: &self.gpu_data.pipeline,
-                    frame: &self.gpu_data.frame,
-                    objects: &table.group,
-                    depth: &graph.depth,
-                    clear: [0.040, 0.054, 0.070, 1.0],
-                    frame_upload: BufferUpload {
-                        buffer: &self.gpu_data.globals,
-                        offset: 0,
-                        bytes: globals,
-                    },
-                    instance_upload,
-                    instance_count: u32::try_from(count)
-                        .map_err(|_| GpuError::InvalidDescriptor("too many scene instances"))?,
-                    batches: &self.batches,
-                }))
-            },
-        )?;
-        let [packet] = scratch;
-        packet.ok_or(error)
+    fn draw_parts(&mut self) -> Result<(SceneDraw<'_>, &mut Vec<u8>), GpuError> {
+        let draw = SceneDraw {
+            graph: self
+                .graph
+                .as_ref()
+                .ok_or(GpuError::InvalidDescriptor("missing scene graph"))?,
+            table: self
+                .table
+                .as_ref()
+                .ok_or(GpuError::InvalidDescriptor("missing scene table"))?,
+            gpu_data: &self.gpu_data,
+            extraction: &self.extraction,
+            batches: &self.batches,
+        };
+        Ok((draw, &mut self.submitted))
     }
 
     /// Collects and presents a scene with its current World and camera.
@@ -320,25 +284,28 @@ impl SceneRenderer {
         let (globals, extraction) = self
             .prepare(gpu, world, extent, camera, TextureUse::PRESENT, options)
             .await?;
+        let (draw, snapshot) = self.draw_parts()?;
         let start = Instant::now();
-        let range = self.instance_upload_range(options.partial_uploads);
+        let range = draw.upload_range(options.partial_uploads, snapshot);
         let comparison = start.elapsed();
         let upload_bytes = range.len();
-        let packet = self.packet(&globals, range, extraction.visible)?;
+        let packet = draw.packet(&globals, range, extraction.visible)?;
+        let mut snapshot_time = Duration::ZERO;
         let (status, timing, encoding) =
-            gpu.draw_indexed_scene(surface, packet, options.measure_completion)?;
+            gpu.draw_indexed_scene_on_submit(surface, packet, options.measure_completion, || {
+                let start = Instant::now();
+                draw.remember_upload(options.partial_uploads, snapshot);
+                snapshot_time = start.elapsed();
+            })?;
         let mut stats = SceneFrameStats {
             extraction,
-            upload: comparison + encoding.upload,
+            upload: comparison + encoding.upload + snapshot_time,
             encode: encoding.encode,
             batches: self.batches.len(),
             instance_upload_bytes: upload_bytes,
             ..SceneFrameStats::default()
         };
         if matches!(status, FrameStatus::Presented | FrameStatus::Suboptimal) {
-            let start = Instant::now();
-            self.remember_upload(options.partial_uploads);
-            stats.upload += start.elapsed();
             stats.plan_rebuilt = std::mem::take(&mut self.rebuilt);
             stats.resources_created = std::mem::take(&mut self.created);
         }
@@ -358,30 +325,95 @@ impl SceneRenderer {
         let (globals, stats) = self
             .prepare(gpu, world, extent, camera, TextureUse::COPY_SRC, options)
             .await?;
-        let packet = self.packet(
+        let (draw, snapshot) = self.draw_parts()?;
+        let packet = draw.packet(
             &globals,
-            self.instance_upload_range(options.partial_uploads),
+            draw.upload_range(options.partial_uploads, snapshot),
             stats.visible,
         )?;
-        let pixels = gpu.capture_indexed_scene_rgba8(target, packet).await?;
-        self.remember_upload(options.partial_uploads);
+        let pixels = gpu
+            .capture_indexed_scene_rgba8_on_submit(target, packet, || {
+                draw.remember_upload(options.partial_uploads, snapshot);
+            })
+            .await?;
+        #[cfg(test)]
+        (self.check_readback)()?;
         Ok((pixels, stats))
     }
+}
 
-    fn instance_upload_range(&self, partial: bool) -> Range<usize> {
+struct SceneDraw<'a> {
+    graph: &'a SceneGraph,
+    table: &'a ObjectTable,
+    gpu_data: &'a SceneGpu,
+    extraction: &'a SceneExtraction,
+    batches: &'a [IndexedBatch],
+}
+
+impl SceneDraw<'_> {
+    fn upload_range(&self, partial: bool, snapshot: &[u8]) -> Range<usize> {
         let bytes = self.extraction.bytes();
         if partial {
-            upload_range(bytes, &self.submitted)
+            upload_range(bytes, snapshot)
         } else {
             0..bytes.len()
         }
     }
 
-    fn remember_upload(&mut self, partial: bool) {
-        self.submitted.clear();
+    fn remember_upload(&self, partial: bool, snapshot: &mut Vec<u8>) {
+        snapshot.clear();
         if partial {
-            self.submitted.extend_from_slice(self.extraction.bytes());
+            snapshot.extend_from_slice(self.extraction.bytes());
         }
+    }
+
+    fn packet<'a>(
+        &'a self,
+        globals: &'a [u8],
+        upload: Range<usize>,
+        count: usize,
+    ) -> Result<IndexedScene<'a>, GpuError> {
+        let error = GpuError::InvalidDescriptor("invalid opaque scene pass");
+        let mut scratch = [None];
+        self.graph.plan.encode_into(
+            &mut scratch,
+            GpuError::InvalidDescriptor("scene requires one opaque pass"),
+            |pass| {
+                if pass.name != "instanced opaque scene" {
+                    return Err(GpuError::InvalidDescriptor("invalid opaque scene pass"));
+                }
+                let instance_upload =
+                    if upload.is_empty() {
+                        None
+                    } else {
+                        Some(BufferUpload {
+                            buffer: &self.table.buffer,
+                            offset: upload.start as u64,
+                            bytes: self.extraction.bytes().get(upload.clone()).ok_or(
+                                GpuError::InvalidDescriptor("invalid instance upload range"),
+                            )?,
+                        })
+                    };
+                Ok(Some(IndexedScene {
+                    pipeline: &self.gpu_data.pipeline,
+                    frame: &self.gpu_data.frame,
+                    objects: &self.table.group,
+                    depth: &self.graph.depth,
+                    clear: [0.040, 0.054, 0.070, 1.0],
+                    frame_upload: BufferUpload {
+                        buffer: &self.gpu_data.globals,
+                        offset: 0,
+                        bytes: globals,
+                    },
+                    instance_upload,
+                    instance_count: u32::try_from(count)
+                        .map_err(|_| GpuError::InvalidDescriptor("too many scene instances"))?,
+                    batches: self.batches,
+                }))
+            },
+        )?;
+        let [packet] = scratch;
+        packet.ok_or(error)
     }
 }
 
@@ -476,6 +508,66 @@ mod tests {
                 .capture(&mut owner, &large, &world, [64, 64], camera, options)
                 .await?;
             assert_eq!(pixels.len(), 64 * 64 * 4);
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn partial_capture_recovers_after_a_submitted_frame_has_no_pixels() -> Result<(), GpuError> {
+        use crate::scene::{Material, Mesh};
+        use mythraan_math::transform::GlobalTransform;
+
+        crate::golden::block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let size = [48, 48];
+            let target = gpu.create_readback_target(size).await?;
+            let mut resources = SceneResources::default();
+            let mesh = resources.insert_mesh(Mesh::unit_cube());
+            let material = resources.insert_material(Material { base: [1.0; 4] });
+            let mut scene = SceneRenderer::new(&mut gpu, resources, ColorFormat::Rgba8Srgb).await?;
+            let mut world = World::new();
+            let cube = world.spawn().unwrap();
+            world.insert(cube, mesh).unwrap();
+            world.insert(cube, material).unwrap();
+            world.insert(cube, GlobalTransform(Mat4::IDENTITY)).unwrap();
+            let camera = Camera::looking_at(Vec3::Z * 3.0, Vec3::ZERO, 1.0).unwrap();
+            let partial = SceneOptions {
+                partial_uploads: true,
+                ..SceneOptions::default()
+            };
+            let (original, _) = scene
+                .capture(&mut gpu, &target, &world, size, camera, partial)
+                .await?;
+            *world.get_mut::<GlobalTransform>(cube).unwrap() =
+                GlobalTransform(Mat4::from_translation(Vec3::X * 0.7));
+            // Force an error at the readback boundary after the real Metal submit.
+            scene.check_readback = || Err(GpuError::Completion("injected readback error".into()));
+            assert!(matches!(
+                scene
+                    .capture(&mut gpu, &target, &world, size, camera, partial)
+                    .await,
+                Err(GpuError::Completion(_))
+            ));
+            scene.check_readback = || Ok(());
+            *world.get_mut::<GlobalTransform>(cube).unwrap() = GlobalTransform(Mat4::IDENTITY);
+            let (retry, _) = scene
+                .capture(&mut gpu, &target, &world, size, camera, partial)
+                .await?;
+            let (full, _) = scene
+                .capture(
+                    &mut gpu,
+                    &target,
+                    &world,
+                    size,
+                    camera,
+                    SceneOptions::default(),
+                )
+                .await?;
+            assert!(
+                retry == full && full == original,
+                "upload snapshot lost a submitted update"
+            );
             Ok(())
         })
     }

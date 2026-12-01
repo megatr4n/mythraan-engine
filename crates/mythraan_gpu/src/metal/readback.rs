@@ -44,9 +44,20 @@ impl Gpu {
         target: &TextureHandle,
         scene: IndexedScene<'_>,
     ) -> Result<Vec<u8>, GpuError> {
+        self.capture_indexed_scene_rgba8_on_submit(target, scene, || {})
+            .await
+    }
+
+    /// Captures a scene and reports acceptance of its command buffer before readback.
+    pub async fn capture_indexed_scene_rgba8_on_submit(
+        &mut self,
+        target: &TextureHandle,
+        scene: IndexedScene<'_>,
+        mut on_submit: impl FnMut(),
+    ) -> Result<Vec<u8>, GpuError> {
         self.capture_draw(
             target,
-            WindowDraw::Scene(scene, &mut BatchEncoding::default()),
+            WindowDraw::Scene(scene, &mut BatchEncoding::default(), &mut on_submit),
         )
         .await
     }
@@ -99,11 +110,13 @@ impl Gpu {
             .ok_or(GpuError::InvalidHandle("texture"))?;
         let view = self.color_attachment(target)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut on_submit = None;
         let staging = match draw {
             WindowDraw::Indexed(passes) => {
                 self.encode_indexed_frame(&mut encoder, view, passes, serial)?
             }
-            WindowDraw::Scene(scene, timing) => {
+            WindowDraw::Scene(scene, timing, callback) => {
+                on_submit = Some(callback);
                 Some(self.encode_scene(&mut encoder, view, scene, serial, timing)?)
             }
             WindowDraw::Linear(_) => {
@@ -140,6 +153,10 @@ impl Gpu {
         }
         let fence = self.queue.submit([commands]);
         self.submissions.record(serial, fence.clone());
+        if let Some(on_submit) = on_submit {
+            self.check_status()?;
+            on_submit();
+        }
         self.wait_for_submission(fence)?;
         self.submissions.finish_all();
         self.collect_retired();

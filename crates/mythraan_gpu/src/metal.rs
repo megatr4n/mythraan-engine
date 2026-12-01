@@ -88,7 +88,7 @@ pub struct SurfaceDraw<'a> {
 enum WindowDraw<'a> {
     Linear(SurfaceDraw<'a>),
     Indexed(&'a [IndexedPass<'a>]),
-    Scene(IndexedScene<'a>, &'a mut BatchEncoding),
+    Scene(IndexedScene<'a>, &'a mut BatchEncoding, &'a mut dyn FnMut()),
 }
 
 /// A window surface owned independently of its window event loop.
@@ -375,12 +375,23 @@ impl Gpu {
         scene: IndexedScene<'_>,
         measure_completion: bool,
     ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
+        self.draw_indexed_scene_on_submit(surface, scene, measure_completion, || {})
+    }
+
+    /// Presents a scene and reports acceptance of its command buffer before presentation.
+    pub fn draw_indexed_scene_on_submit(
+        &mut self,
+        surface: &mut Surface,
+        scene: IndexedScene<'_>,
+        measure_completion: bool,
+        mut on_submit: impl FnMut(),
+    ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
         let mut encoding = BatchEncoding::default();
         let (status, timing) = self.paint::<true>(
             surface,
             [0.0; 4],
             measure_completion,
-            Some(WindowDraw::Scene(scene, &mut encoding)),
+            Some(WindowDraw::Scene(scene, &mut encoding, &mut on_submit)),
         )?;
         Ok((status, timing, encoding))
     }
@@ -414,9 +425,11 @@ impl Gpu {
         let prepare_start = TIMED.then(Instant::now);
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut on_submit = None;
         let staging = if let Some(WindowDraw::Indexed(passes)) = draw {
             self.encode_indexed_frame(&mut encoder, &view, passes, serial)?
-        } else if let Some(WindowDraw::Scene(scene, encoding)) = draw {
+        } else if let Some(WindowDraw::Scene(scene, encoding, callback)) = draw {
+            on_submit = Some(callback);
             Some(self.encode_scene(&mut encoder, &view, scene, serial, encoding)?)
         } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -444,6 +457,10 @@ impl Gpu {
         let submit_start = TIMED.then(Instant::now);
         let submission = self.queue.submit([commands]);
         self.submissions.record(serial, submission.clone());
+        if let Some(on_submit) = on_submit {
+            self.check_status()?;
+            on_submit();
+        }
         let completion = match submit_start.filter(|_| measure_completion) {
             Some(start) => Some(measure_diagnostic_completion(
                 self,
