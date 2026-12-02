@@ -25,6 +25,8 @@ pub enum Binding<'a> {
     Buffer(&'a BufferHandle),
     /// The texture's sole mip level and layer.
     Texture(&'a TextureHandle),
+    /// A shader-readable depth attachment.
+    DepthTexture(&'a super::DepthTextureHandle),
     /// A sampler.
     Sampler(&'a SamplerHandle),
 }
@@ -43,6 +45,7 @@ impl Binding<'_> {
         match self {
             Self::Buffer(handle) => BoundResource::Buffer(handle.0.clone()),
             Self::Texture(handle) => BoundResource::Texture(handle.0.clone()),
+            Self::DepthTexture(handle) => BoundResource::DepthTexture(handle.0.clone()),
             Self::Sampler(handle) => BoundResource::Sampler(handle.0.clone()),
         }
     }
@@ -218,7 +221,13 @@ impl Gpu {
             .ok_or(GpuError::InvalidHandle("bind group"))?;
         group
             .dependencies
-            .validate(&self.layouts, &self.buffers, &self.textures, &self.samplers)
+            .validate(
+                &self.layouts,
+                &self.buffers,
+                &self.textures,
+                &self.samplers,
+                &self.depths,
+            )
             .map_err(GpuError::InvalidHandle)?;
         Ok(&group.inner)
     }
@@ -240,6 +249,22 @@ impl Gpu {
                 .get(&handle.0)
                 .map(|texture| ResolvedBinding::Texture(texture.create_view(&Default::default())))
                 .ok_or(GpuError::InvalidHandle("texture")),
+            Binding::DepthTexture(handle) => {
+                let view = self
+                    .depths
+                    .get(&handle.0)
+                    .ok_or(GpuError::InvalidHandle("depth texture"))?;
+                if !view
+                    .texture()
+                    .usage()
+                    .contains(wgpu::TextureUsages::TEXTURE_BINDING)
+                {
+                    return Err(GpuError::InvalidDescriptor(
+                        "depth texture lacks sampling usage",
+                    ));
+                }
+                Ok(ResolvedBinding::Texture(view.clone()))
+            }
             Binding::Sampler(handle) => self
                 .samplers
                 .get(&handle.0)
@@ -260,6 +285,12 @@ fn backend_layout(entry: &BindingLayout) -> wgpu::BindGroupLayoutEntry {
             view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
         },
+        BindingKind::DepthTexture => Kind::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        BindingKind::ComparisonSampler => Kind::Sampler(wgpu::SamplerBindingType::Comparison),
         BindingKind::Sampler => Kind::Sampler(wgpu::SamplerBindingType::Filtering),
     };
     wgpu::BindGroupLayoutEntry {

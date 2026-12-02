@@ -137,6 +137,23 @@ impl Gpu {
 
     /// Creates a clamp-to-edge sampler.
     pub async fn create_sampler(&mut self, sampling: Sampling) -> Result<SamplerHandle, GpuError> {
+        self.make_sampler(sampling, None).await
+    }
+
+    /// Creates a nearest, clamp-to-edge forward-depth comparison sampler.
+    pub async fn create_shadow_sampler(&mut self) -> Result<SamplerHandle, GpuError> {
+        if !self.shadow_capabilities()?.supports(1) {
+            return Err(GpuError::Unsupported("depth comparison sampling"));
+        }
+        self.make_sampler(Sampling::Nearest, Some(wgpu::CompareFunction::LessEqual))
+            .await
+    }
+
+    async fn make_sampler(
+        &mut self,
+        sampling: Sampling,
+        compare: Option<wgpu::CompareFunction>,
+    ) -> Result<SamplerHandle, GpuError> {
         self.check_status()?;
         let filter = match sampling {
             Sampling::Nearest => wgpu::FilterMode::Nearest,
@@ -145,6 +162,7 @@ impl Gpu {
         let sampler = self
             .checked(|device| {
                 device.create_sampler(&wgpu::SamplerDescriptor {
+                    compare,
                     mag_filter: filter,
                     min_filter: filter,
                     ..Default::default()

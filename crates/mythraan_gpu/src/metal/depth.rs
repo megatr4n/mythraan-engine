@@ -47,6 +47,32 @@ impl Gpu {
         [width, height]: [u32; 2],
         format: DepthFormat,
     ) -> Result<DepthTextureHandle, GpuError> {
+        self.allocate_depth(
+            [width, height],
+            format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        )
+    }
+
+    /// Creates a single-sampled depth map for a depth pass and subsequent shader reads.
+    pub fn create_sampled_depth(
+        &mut self,
+        size: [u32; 2],
+        format: DepthFormat,
+    ) -> Result<DepthTextureHandle, GpuError> {
+        self.allocate_depth(
+            size,
+            format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        )
+    }
+
+    fn allocate_depth(
+        &mut self,
+        [width, height]: [u32; 2],
+        format: DepthFormat,
+        usage: wgpu::TextureUsages,
+    ) -> Result<DepthTextureHandle, GpuError> {
         self.check_status()?;
         let maximum = self.device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width > maximum || height > maximum {
@@ -54,7 +80,6 @@ impl Gpu {
                 "depth extent outside device limits",
             ));
         }
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let format = format.backend();
         if !self
             .adapter

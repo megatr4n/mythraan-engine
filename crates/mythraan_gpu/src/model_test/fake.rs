@@ -192,6 +192,7 @@ impl Fake {
                 &self.slots[Kind::Buffer.index()],
                 &self.slots[Kind::Texture.index()],
                 &self.slots[Kind::Sampler.index()],
+                &Slots::<()>::default(),
             )
             .map_err(|kind| Failure::Invalid(Kind::from_name(kind)))
     }
