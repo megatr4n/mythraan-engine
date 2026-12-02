@@ -4,6 +4,62 @@ use crate::CommandBuffer;
 
 use super::*;
 
+#[test]
+#[should_panic(expected = "propagation must restore the interrupted cache")]
+fn propagation_restores_cache_after_a_despawn_destructor_unwinds() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    struct PanicOnDrop;
+
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("intentional destructor failure");
+        }
+    }
+
+    let mut world = World::new();
+    let entity = world.spawn().unwrap();
+    let local = Transform {
+        translation: Vec3::X,
+        ..Transform::IDENTITY
+    };
+    world.insert(entity, local).unwrap();
+    world.propagate_transforms().unwrap();
+    world.advance_change_tick().unwrap();
+
+    world.insert(entity, PanicOnDrop).unwrap();
+
+    // The small-world cleanup visits erased storages by key. Arrange the
+    // removal order explicitly because TypeId ordering varies by build.
+    let types = [
+        TypeId::of::<GlobalTransform>(),
+        TypeId::of::<PanicOnDrop>(),
+        TypeId::of::<Transform>(),
+    ];
+    let mut cleanup_order = types;
+    cleanup_order.sort_unstable();
+    let storages = types.map(|id| world.components.remove(&id).unwrap());
+    world
+        .components
+        .extend(cleanup_order.into_iter().zip(storages));
+    let despawn = catch_unwind(AssertUnwindSafe(|| world.despawn(entity)));
+    let storages = cleanup_order.map(|id| world.components.remove(&id).unwrap());
+    world.components.extend(types.into_iter().zip(storages));
+
+    assert!(despawn.is_err());
+    assert!(world.is_alive(entity));
+    assert_eq!(world.get::<Transform>(entity), Some(&local));
+    assert!(world.get::<GlobalTransform>(entity).is_none());
+
+    world.propagate_transforms().unwrap();
+    assert_eq!(
+        world.get::<GlobalTransform>(entity),
+        Some(&GlobalTransform::from(local)),
+        "propagation must restore the interrupted cache"
+    );
+    assert!(world.despawn(entity));
+}
+
 fn snapshot(world: &World) -> Vec<(Entity, GlobalTransform, u64)> {
     let Some(globals) = world.storage::<GlobalTransform>() else {
         return Vec::new();
