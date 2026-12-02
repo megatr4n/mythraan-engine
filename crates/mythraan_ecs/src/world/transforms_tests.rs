@@ -124,6 +124,34 @@ fn propagation_keeps_the_remaining_parent_link_after_a_detach() {
 }
 
 #[test]
+fn propagation_creates_the_first_cache_after_an_empty_flat_pass() {
+    fn scenario(mut propagate: impl FnMut(&mut World)) -> Vec<(Entity, GlobalTransform, u64, u64)> {
+        let mut world = World::new();
+        let entity = world.spawn().unwrap();
+        world.insert(entity, Transform::IDENTITY).unwrap();
+        assert!(world.remove::<Transform>(entity).is_some());
+        propagate(&mut world);
+        assert!(world.storage::<GlobalTransform>().is_none());
+        world.advance_change_tick().unwrap();
+
+        let local = Transform {
+            translation: Vec3::Y,
+            ..Transform::IDENTITY
+        };
+        world.insert(entity, local).unwrap();
+        propagate(&mut world);
+        assert_eq!(world.get::<GlobalTransform>(entity), Some(&local.into()));
+        snapshot(&world)
+    }
+
+    let full = scenario(|world| world.propagate_transforms_full().unwrap());
+    assert_eq!(
+        scenario(|world| world.propagate_transforms().unwrap()),
+        full
+    );
+}
+
+#[test]
 fn flat_propagation_matches_full_traversal_across_seeded_worlds() {
     let seeds = if cfg!(miri) { 4 } else { 256 };
     for seed in 0..seeds {
