@@ -13,6 +13,7 @@ mod renderer;
 pub mod scene;
 #[cfg(feature = "shader-hot-reload")]
 mod shader_watch;
+pub mod shadow;
 mod triangle;
 
 pub use mythraan_gpu::{FrameTiming, GpuError, PresentMode};
