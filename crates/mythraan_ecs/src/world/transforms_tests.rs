@@ -5,7 +5,6 @@ use crate::CommandBuffer;
 use super::*;
 
 #[test]
-#[should_panic(expected = "propagation must restore the interrupted cache")]
 fn propagation_restores_cache_after_a_despawn_destructor_unwinds() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 

@@ -47,8 +47,8 @@ impl World {
     }
 
     fn propagate_transforms_using(&mut self, allow_flat: bool) -> Result<(), WorldInsertError> {
-        if !self.transforms.locals_dirty
-            && !self.transforms.rebuild
+        if !self.transforms.rebuild
+            && !self.transforms.locals_dirty
             && self.hierarchy.dirty_subtrees.is_empty()
         {
             return Ok(());
