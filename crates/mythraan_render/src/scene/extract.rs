@@ -21,6 +21,9 @@ struct Candidate {
 pub struct SceneExtraction {
     candidates: Vec<Candidate>,
     visible: Vec<Instance>,
+    casters: Vec<Instance>,
+    shadow_batches: Vec<InstanceBatch>,
+    shadow_capacity: usize,
     bytes: Vec<u8>,
     batches: Vec<InstanceBatch>,
     capacity: usize,
@@ -43,6 +46,10 @@ pub struct ExtractionStats {
     pub pack: Duration,
     /// Time grouping visible instances by sorting.
     pub sort: Duration,
+    /// CPU time selecting and grouping shadow casters.
+    pub shadow_collect: Duration,
+    /// Instances in the appended shadow range.
+    pub casters: usize,
     /// Number of complete ECS query rows.
     pub objects: usize,
     /// Number of valid objects chosen for drawing.
@@ -91,6 +98,56 @@ impl SceneExtraction {
         Ok(true)
     }
 
+    /// Reserves camera and caster ranges in one packed instance table.
+    pub fn ensure_shadow_capacity(&mut self, required: usize) -> Result<(), GpuError> {
+        let bytes = required
+            .checked_mul(2)
+            .filter(|n| u32::try_from(*n).is_ok())
+            .and_then(|n| n.checked_mul(INSTANCE_BYTES))
+            .ok_or(GpuError::InvalidDescriptor(
+                "shadow table capacity overflow",
+            ))?;
+        self.ensure_capacity(required)?;
+        if required > self.shadow_capacity {
+            let failed = |_| GpuError::InvalidDescriptor("shadow scratch capacity exceeded");
+            self.casters
+                .try_reserve_exact(required.saturating_sub(self.casters.len()))
+                .map_err(failed)?;
+            self.shadow_batches
+                .try_reserve_exact(required.saturating_sub(self.shadow_batches.len()))
+                .map_err(failed)?;
+            self.bytes
+                .try_reserve_exact(bytes.saturating_sub(self.bytes.len()))
+                .map_err(failed)?;
+            self.shadow_capacity = required;
+        }
+        Ok(())
+    }
+
+    /// Collects camera and light visibility independently from the same world bounds.
+    pub fn collect_with_light(
+        &mut self,
+        world: &World,
+        resources: &SceneResources,
+        frustum: Option<&Frustum>,
+        stable_order: bool,
+        light: &mut crate::shadow::ShadowFit,
+    ) -> Result<ExtractionStats, GpuError> {
+        self.collect_timed(
+            world,
+            resources,
+            frustum,
+            stable_order,
+            Some(light),
+            Instant::now,
+        )
+    }
+
+    /// Mesh batches in the caster range, rebased past the camera range.
+    pub fn shadow_batches(&self) -> &[InstanceBatch] {
+        &self.shadow_batches
+    }
+
     /// Extracts, culls and groups one frame into the reserved storage.
     ///
     /// Supply no frustum to collect the scene without culling.
@@ -101,7 +158,7 @@ impl SceneExtraction {
         frustum: Option<&Frustum>,
         stable_order: bool,
     ) -> Result<ExtractionStats, GpuError> {
-        self.collect_timed(world, resources, frustum, stable_order, Instant::now)
+        self.collect_timed(world, resources, frustum, stable_order, None, Instant::now)
     }
 
     fn collect_timed(
@@ -110,11 +167,14 @@ impl SceneExtraction {
         resources: &SceneResources,
         frustum: Option<&Frustum>,
         stable_order: bool,
+        light: Option<&mut crate::shadow::ShadowFit>,
         mut now: impl FnMut() -> Instant,
     ) -> Result<ExtractionStats, GpuError> {
         let started = now();
         self.candidates.clear();
         self.visible.clear();
+        self.casters.clear();
+        self.shadow_batches.clear();
         self.bytes.clear();
         self.batches.clear();
         let mut stats = ExtractionStats::default();
@@ -161,6 +221,34 @@ impl SceneExtraction {
             stats.bounds = now().duration_since(start);
         }
 
+        if let Some(light) = light {
+            if self.candidates.len() > self.shadow_capacity {
+                return Err(GpuError::InvalidDescriptor(
+                    "shadow scratch requires capacity at a sync point",
+                ));
+            }
+            let started = now();
+            for c in &self.candidates {
+                if light.include_caster(&c.bounds)
+                    && let Some(normal) = c.model.normal_matrix()
+                {
+                    self.casters.push(Instance {
+                        key: c.key,
+                        entity: c.entity,
+                        model: c.model,
+                        normal,
+                    });
+                }
+            }
+            if stable_order {
+                self.casters
+                    .sort_unstable_by_key(|c| (c.key.mesh, c.entity));
+            } else {
+                self.casters.sort_unstable_by_key(|c| c.key.mesh);
+            }
+            stats.shadow_collect = now().duration_since(started);
+        }
+
         if let Some(frustum) = frustum.filter(|_| !self.candidates.is_empty()) {
             let start = now();
             self.candidates
@@ -203,6 +291,25 @@ impl SceneExtraction {
             });
         });
         stats.visible = self.visible.len();
+        if !self.casters.is_empty() {
+            let started = now();
+            let mut first = stats.visible as u32;
+            for batch in self.casters.chunk_by(|a, b| a.key.mesh == b.key.mesh) {
+                if let Some(instance) = batch.first() {
+                    let end = first + batch.len() as u32;
+                    self.shadow_batches.push(InstanceBatch {
+                        key: instance.key,
+                        instances: first..end,
+                    });
+                    first = end;
+                }
+                for instance in batch {
+                    instance.append_bytes(&mut self.bytes);
+                }
+            }
+            stats.casters = self.casters.len();
+            stats.shadow_collect += now().duration_since(started);
+        }
         stats.collect = now().duration_since(started);
         Ok(stats)
     }
@@ -301,7 +408,7 @@ mod tests {
             let elapsed = Duration::from_nanos(10);
             let mut time = Instant::now();
             let result = extraction
-                .collect_timed(&world, &resources, Some(&frustum), true, || {
+                .collect_timed(&world, &resources, Some(&frustum), true, None, || {
                     time += elapsed;
                     time
                 })
@@ -355,6 +462,36 @@ mod tests {
                 "heap operation in collector: {token}"
             );
         }
+    }
+
+    #[test]
+    fn off_camera_caster_is_packed_after_the_visible_range() {
+        use mythraan_math::{camera::Camera, glam::DVec3};
+        let mut resources = SceneResources::default();
+        let mesh = resources.insert_mesh(mesh());
+        let mat = resources.insert_material(Material { base: [1.; 4] });
+        let mut world = World::new();
+        for position in [Vec3::NEG_Z * 2., Vec3::new(12., 0., -2.)] {
+            let entity = world.spawn().unwrap();
+            world.insert(entity, mesh.clone()).unwrap();
+            world.insert(entity, mat.clone()).unwrap();
+            world
+                .insert(entity, GlobalTransform(Mat4::from_translation(position)))
+                .unwrap();
+        }
+        let camera = Camera::looking_at(Vec3::ZERO, Vec3::NEG_Z, 1.).unwrap();
+        let mut light = crate::shadow::ShadowFit::new(camera, 1., 5., DVec3::X, 2048).unwrap();
+        let projection = reversed_perspective(60_f32.to_radians(), 1., 0.1).unwrap();
+        let frustum = Frustum::from_infinite_reversed_view_projection(&projection).unwrap();
+        let mut collection = SceneExtraction::default();
+        collection.ensure_shadow_capacity(2).unwrap();
+        let stats = collection
+            .collect_with_light(&world, &resources, Some(&frustum), true, &mut light)
+            .unwrap();
+        assert_eq!((stats.visible, stats.casters), (1, 2));
+        assert_eq!(collection.batches()[0].instances, 0..1);
+        assert_eq!(collection.shadow_batches()[0].instances, 1..3);
+        assert_eq!(collection.bytes().len(), 3 * INSTANCE_BYTES);
     }
 
     #[test]
