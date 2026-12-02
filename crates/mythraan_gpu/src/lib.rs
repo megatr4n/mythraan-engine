@@ -76,7 +76,7 @@ pub use metal::{
 #[cfg(any(feature = "metal", test))]
 pub use pipeline_desc::{
     BindGroupLayoutHandle, ColorFormat, ComputePipelineDesc, DepthFormat, RenderPipelineDesc,
-    ShaderHandle, VertexAttribute, VertexFormat, VertexLayout,
+    ShaderHandle, ShadowPipelineDesc, VertexAttribute, VertexFormat, VertexLayout,
 };
 #[cfg(any(feature = "metal", test))]
 pub use submissions::FRAMES_IN_FLIGHT;

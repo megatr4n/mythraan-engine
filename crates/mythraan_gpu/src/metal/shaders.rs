@@ -2,7 +2,7 @@ use wgpu::naga::{self, ShaderStage};
 
 use crate::{ShaderHandle, shader_interface::BufferSizes};
 
-use super::{Gpu, GpuError, pipelines::render_stages};
+use super::{Gpu, GpuError, pipelines::render_sizes};
 
 pub(super) struct Shader {
     pub(super) module: wgpu::ShaderModule,
@@ -94,7 +94,7 @@ impl Gpu {
             let module = self
                 .build_render_pipeline(desc, *depth, &shader.module)
                 .await?;
-            let sizes = shader.pipeline_buffer_sizes(&render_stages(desc))?;
+            let sizes = render_sizes(&shader, desc, *depth)?;
             render.push((pipeline.clone(), current.replacement(module, sizes)?));
         }
         let mut compute = Vec::new();

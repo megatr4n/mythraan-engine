@@ -8,7 +8,74 @@ use super::{
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct RenderPipelineHandle(pub(super) Key);
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum DepthMode {
+    ColorOnly,
+    Camera(DepthFormat),
+    Shadow { constant: i32, slope_bits: u32 },
+}
+
+impl DepthMode {
+    fn state(self) -> Option<wgpu::DepthStencilState> {
+        let (format, comparison, bias) = match self {
+            Self::ColorOnly => return None,
+            Self::Camera(format) => (format, wgpu::CompareFunction::Greater, Default::default()),
+            Self::Shadow {
+                constant,
+                slope_bits,
+            } => (
+                DepthFormat::Depth32Float,
+                wgpu::CompareFunction::Less,
+                wgpu::DepthBiasState {
+                    constant,
+                    slope_scale: f32::from_bits(slope_bits),
+                    clamp: 0.0,
+                },
+            ),
+        };
+        Some(wgpu::DepthStencilState {
+            format: format.backend(),
+            depth_write_enabled: Some(true),
+            depth_compare: Some(comparison),
+            stencil: Default::default(),
+            bias,
+        })
+    }
+
+    fn writes_color(self) -> bool {
+        !matches!(self, Self::Shadow { .. })
+    }
+}
+
 impl Gpu {
+    /// Creates or retrieves a depth-only forward-Z pipeline with the specified bias.
+    pub async fn create_shadow_pipeline(
+        &mut self,
+        desc: crate::ShadowPipelineDesc,
+    ) -> Result<RenderPipelineHandle, GpuError> {
+        self.check_status()?;
+        if !self.shadow_capabilities()?.supports(1) {
+            return Err(GpuError::Unsupported("sampled depth attachment"));
+        }
+        if !desc.slope_bias.is_finite() {
+            return Err(GpuError::InvalidDescriptor("non-finite shadow slope bias"));
+        }
+        let depth = DepthMode::Shadow {
+            constant: desc.constant_bias,
+            slope_bits: desc.slope_bias.to_bits(),
+        };
+        // Canonical unused color fields let all render pipelines share the shader reload path.
+        let desc = RenderPipelineDesc {
+            shader: desc.shader,
+            groups: desc.groups,
+            vertex_entry: desc.vertex_entry,
+            vertex_buffers: desc.vertex_buffers,
+            fragment_entry: String::new(),
+            target: ColorFormat::Rgba8,
+        };
+        self.get_render_pipeline(desc, depth).await
+    }
+
     /// Returns the surface's color format.
     ///
     /// For an unconfigured surface, returns the format that configuration
@@ -39,7 +106,7 @@ impl Gpu {
         &mut self,
         desc: RenderPipelineDesc,
     ) -> Result<RenderPipelineHandle, GpuError> {
-        self.get_render_pipeline(desc, None).await
+        self.get_render_pipeline(desc, DepthMode::ColorOnly).await
     }
 
     /// Creates or retrieves a pipeline with writable reversed-Z depth.
@@ -48,13 +115,14 @@ impl Gpu {
         desc: RenderPipelineDesc,
         depth: DepthFormat,
     ) -> Result<RenderPipelineHandle, GpuError> {
-        self.get_render_pipeline(desc, Some(depth)).await
+        self.get_render_pipeline(desc, DepthMode::Camera(depth))
+            .await
     }
 
     async fn get_render_pipeline(
         &mut self,
         mut desc: RenderPipelineDesc,
-        depth: Option<DepthFormat>,
+        depth: DepthMode,
     ) -> Result<RenderPipelineHandle, GpuError> {
         self.check_status()?;
         desc.canonicalize();
@@ -71,7 +139,7 @@ impl Gpu {
         let module = self
             .build_render_pipeline(desc, depth, &shader.module)
             .await?;
-        let sizes = shader.pipeline_buffer_sizes(&render_stages(desc))?;
+        let sizes = render_sizes(shader, desc, depth)?;
         self.check_handle_status()?;
         let handle =
             RenderPipelineHandle(self.render_pipelines.insert(Pipeline::new(module, sizes)));
@@ -94,7 +162,7 @@ impl Gpu {
     pub(super) async fn build_render_pipeline(
         &self,
         desc: &RenderPipelineDesc,
-        depth: Option<DepthFormat>,
+        depth: DepthMode,
         shader: &wgpu::ShaderModule,
     ) -> Result<wgpu::RenderPipeline, GpuError> {
         let limits = self.device.limits();
@@ -109,11 +177,12 @@ impl Gpu {
             ));
         }
         let target = desc.target.backend();
-        if !self
-            .adapter
-            .get_texture_format_features(target)
-            .allowed_usages
-            .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+        if depth.writes_color()
+            && !self
+                .adapter
+                .get_texture_format_features(target)
+                .allowed_usages
+                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
         {
             return Err(GpuError::Unsupported("render target format"));
         }
@@ -164,15 +233,9 @@ impl Gpu {
                     buffers: &buffers,
                 },
                 primitive: Default::default(),
-                depth_stencil: depth.map(|format| wgpu::DepthStencilState {
-                    format: format.backend(),
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
+                depth_stencil: depth.state(),
                 multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
+                fragment: depth.writes_color().then_some(wgpu::FragmentState {
                     module: shader,
                     entry_point: Some(&desc.fragment_entry),
                     compilation_options: Default::default(),
@@ -203,12 +266,21 @@ impl Gpu {
     }
 }
 
-pub(super) fn render_stages(desc: &RenderPipelineDesc) -> [(wgpu::naga::ShaderStage, &str); 2] {
+pub(super) fn render_sizes(
+    shader: &super::shaders::Shader,
+    desc: &RenderPipelineDesc,
+    depth: DepthMode,
+) -> Result<crate::shader_interface::BufferSizes, GpuError> {
     use wgpu::naga::ShaderStage;
-    [
-        (ShaderStage::Vertex, &desc.vertex_entry),
-        (ShaderStage::Fragment, &desc.fragment_entry),
-    ]
+    let stages = [
+        (ShaderStage::Vertex, desc.vertex_entry.as_str()),
+        (ShaderStage::Fragment, desc.fragment_entry.as_str()),
+    ];
+    shader.pipeline_buffer_sizes(if depth.writes_color() {
+        &stages
+    } else {
+        &stages[..1]
+    })
 }
 
 #[cfg(test)]
@@ -234,14 +306,28 @@ mod depth_tests {
                 vertex_buffers: vec![],
                 target: ColorFormat::Rgba8,
             };
+            let writer_desc = crate::ShadowPipelineDesc {
+                shader: shader.clone(),
+                groups: vec![],
+                vertex_entry: "vs".into(),
+                vertex_buffers: vec![],
+                constant_bias: 1,
+                slope_bias: 1.0,
+            };
+            let shadow = gpu.create_shadow_pipeline(writer_desc.clone()).await?;
+            let mut other_bias = writer_desc.clone();
+            other_bias.slope_bias = 0.5;
+            assert_ne!(shadow, gpu.create_shadow_pipeline(other_bias).await?);
             let plain = gpu.create_render_pipeline(desc.clone()).await?;
             let depth = DepthFormat::Depth32Float;
             let layered = gpu
                 .create_render_pipeline_with_depth(desc.clone(), depth)
                 .await?;
             assert_ne!(plain, layered);
+            assert_ne!(shadow, layered);
             gpu.replace_shader(&shader, &SOURCE.replace("0.5", "0.6"))
                 .await?;
+            assert_eq!(shadow, gpu.create_shadow_pipeline(writer_desc).await?);
             assert_eq!(plain, gpu.create_render_pipeline(desc.clone()).await?);
             assert_eq!(
                 layered,

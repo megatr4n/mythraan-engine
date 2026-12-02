@@ -86,6 +86,23 @@ impl RenderPipelineDesc {
     }
 }
 
+/// Vertex-only, forward-Z depth pipeline for opaque instanced casters.
+#[derive(Clone, Debug)]
+pub struct ShadowPipelineDesc {
+    /// WGSL vertex shader.
+    pub shader: ShaderHandle,
+    /// Bind group layouts in group order.
+    pub groups: Vec<BindGroupLayoutHandle>,
+    /// Name of the vertex entry point.
+    pub vertex_entry: String,
+    /// Vertex-rate mesh layouts.
+    pub vertex_buffers: Vec<VertexLayout>,
+    /// Positive constant offset pushes caster depth away from the light.
+    pub constant_bias: i32,
+    /// Finite raster bias proportional to the depth slope.
+    pub slope_bias: f32,
+}
+
 /// Descriptor for one compute entry point with explicit group layouts.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ComputePipelineDesc {
