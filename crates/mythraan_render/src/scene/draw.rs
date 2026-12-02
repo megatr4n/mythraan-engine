@@ -14,13 +14,15 @@ use mythraan_math::{
     glam::Mat4,
 };
 
+use super::shadow_resources::{LIGHT_BYTES, RESOLUTION, ShadowResources};
 use super::{
     ExtractionStats, INSTANCE_BYTES, SceneExtraction, SceneResources,
     gpu_data::{GLOBAL_BYTES, SceneGpu, make_group},
     graph::SceneGraph,
     upload::upload_range,
 };
-use crate::graph::TextureUse;
+use crate::{graph::TextureUse, shadow::ShadowFit};
+use mythraan_gpu::{ScenePasses, ShadowPass};
 
 /// Options for collecting and submitting a scene.
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +62,10 @@ pub struct SceneFrameStats {
     pub instance_upload_bytes: usize,
     /// Number of instanced draws submitted.
     pub batches: usize,
+    /// CPU time encoding the shadow writer.
+    pub shadow_encode: Duration,
+    /// Mesh groups submitted to the shadow writer.
+    pub shadow_draws: usize,
     /// A new plan has been compiled since the previous presented frame.
     pub plan_rebuilt: bool,
     /// Persistent render resources were created since the previous presented frame.
@@ -82,6 +88,10 @@ pub struct SceneRenderer {
     graph: Option<SceneGraph>,
     extraction: SceneExtraction,
     batches: Vec<IndexedBatch>,
+    camera_batches: usize,
+    shadow_distance: f64,
+    light_bytes: [u8; LIGHT_BYTES],
+    log_fit: bool,
     submitted: Vec<u8>,
     #[cfg(test)]
     check_readback: fn() -> Result<(), GpuError>,
@@ -111,6 +121,10 @@ impl SceneRenderer {
             graph: None,
             extraction: SceneExtraction::default(),
             batches: Vec::new(),
+            camera_batches: 0,
+            shadow_distance: 0.0,
+            light_bytes: [0; LIGHT_BYTES],
+            log_fit: false,
             submitted: Vec::new(),
             #[cfg(test)]
             check_readback: || Ok(()),
@@ -119,21 +133,47 @@ impl SceneRenderer {
         })
     }
 
+    /// Enables a required directional shadow map at the given camera-space distance.
+    pub async fn enable_shadows(&mut self, gpu: &mut Gpu, distance: f64) -> Result<(), GpuError> {
+        gpu.check_resource_scope(&self.gpu_data.ownership)?;
+        if !distance.is_finite() || distance <= 0.1 || distance > f32::MAX as f64 {
+            return Err(GpuError::InvalidDescriptor("invalid shadow distance"));
+        }
+        if self.gpu_data.shadow.is_none() {
+            self.gpu_data.shadow =
+                Some(ShadowResources::new(gpu, &self.gpu_data, self.color).await?);
+            self.graph = None;
+            self.created = true;
+        }
+        self.shadow_distance = distance;
+        self.log_fit = true;
+        Ok(())
+    }
+
     async fn prepare_capacity(
         &mut self,
         gpu: &mut Gpu,
         world: &World,
     ) -> Result<Option<ObjectTable>, GpuError> {
         let required = self.extraction.required_capacity(world).max(1);
-        let bytes = required
+        let entries = if self.gpu_data.shadow.is_some() {
+            self.extraction.ensure_shadow_capacity(required)?;
+            required.checked_mul(2).ok_or(GpuError::InvalidDescriptor(
+                "shadow instance capacity overflow",
+            ))?
+        } else {
+            required
+        };
+        let bytes = entries
             .checked_mul(INSTANCE_BYTES)
             .ok_or(GpuError::InvalidDescriptor(
                 "scene instance capacity overflow",
             ))?;
-        if self
-            .table
-            .as_ref()
-            .is_some_and(|table| table.bytes >= bytes)
+        if self.graph.is_some()
+            && self
+                .table
+                .as_ref()
+                .is_some_and(|table| table.bytes >= bytes)
         {
             return Ok(None);
         }
@@ -144,12 +184,12 @@ impl SceneRenderer {
         }
         self.extraction.ensure_capacity(required)?;
         self.batches
-            .try_reserve_exact(required.saturating_sub(self.batches.len()))
+            .try_reserve_exact(entries.saturating_sub(self.batches.len()))
             .map_err(allocation_error)?;
         self.submitted
             .try_reserve_exact(bytes.saturating_sub(self.submitted.len()))
             .map_err(allocation_error)?;
-        gpu.grow_frame_uploads((bytes + GLOBAL_BYTES) as u64)
+        gpu.grow_frame_uploads((bytes + GLOBAL_BYTES + LIGHT_BYTES) as u64)
             .await?;
         let mut ownership = gpu.resource_scope()?;
         let buffer = gpu.create_graphics_storage_buffer(bytes as u64).await?;
@@ -218,14 +258,54 @@ impl SceneRenderer {
             self.submitted.clear();
         }
         let started = Instant::now();
-        let mut stats = self.extraction.collect(
-            world,
-            &self.resources,
-            frustum.as_ref(),
-            options.stable_instance_order || options.partial_uploads,
-        )?;
+        let stable = options.stable_instance_order || options.partial_uploads;
+        let mut stats = if self.gpu_data.shadow.is_some() {
+            let light = crate::cube_lighting::light_uniforms()[0];
+            let mut fit = ShadowFit::new(
+                camera,
+                f64::from(width) / f64::from(height),
+                self.shadow_distance,
+                mythraan_math::glam::DVec3::new(light[0].into(), light[1].into(), light[2].into()),
+                RESOLUTION,
+            )
+            .ok_or(GpuError::InvalidDescriptor("invalid shadow fit"))?;
+            let stats = self.extraction.collect_with_light(
+                world,
+                &self.resources,
+                frustum.as_ref(),
+                stable,
+                &mut fit,
+            )?;
+            for (bytes, value) in self.light_bytes.as_chunks_mut::<4>().0.iter_mut().zip(
+                fit.matrix().to_cols_array().into_iter().chain([
+                    1.0 / RESOLUTION as f32,
+                    fit.texel as f32,
+                    0.25,
+                    self.shadow_distance as f32,
+                ]),
+            ) {
+                *bytes = value.to_le_bytes();
+            }
+            if self.log_fit {
+                eprintln!(
+                    "shadow_radius_m={} shadow_half_width_m={} shadow_texel_m={} shadow_distance_m={} shadow_casters={}",
+                    fit.radius, fit.half_width, fit.texel, self.shadow_distance, stats.casters
+                );
+                self.log_fit = false;
+            }
+            stats
+        } else {
+            self.extraction
+                .collect(world, &self.resources, frustum.as_ref(), stable)?
+        };
         self.batches.clear();
-        for batch in self.extraction.batches() {
+        self.camera_batches = self.extraction.batches().len();
+        for batch in self
+            .extraction
+            .batches()
+            .iter()
+            .chain(self.extraction.shadow_batches())
+        {
             let mesh = self
                 .gpu_data
                 .meshes
@@ -266,7 +346,9 @@ impl SceneRenderer {
                 .ok_or(GpuError::InvalidDescriptor("missing scene table"))?,
             gpu_data: &self.gpu_data,
             extraction: &self.extraction,
-            batches: &self.batches,
+            batches: &self.batches[..self.camera_batches],
+            casters: &self.batches[self.camera_batches..],
+            light_bytes: &self.light_bytes,
         };
         Ok((draw, &mut self.submitted))
     }
@@ -289,10 +371,10 @@ impl SceneRenderer {
         let range = draw.upload_range(options.partial_uploads, snapshot);
         let comparison = start.elapsed();
         let upload_bytes = range.len();
-        let packet = draw.packet(&globals, range, extraction.visible)?;
+        let packet = draw.packet(&globals, range, extraction.visible + extraction.casters)?;
         let mut snapshot_time = Duration::ZERO;
         let (status, timing, encoding) =
-            gpu.draw_indexed_scene_on_submit(surface, packet, options.measure_completion, || {
+            gpu.draw_scene_passes_on_submit(surface, packet, options.measure_completion, || {
                 let start = Instant::now();
                 draw.remember_upload(options.partial_uploads, snapshot);
                 snapshot_time = start.elapsed();
@@ -301,7 +383,9 @@ impl SceneRenderer {
             extraction,
             upload: comparison + encoding.upload + snapshot_time,
             encode: encoding.encode,
-            batches: self.batches.len(),
+            batches: self.camera_batches,
+            shadow_draws: self.batches.len() - self.camera_batches,
+            shadow_encode: encoding.shadow_encode,
             instance_upload_bytes: upload_bytes,
             ..SceneFrameStats::default()
         };
@@ -329,10 +413,10 @@ impl SceneRenderer {
         let packet = draw.packet(
             &globals,
             draw.upload_range(options.partial_uploads, snapshot),
-            stats.visible,
+            stats.visible + stats.casters,
         )?;
         let pixels = gpu
-            .capture_indexed_scene_rgba8_on_submit(target, packet, || {
+            .capture_scene_passes_rgba8_on_submit(target, packet, || {
                 draw.remember_upload(options.partial_uploads, snapshot);
             })
             .await?;
@@ -348,6 +432,8 @@ struct SceneDraw<'a> {
     gpu_data: &'a SceneGpu,
     extraction: &'a SceneExtraction,
     batches: &'a [IndexedBatch],
+    casters: &'a [IndexedBatch],
+    light_bytes: &'a [u8],
 }
 
 impl SceneDraw<'_> {
@@ -372,48 +458,79 @@ impl SceneDraw<'_> {
         globals: &'a [u8],
         upload: Range<usize>,
         count: usize,
-    ) -> Result<IndexedScene<'a>, GpuError> {
+    ) -> Result<ScenePasses<'a>, GpuError> {
         let error = GpuError::InvalidDescriptor("invalid opaque scene pass");
-        let mut scratch = [None];
-        self.graph.plan.encode_into(
-            &mut scratch,
-            GpuError::InvalidDescriptor("scene requires one opaque pass"),
-            |pass| {
-                if pass.name != "instanced opaque scene" {
-                    return Err(GpuError::InvalidDescriptor("invalid opaque scene pass"));
-                }
-                let instance_upload =
-                    if upload.is_empty() {
-                        None
-                    } else {
-                        Some(BufferUpload {
-                            buffer: &self.table.buffer,
-                            offset: upload.start as u64,
-                            bytes: self.extraction.bytes().get(upload.clone()).ok_or(
-                                GpuError::InvalidDescriptor("invalid instance upload range"),
-                            )?,
-                        })
-                    };
-                Ok(Some(IndexedScene {
-                    pipeline: &self.gpu_data.pipeline,
-                    frame: &self.gpu_data.frame,
-                    objects: &self.table.group,
-                    depth: &self.graph.depth,
-                    clear: [0.040, 0.054, 0.070, 1.0],
-                    frame_upload: BufferUpload {
-                        buffer: &self.gpu_data.globals,
+        let mut writer = None;
+        let mut main = None;
+        self.graph.plan.visit(|_, pass| {
+            if pass.name == "directional shadow" {
+                let shadow = self
+                    .gpu_data
+                    .shadow
+                    .as_ref()
+                    .ok_or(GpuError::InvalidDescriptor("missing shadow resources"))?;
+                writer = Some(ShadowPass {
+                    pipeline: &shadow.writer,
+                    map: &shadow.map,
+                    light: &shadow.writer_group,
+                    empty: &shadow.empty,
+                    upload: BufferUpload {
+                        buffer: &shadow.uniform,
                         offset: 0,
-                        bytes: globals,
+                        bytes: self.light_bytes,
                     },
-                    instance_upload,
-                    instance_count: u32::try_from(count)
-                        .map_err(|_| GpuError::InvalidDescriptor("too many scene instances"))?,
-                    batches: self.batches,
-                }))
-            },
-        )?;
-        let [packet] = scratch;
-        packet.ok_or(error)
+                    batches: self.casters,
+                });
+                return Ok(());
+            }
+            if pass.name != "instanced opaque scene"
+                || writer.is_some() != self.gpu_data.shadow.is_some()
+            {
+                return Err(GpuError::InvalidDescriptor("invalid scene pass order"));
+            }
+            let instance_upload = if upload.is_empty() {
+                None
+            } else {
+                Some(BufferUpload {
+                    buffer: &self.table.buffer,
+                    offset: upload.start as u64,
+                    bytes: self
+                        .extraction
+                        .bytes()
+                        .get(upload.clone())
+                        .ok_or(GpuError::InvalidDescriptor("invalid instance upload range"))?,
+                })
+            };
+            main = Some(IndexedScene {
+                pipeline: self
+                    .gpu_data
+                    .shadow
+                    .as_ref()
+                    .map_or(&self.gpu_data.pipeline, |s| &s.reader),
+                frame: self
+                    .gpu_data
+                    .shadow
+                    .as_ref()
+                    .map_or(&self.gpu_data.frame, |s| &s.reader_group),
+                objects: &self.table.group,
+                depth: &self.graph.depth,
+                clear: [0.040, 0.054, 0.070, 1.0],
+                frame_upload: BufferUpload {
+                    buffer: &self.gpu_data.globals,
+                    offset: 0,
+                    bytes: globals,
+                },
+                instance_upload,
+                instance_count: u32::try_from(count)
+                    .map_err(|_| GpuError::InvalidDescriptor("too many scene instances"))?,
+                batches: self.batches,
+            });
+            Ok(())
+        })?;
+        Ok(ScenePasses {
+            shadow: writer,
+            main: main.ok_or(error)?,
+        })
     }
 }
 

@@ -423,6 +423,8 @@ mod tests {
                 encode: Duration::from_nanos(11),
                 instance_upload_bytes: 112,
                 batches: 2,
+                shadow_encode: Duration::ZERO,
+                shadow_draws: 0,
                 plan_rebuilt: true,
                 resources_created: false,
             },

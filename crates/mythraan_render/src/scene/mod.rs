@@ -6,6 +6,7 @@ mod extract;
 mod gpu_data;
 mod graph;
 mod instances;
+mod shadow_resources;
 mod upload;
 
 pub use components::{Material, MaterialRef, Mesh, MeshRef, SceneResources};

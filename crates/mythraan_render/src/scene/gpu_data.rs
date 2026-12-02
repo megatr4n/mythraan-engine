@@ -17,6 +17,8 @@ pub(super) struct GpuMesh {
 }
 
 pub(super) struct SceneGpu {
+    pub(super) shadow: Option<super::shadow_resources::ShadowResources>,
+    pub(super) material_layout: BindGroupLayoutHandle,
     pub(super) meshes: Vec<Option<GpuMesh>>,
     pub(super) materials: Vec<Option<BindGroupHandle>>,
     pub(super) globals: BufferHandle,
@@ -144,6 +146,8 @@ impl SceneGpu {
             }
         }
         Ok(Self {
+            shadow: None,
+            material_layout: uniform_layout,
             meshes,
             materials,
             globals,

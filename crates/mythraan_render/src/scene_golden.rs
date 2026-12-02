@@ -4,7 +4,7 @@ use mythraan_math::{aabb::Aabb, camera::Camera, glam::Vec3, transform::Transform
 use super::*;
 use crate::scene::{Material, Mesh, SceneOptions, SceneRenderer, SceneResources};
 
-async fn render_scene() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+async fn render_scene(shadows: bool) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut catalog = SceneResources::default();
     let ground_mesh = catalog.insert_mesh(ground());
     let cube_mesh = Mesh::unit_cube();
@@ -67,6 +67,9 @@ async fn render_scene() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     }
     world.propagate_transforms()?;
 
+    if shadows {
+        renderer.enable_shadows(&mut gpu, 12.0).await?;
+    }
     let (culled, stats) = renderer
         .capture(
             &mut gpu,
@@ -184,7 +187,7 @@ fn ground() -> Mesh {
 #[ignore = "requires a native Metal adapter"]
 fn instanced_scene_preserves_pixels_when_culling_offscreen_objects()
 -> Result<(), Box<dyn std::error::Error>> {
-    let _ = block_on(render_scene())?;
+    let _ = block_on(render_scene(false))?;
     Ok(())
 }
 
@@ -198,7 +201,7 @@ fn generate_instanced_scene_reference() -> Result<(), Box<dyn std::error::Error>
     if !valid_revision(&stamp) {
         return Err(io::Error::other("expected a full reference revision").into());
     }
-    let image = block_on(render_scene())?;
+    let image = block_on(render_scene(false))?;
     fs::write(dir.join("scene.pam"), pam(&image))?;
     fs::write(
         dir.join("scene.meta"),
@@ -222,7 +225,7 @@ fn instanced_scene_matches_golden() -> Result<(), Box<dyn std::error::Error>> {
     let expected = reference
         .strip_prefix(HEADER)
         .ok_or_else(|| io::Error::other("unexpected R5 PAM header"))?;
-    let pixels = block_on(render_scene())?;
+    let pixels = block_on(render_scene(false))?;
     compare_pixels(expected, &pixels, "instanced-grid-r5")?;
     Ok(())
 }
@@ -312,4 +315,32 @@ fn rotated_nonuniform_scene_normal_matches_analytic_pixel() -> Result<(), Box<dy
         );
         Ok(())
     })
+}
+
+#[test]
+#[ignore = "requires native Metal and the owner's external preview directory"]
+fn generate_directional_shadow_reference() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::var("MYTHRAAN_R6_PREVIEW")?;
+    let dir = Path::new(&dir);
+    outside_checkout(dir)?;
+    let image = block_on(render_scene(true))?;
+    let control = block_on(render_scene(false))?;
+    let old = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/r5/scene.pam"))?;
+    compare_pixels(
+        old.strip_prefix(HEADER)
+            .ok_or_else(|| io::Error::other("invalid R5 header"))?,
+        &control,
+        "r6-unshadowed",
+    )?;
+    let darkened = image
+        .chunks_exact(4)
+        .zip(control.chunks_exact(4))
+        .filter(|(a, b)| b[0].saturating_sub(a[0]) > 15)
+        .count();
+    assert!(
+        darkened > 12,
+        "missing cast shadow ({darkened} darker pixels)"
+    );
+    fs::write(dir.join("scene.pam"), pam(&image))?;
+    Ok(())
 }

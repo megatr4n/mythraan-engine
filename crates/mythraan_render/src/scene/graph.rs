@@ -33,10 +33,17 @@ impl SceneGraph {
             .map(|mesh| (mesh.vertex_bytes, u64::from(mesh.index_count) * 2));
         let materials = catalog.materials.iter().flatten().count();
         let invalid = |_| GpuError::InvalidDescriptor("invalid instance graph");
-        let (mut graph, operation) =
+        let (mut graph, mut operation) =
             Self::declare(meshes, materials, object_bytes, color, output).map_err(invalid)?;
+        let writer = catalog
+            .shadow
+            .as_ref()
+            .map(|_| Self::add_shadow(&mut graph, &mut operation));
         graph.add_pass(operation.clone());
-        let plan = Self::compile(&graph, &operation, size).map_err(invalid)?;
+        if let Some(pass) = &writer {
+            graph.add_pass(pass.clone());
+        }
+        let plan = Self::compile(&graph, &operation, writer.as_ref(), size).map_err(invalid)?;
         let mut ownership = gpu.resource_scope()?;
         let depth = gpu.create_depth_texture(size, DepthFormat::Depth32Float)?;
         ownership.track(ScopedResource::DepthTexture(depth.clone()));
@@ -49,14 +56,70 @@ impl SceneGraph {
         })
     }
 
-    fn compile(graph: &Graph, operation: &Pass, size: [u32; 2]) -> Result<Plan, GraphError> {
+    fn add_shadow(graph: &mut Graph, main: &mut Pass) -> Pass {
+        let map = graph.texture(
+            "directional shadow",
+            Origin::Transient,
+            TextureDesc {
+                extent: Extent::Fixed([super::shadow_resources::RESOLUTION; 2]),
+                format: Format::Depth(DepthFormat::Depth32Float),
+                samples: 1,
+                usage: TextureUse::DEPTH.also(TextureUse::SAMPLED),
+            },
+        );
+        let light = Access::Buffer(
+            graph.buffer(
+                "light projection",
+                Origin::Input,
+                BufferDesc {
+                    bytes: 80,
+                    usage: BufferUse::UNIFORM.also(BufferUse::COPY_DST),
+                },
+            ),
+            BufferUse::UNIFORM,
+        );
+        let mut reads: Vec<_> = main
+            .reads
+            .iter()
+            .copied()
+            .filter(|a| {
+                matches!(
+                    a,
+                    Access::Buffer(_, BufferUse::STORAGE | BufferUse::VERTEX | BufferUse::INDEX)
+                )
+            })
+            .collect();
+        reads.push(light);
+        main.reads
+            .extend([light, Access::Texture(map, TextureUse::SAMPLED)]);
+        Pass {
+            name: "directional shadow",
+            reads,
+            writes: vec![Write {
+                access: Access::Texture(map, TextureUse::DEPTH),
+                load: false,
+                store: Store::Keep,
+            }],
+        }
+    }
+
+    fn compile(
+        graph: &Graph,
+        operation: &Pass,
+        writer: Option<&Pass>,
+        size: [u32; 2],
+    ) -> Result<Plan, GraphError> {
         let plan = graph.compile(size)?;
         let mismatch = || GraphError::InvalidOperation(operation.name);
-        plan.encode_into(&mut [()], mismatch(), |pass| {
-            // Draws select a subset of this catalog and always bind the
-            // shared uniforms, instance table and attachments as declared.
-            (pass == operation).then_some(()).ok_or_else(mismatch)
+        let mut expected = writer.into_iter().chain(std::iter::once(operation));
+        plan.visit(|_, pass| {
+            (Some(pass) == expected.next())
+                .then_some(())
+                .ok_or_else(mismatch)
         })?;
+        if expected.next().is_some() {
+            return Err(mismatch());
+        }
         Ok(plan)
     }
 
@@ -153,7 +216,7 @@ mod tests {
         mismatched.reads[2] = mismatched.reads[3];
         graph.add_pass(mismatched);
         assert!(matches!(
-            SceneGraph::compile(&graph, &operation, [64, 64]),
+            SceneGraph::compile(&graph, &operation, None, [64, 64]),
             Err(GraphError::InvalidOperation(_))
         ));
     }
