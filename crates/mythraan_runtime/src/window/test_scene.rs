@@ -11,6 +11,12 @@ use super::WindowError;
 /// Settings for the ground and cube-grid example.
 #[derive(Clone, Copy, Debug)]
 pub struct GridSettings {
+    /// Selects off, hard, or nine-tap directional shadows for an explicit benchmark.
+    pub shadows: Option<mythraan_render::scene::ShadowFilter>,
+    /// Select PCF where supported for interactive scene viewing.
+    pub automatic_shadows: bool,
+    /// Sample drained-queue shadow-only and empty submissions for diagnostics.
+    pub shadow_replay: bool,
     /// Object count including the ground.
     pub objects: usize,
     /// Use sixteen mesh/material pairs, counting the ground.
@@ -26,6 +32,9 @@ impl Default for GridSettings {
     fn default() -> Self {
         Self {
             objects: 100,
+            shadows: None,
+            automatic_shadows: true,
+            shadow_replay: false,
             mixed_batches: false,
             motion: false,
             partial_uploads: false,
@@ -129,7 +138,24 @@ impl TestScene {
         let eye = Vec3::new(0.60, 1.05, 0.90) * (span + 1.0);
         let camera = Camera::looking_at(eye, Vec3::ZERO, 3.0)
             .ok_or_else(|| WindowError::Scene("invalid grid camera".into()))?;
-        let scene = renderer.prepare_scene(resources).await?;
+        let mut scene = renderer.prepare_scene(resources).await?;
+        if settings.automatic_shadows || settings.shadows.is_some() {
+            // Maximum forward distance of the axis-aligned grid bounds, plus one metre.
+            let forward = camera.orientation() * Vec3::NEG_Z;
+            let half = (span + 2.0) * 0.5;
+            let distance = (Vec3::Y * 0.5 - eye).dot(forward)
+                + forward.abs().dot(Vec3::new(half, 0.5, half))
+                + 1.0;
+            if renderer
+                .enable_scene_shadows(&mut scene, f64::from(distance), settings.shadows.is_some())
+                .await?
+            {
+                if let Some(filter) = settings.shadows {
+                    scene.set_shadow_filter(filter, 1.5)?;
+                }
+                scene.measure_shadow_replay(settings.shadow_replay);
+            }
+        }
         eprintln!(
             "scene_objects={} camera_eye={:?} mixed_batches={}",
             settings.objects,

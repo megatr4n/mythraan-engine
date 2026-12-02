@@ -112,31 +112,7 @@ impl Gpu {
         timing.upload = start.elapsed();
         if let Some(shadow) = &passes.shadow {
             let started = Instant::now();
-            let view = self
-                .depths
-                .get(&shadow.map.0)
-                .ok_or(GpuError::InvalidHandle("depth texture"))?;
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Directional shadow"),
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            self.draw_batches(
-                &mut pass,
-                shadow.pipeline,
-                shadow.light,
-                scene,
-                shadow.batches,
-                Some(shadow.empty),
-            )?;
-            drop(pass);
+            self.encode_shadow(encoder, shadow, scene)?;
             timing.shadow_encode = started.elapsed();
         }
 
@@ -156,6 +132,71 @@ impl Gpu {
         staging.schedule_remap(encoder);
         timing.encode = start.elapsed();
         Ok(staging)
+    }
+
+    fn encode_shadow(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        shadow: &ShadowPass<'_>,
+        scene: &IndexedScene<'_>,
+    ) -> Result<(), GpuError> {
+        let view = self
+            .depths
+            .get(&shadow.map.0)
+            .ok_or(GpuError::InvalidHandle("depth texture"))?;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Directional shadow"),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        self.draw_batches(
+            &mut pass,
+            shadow.pipeline,
+            shadow.light,
+            scene,
+            shadow.batches,
+            Some(shadow.empty),
+        )?;
+        drop(pass);
+        Ok(())
+    }
+
+    /// Replays an already submitted shadow pass with resident uniforms and instances.
+    /// Returns empty and writer submit-to-completion intervals, including driver latency.
+    /// Each sample starts with a drained queue. Command encoding and retirement are excluded.
+    pub fn measure_shadow_pass(
+        &mut self,
+        passes: &ScenePasses<'_>,
+    ) -> Result<[Duration; 2], GpuError> {
+        self.check_status()?;
+        let shadow = passes.shadow.as_ref().ok_or(GpuError::InvalidDescriptor(
+            "shadow diagnostic requires a writer",
+        ))?;
+        self.wait_idle()?;
+        let mut times = [Duration::ZERO; 2];
+        for (writer, elapsed) in [false, true].into_iter().zip(&mut times) {
+            let serial = self.prepare_submission()?;
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            if writer {
+                self.encode_shadow(&mut encoder, shadow, &passes.main)?;
+            }
+            let command = encoder.finish();
+            let start = Instant::now();
+            let index = self.queue.submit([command]);
+            self.submissions.record(serial, index.clone());
+            self.wait_for_submission(index)?;
+            *elapsed = start.elapsed();
+            self.submissions.finish_all();
+            self.collect_retired();
+        }
+        Ok(times)
     }
 
     fn draw_batches(

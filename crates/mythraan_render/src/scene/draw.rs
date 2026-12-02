@@ -73,6 +73,8 @@ pub struct SceneFrameStats {
     pub batches: usize,
     /// CPU time encoding the shadow writer.
     pub shadow_encode: Duration,
+    /// Empty submission and shadow-only completion interval from optional serialized replay.
+    pub shadow_completion: Option<[Duration; 2]>,
     /// Mesh groups submitted to the shadow writer.
     pub shadow_draws: usize,
     /// A new plan has been compiled since the previous presented frame.
@@ -101,6 +103,7 @@ pub struct SceneRenderer {
     shadow_distance: f64,
     light_bytes: [u8; LIGHT_BYTES],
     log_fit: bool,
+    replay_shadow: bool,
     filter: ShadowFilter,
     normal_offset: f32,
     submitted: Vec<u8>,
@@ -136,6 +139,7 @@ impl SceneRenderer {
             shadow_distance: 0.0,
             light_bytes: [0; LIGHT_BYTES],
             log_fit: false,
+            replay_shadow: false,
             filter: ShadowFilter::Pcf,
             normal_offset: 1.5,
             submitted: Vec::new(),
@@ -177,6 +181,11 @@ impl SceneRenderer {
         self.filter = filter;
         self.normal_offset = normal_offset;
         Ok(())
+    }
+
+    /// Enables separate empty and shadow-only completion samples after a presented frame.
+    pub fn measure_shadow_replay(&mut self, enabled: bool) {
+        self.replay_shadow = enabled;
     }
 
     async fn prepare_capacity(
@@ -289,6 +298,7 @@ impl SceneRenderer {
         let started = Instant::now();
         let stable = options.stable_instance_order || options.partial_uploads;
         let mut stats = if self.gpu_data.shadow.is_some() {
+            let fit_started = Instant::now();
             let light = crate::cube_lighting::light_uniforms()[0];
             let mut fit = ShadowFit::new(
                 camera,
@@ -298,13 +308,15 @@ impl SceneRenderer {
                 RESOLUTION,
             )
             .ok_or(GpuError::InvalidDescriptor("invalid shadow fit"))?;
-            let stats = self.extraction.collect_with_light(
+            let fit_elapsed = fit_started.elapsed();
+            let mut stats = self.extraction.collect_with_light(
                 world,
                 &self.resources,
                 frustum.as_ref(),
                 stable,
                 &mut fit,
             )?;
+            let projection_started = Instant::now();
             for (bytes, value) in self.light_bytes.as_chunks_mut::<4>().0.iter_mut().zip(
                 fit.matrix().to_cols_array().into_iter().chain([
                     if self.filter == ShadowFilter::Pcf {
@@ -319,10 +331,18 @@ impl SceneRenderer {
             ) {
                 *bytes = value.to_le_bytes();
             }
+            stats.shadow_collect += fit_elapsed + projection_started.elapsed();
             if self.log_fit {
                 eprintln!(
-                    "shadow_radius_m={} shadow_half_width_m={} shadow_texel_m={} shadow_distance_m={} shadow_casters={}",
-                    fit.radius, fit.half_width, fit.texel, self.shadow_distance, stats.casters
+                    "shadow_radius_m={} shadow_half_width_m={} shadow_texel_m={} shadow_distance_m={} shadow_casters={} shadow_resolution={} shadow_filter={:?} shadow_normal_bias_texels={}",
+                    fit.radius,
+                    fit.half_width,
+                    fit.texel,
+                    self.shadow_distance,
+                    stats.casters,
+                    RESOLUTION,
+                    self.filter,
+                    self.normal_offset
                 );
                 self.log_fit = false;
             }
@@ -399,6 +419,7 @@ impl SceneRenderer {
         let (globals, extraction) = self
             .prepare(gpu, world, extent, camera, TextureUse::PRESENT, options)
             .await?;
+        let replay = self.replay_shadow && self.gpu_data.shadow.is_some();
         let (draw, snapshot) = self.draw_parts()?;
         let start = Instant::now();
         let range = draw.upload_range(options.partial_uploads, snapshot);
@@ -412,10 +433,19 @@ impl SceneRenderer {
                 draw.remember_upload(options.partial_uploads, snapshot);
                 snapshot_time = start.elapsed();
             })?;
+        let shadow_completion = if replay
+            && matches!(status, FrameStatus::Presented | FrameStatus::Suboptimal)
+        {
+            let replay = draw.packet(&globals, 0..0, extraction.visible + extraction.casters)?;
+            Some(gpu.measure_shadow_pass(&replay)?)
+        } else {
+            None
+        };
         let mut stats = SceneFrameStats {
             extraction,
             upload: comparison + encoding.upload + snapshot_time,
             encode: encoding.encode,
+            shadow_completion,
             batches: self.camera_batches,
             shadow_draws: self.batches.len() - self.camera_batches,
             shadow_encode: encoding.shadow_encode,

@@ -14,6 +14,8 @@ fn main() -> std::process::ExitCode {
     let mut cube = false;
     let mut cube_debug = false;
     let mut scene = None;
+    let mut shadows = None;
+    let mut shadow_replay = false;
     let mut mixed_batches = false;
     let mut motion = false;
     let mut partial_uploads = false;
@@ -42,6 +44,17 @@ fn main() -> std::process::ExitCode {
                 };
                 scene = Some(count);
             }
+            Some("--shadow-replay") => shadow_replay = true,
+            Some("--scene-shadows") => {
+                shadows = match arguments.next().as_deref().and_then(|s| s.to_str()) {
+                    Some("hard") => Some(mythraan_render::scene::ShadowFilter::Hard),
+                    Some("pcf") => Some(mythraan_render::scene::ShadowFilter::Pcf),
+                    _ => {
+                        eprintln!("--scene-shadows requires hard or pcf");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             Some("--scene-mixed") => mixed_batches = true,
             Some("--scene-motion") => motion = true,
             // Hidden experiment used by the paired motion baseline.
@@ -58,7 +71,7 @@ fn main() -> std::process::ExitCode {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: empty_frame [--triangle | --cube | --cube-debug | --scene COUNT [--scene-mixed] [--scene-motion]] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
+                    "Usage: empty_frame [--triangle | --cube | --cube-debug | --scene COUNT [--scene-mixed] [--scene-motion] [--scene-shadows hard|pcf]] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
                 );
                 #[cfg(feature = "shader-hot-reload")]
                 println!(
@@ -85,7 +98,7 @@ fn main() -> std::process::ExitCode {
     let watched = shader_directory.is_some();
     #[cfg(not(feature = "shader-hot-reload"))]
     let watched = false;
-    if ((mixed_batches || motion || partial_uploads) && scene.is_none())
+    if ((mixed_batches || motion || partial_uploads || shadows.is_some()) && scene.is_none())
         || (watched && scene.is_some())
     {
         eprintln!("Grid options require --scene. A shader watcher supports the single-mesh demos.");
@@ -97,6 +110,9 @@ fn main() -> std::process::ExitCode {
             measurements,
             mythraan_runtime::GridSettings {
                 objects,
+                shadows,
+                shadow_replay,
+                automatic_shadows: !settings.benchmark,
                 mixed_batches,
                 motion,
                 partial_uploads,

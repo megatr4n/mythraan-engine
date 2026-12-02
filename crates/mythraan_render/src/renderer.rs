@@ -234,6 +234,24 @@ impl<W: WindowHandle> Renderer<W> {
         SceneRenderer::new(&mut self.gpu, resources, format).await
     }
 
+    /// Enables directional shadows for a grid. A required mode reports unavailable hardware.
+    /// Automatic selection keeps the unshadowed scene on devices lacking the format or sampler.
+    pub async fn enable_scene_shadows(
+        &mut self,
+        scene: &mut SceneRenderer,
+        distance: f64,
+        required: bool,
+    ) -> Result<bool, GpuError> {
+        match scene.enable_shadows(&mut self.gpu, distance).await {
+            Ok(()) => Ok(true),
+            Err(GpuError::Unsupported(reason)) if !required => {
+                eprintln!("directional shadows unavailable: {reason}");
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Collects and presents an instanced scene with CPU and GPU timing.
     pub async fn draw_scene_timed(
         &mut self,

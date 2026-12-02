@@ -540,36 +540,33 @@ fn depth_only_writer_is_visible_to_fragment_comparisons() -> Result<(), GpuError
             bytes: &[0; 4],
         };
         gpu.grow_frame_uploads(8).await?;
-        let main = IndexedScene {
-            pipeline: &reader,
-            frame: &reader_group,
-            objects: &empty,
-            depth: &depth,
-            clear: [0.; 4],
-            frame_upload: upload(),
-            instance_upload: None,
-            instance_count: 1,
-            batches: &batches,
-        };
-        let shadow = ShadowPass {
-            pipeline: &writer,
-            map: &map,
-            light: &empty,
-            empty: &empty,
-            upload: upload(),
-            batches: &batches,
+        let scene = || ScenePasses {
+            main: IndexedScene {
+                pipeline: &reader,
+                frame: &reader_group,
+                objects: &empty,
+                depth: &depth,
+                clear: [0.; 4],
+                frame_upload: upload(),
+                instance_upload: None,
+                instance_count: 1,
+                batches: &batches,
+            },
+            shadow: Some(ShadowPass {
+                pipeline: &writer,
+                map: &map,
+                light: &empty,
+                empty: &empty,
+                upload: upload(),
+                batches: &batches,
+            }),
         };
         let pixels = gpu
-            .capture_scene_passes_rgba8_on_submit(
-                &target,
-                ScenePasses {
-                    main,
-                    shadow: Some(shadow),
-                },
-                || {},
-            )
+            .capture_scene_passes_rgba8_on_submit(&target, scene(), || {})
             .await?;
         assert_eq!(pixels, [255, 0, 0, 255].repeat(64));
+        let [empty_elapsed, writer_elapsed] = gpu.measure_shadow_pass(&scene())?;
+        assert!(!empty_elapsed.is_zero() && !writer_elapsed.is_zero());
         Ok(())
     })
 }

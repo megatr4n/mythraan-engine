@@ -46,7 +46,7 @@ pub struct ExtractionStats {
     pub pack: Duration,
     /// Time grouping visible instances by sorting.
     pub sort: Duration,
-    /// CPU time selecting and grouping shadow casters.
+    /// CPU time fitting the light volume and preparing the shadow caster range.
     pub shadow_collect: Duration,
     /// Instances in the appended shadow range.
     pub casters: usize,

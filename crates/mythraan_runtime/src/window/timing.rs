@@ -170,7 +170,7 @@ struct TraceRow {
     scene: Option<SceneTrace>,
 }
 
-const SCENE_CSV_COLUMNS: [&str; 21] = [
+const SCENE_CSV_COLUMNS: [&str; 27] = [
     "ecs_extract_ns",
     "ecs_update_ns",
     "changed_scan_ns",
@@ -192,6 +192,12 @@ const SCENE_CSV_COLUMNS: [&str; 21] = [
     "pack_ns",
     "system_ns",
     "propagate_ns",
+    "shadow_collect_ns",
+    "shadow_encode_ns",
+    "shadow_casters",
+    "shadow_draws",
+    "empty_completion_ns",
+    "shadow_completion_ns",
 ];
 
 impl Trace {
@@ -259,6 +265,16 @@ impl Trace {
                     extraction.pack.as_nanos(),
                     scene.motion.system.as_nanos(),
                     scene.motion.propagate.as_nanos(),
+                    extraction.shadow_collect.as_nanos(),
+                    stats.shadow_encode.as_nanos(),
+                    extraction.casters as u128,
+                    stats.shadow_draws as u128,
+                    stats
+                        .shadow_completion
+                        .map_or(0, |times| times[0].as_nanos()),
+                    stats
+                        .shadow_completion
+                        .map_or(0, |times| times[1].as_nanos()),
                 ];
                 for value in values {
                     write!(output, ",{value}")?;
@@ -393,11 +409,11 @@ mod tests {
         assert_eq!(
             String::from_utf8(csv).unwrap(),
             concat!(
-                "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns,gpu_completion_ns,shader_reload_ns,shader_reload_status,ecs_extract_ns,ecs_update_ns,changed_scan_ns,changed,collect_ns,sort_ns,encode_ns,upload_ns,objects,visible,batches,instance_upload_bytes,plan_rebuilt,resources_created,render_setup_event,bounds_ns,cull_ns,normal_ns,pack_ns,system_ns,propagate_ns\n",
-                "1,13,1,2,3,,,,,,,,,,,,,,,,,,,,,,,,\n",
-                "2,13,1,2,3,,7,ok,,,,,,,,,,,,,,,,,,,,,\n",
-                "3,13,1,2,3,,11,rejected,,,,,,,,,,,,,,,,,,,,,\n",
-                "4,13,1,2,3,,,,,,,,,,,,,,,,,,,,,,,,\n",
+                "elapsed_ns,cpu_ns,drawable_wait_ns,prepare_ns,submit_present_ns,gpu_completion_ns,shader_reload_ns,shader_reload_status,ecs_extract_ns,ecs_update_ns,changed_scan_ns,changed,collect_ns,sort_ns,encode_ns,upload_ns,objects,visible,batches,instance_upload_bytes,plan_rebuilt,resources_created,render_setup_event,bounds_ns,cull_ns,normal_ns,pack_ns,system_ns,propagate_ns,shadow_collect_ns,shadow_encode_ns,shadow_casters,shadow_draws,empty_completion_ns,shadow_completion_ns\n",
+                "1,13,1,2,3,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\n",
+                "2,13,1,2,3,,7,ok,,,,,,,,,,,,,,,,,,,,,,,,,,,\n",
+                "3,13,1,2,3,,11,rejected,,,,,,,,,,,,,,,,,,,,,,,,,,,\n",
+                "4,13,1,2,3,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\n",
             ),
         );
     }
@@ -415,6 +431,8 @@ mod tests {
                     cull: Duration::from_nanos(22),
                     normal: Duration::from_nanos(23),
                     pack: Duration::from_nanos(24),
+                    shadow_collect: Duration::from_nanos(31),
+                    casters: 9,
                     objects: 10,
                     visible: 8,
                     ..Default::default()
@@ -423,8 +441,9 @@ mod tests {
                 encode: Duration::from_nanos(11),
                 instance_upload_bytes: 112,
                 batches: 2,
-                shadow_encode: Duration::ZERO,
-                shadow_draws: 0,
+                shadow_encode: Duration::from_nanos(32),
+                shadow_draws: 3,
+                shadow_completion: Some([Duration::from_nanos(4), Duration::from_nanos(8)]),
                 plan_rebuilt: true,
                 resources_created: false,
             },
@@ -465,9 +484,9 @@ mod tests {
         let csv = String::from_utf8(csv).unwrap();
         let mut lines = csv.lines();
         let columns: Vec<_> = lines.next().unwrap().split(',').collect();
-        assert_eq!(columns.len(), 29);
+        assert_eq!(columns.len(), 35);
         assert_eq!(
-            &columns[23..],
+            &columns[23..29],
             [
                 "bounds_ns",
                 "cull_ns",
@@ -479,15 +498,17 @@ mod tests {
         );
         assert_eq!(
             lines.next(),
-            Some("0,44,3,2,1,,,,5,13,19,1,17,7,11,9,10,8,2,112,1,0,1,21,22,23,24,3,8")
+            Some(
+                "0,44,3,2,1,,,,5,13,19,1,17,7,11,9,10,8,2,112,1,0,1,21,22,23,24,3,8,31,32,9,3,4,8"
+            )
         );
         let inactive = lines.next().unwrap().split(',').collect::<Vec<_>>();
         assert_eq!(inactive[0], "1");
-        assert_eq!(&inactive[23..], &["0"; 6]);
+        assert_eq!(&inactive[23..], &["0"; 12]);
         let non_scene = lines.next().unwrap().split(',').collect::<Vec<_>>();
         assert_eq!(non_scene[0], "2");
-        assert_eq!(non_scene.len(), 29);
-        assert_eq!(&non_scene[23..], &[""; 6]);
+        assert_eq!(non_scene.len(), 35);
+        assert_eq!(&non_scene[23..], &[""; 12]);
         assert!(lines.next().is_none());
     }
 }
