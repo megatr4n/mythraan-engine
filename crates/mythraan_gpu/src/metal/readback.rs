@@ -53,11 +53,22 @@ impl Gpu {
         &mut self,
         target: &TextureHandle,
         scene: IndexedScene<'_>,
+        on_submit: impl FnMut(),
+    ) -> Result<Vec<u8>, GpuError> {
+        self.capture_scene_passes_rgba8_on_submit(target, scene.into(), on_submit)
+            .await
+    }
+
+    /// Encodes the ordered shadow and opaque passes in the same submission.
+    pub async fn capture_scene_passes_rgba8_on_submit(
+        &mut self,
+        target: &TextureHandle,
+        scene: super::ScenePasses<'_>,
         mut on_submit: impl FnMut(),
     ) -> Result<Vec<u8>, GpuError> {
         self.capture_draw(
             target,
-            WindowDraw::Scene(scene, &mut BatchEncoding::default(), &mut on_submit),
+            WindowDraw::Scene(&scene, &mut BatchEncoding::default(), &mut on_submit),
         )
         .await
     }

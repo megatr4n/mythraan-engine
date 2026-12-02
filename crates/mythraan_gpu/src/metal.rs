@@ -28,7 +28,7 @@ mod shaders;
 mod textures;
 mod uploads;
 pub use crate::error::{GpuError, PresentMode};
-pub use batches::{BatchEncoding, IndexedBatch, IndexedScene};
+pub use batches::{BatchEncoding, IndexedBatch, IndexedScene, ScenePasses, ShadowPass};
 pub use bindings::{BindGroupEntry, BindGroupHandle, Binding};
 pub use compute::ComputePipelineHandle;
 pub use depth::DepthTextureHandle;
@@ -87,7 +87,11 @@ pub struct SurfaceDraw<'a> {
 enum WindowDraw<'a> {
     Linear(SurfaceDraw<'a>),
     Indexed(&'a [IndexedPass<'a>]),
-    Scene(IndexedScene<'a>, &'a mut BatchEncoding, &'a mut dyn FnMut()),
+    Scene(
+        &'a ScenePasses<'a>,
+        &'a mut BatchEncoding,
+        &'a mut dyn FnMut(),
+    ),
 }
 
 /// A window surface owned independently of its window event loop.
@@ -383,6 +387,17 @@ impl Gpu {
         surface: &mut Surface,
         scene: IndexedScene<'_>,
         measure_completion: bool,
+        on_submit: impl FnMut(),
+    ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
+        self.draw_scene_passes_on_submit(surface, scene.into(), measure_completion, on_submit)
+    }
+
+    /// Encodes the ordered shadow and opaque passes in the same submission.
+    pub fn draw_scene_passes_on_submit(
+        &mut self,
+        surface: &mut Surface,
+        scene: ScenePasses<'_>,
+        measure_completion: bool,
         mut on_submit: impl FnMut(),
     ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
         let mut encoding = BatchEncoding::default();
@@ -390,7 +405,7 @@ impl Gpu {
             surface,
             [0.0; 4],
             measure_completion,
-            Some(WindowDraw::Scene(scene, &mut encoding, &mut on_submit)),
+            Some(WindowDraw::Scene(&scene, &mut encoding, &mut on_submit)),
         )?;
         Ok((status, timing, encoding))
     }

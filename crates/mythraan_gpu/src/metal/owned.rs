@@ -12,6 +12,8 @@ pub enum ScopedResource {
     Buffer(BufferHandle),
     /// A bind group.
     BindGroup(BindGroupHandle),
+    /// A sampler owned by the scene.
+    Sampler(super::SamplerHandle),
     /// A depth attachment.
     DepthTexture(DepthTextureHandle),
     /// A shader module.
@@ -83,6 +85,9 @@ impl Gpu {
                     }
                     ScopedResource::Shader(handle) => {
                         self.shaders.retire(&handle.0, fence);
+                    }
+                    ScopedResource::Sampler(handle) => {
+                        self.samplers.retire(&handle.0, fence);
                     }
                     ScopedResource::DepthTexture(handle) => {
                         self.depths.retire(&handle.0, fence);

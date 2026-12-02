@@ -439,3 +439,137 @@ fn block_on<F: Future>(future: F) -> F::Output {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a native Metal adapter supporting sampled depth"]
+fn depth_only_writer_is_visible_to_fragment_comparisons() -> Result<(), GpuError> {
+    use mythraan_gpu::{
+        BindGroupEntry, Binding, BindingKind, BindingLayout, DepthFormat, IndexedBatch,
+        IndexedScene, RenderPipelineDesc, ScenePasses, ShadowPass, ShadowPipelineDesc, Visibility,
+    };
+    block_on(async {
+        let mut gpu = Gpu::open_headless().await?;
+        let map = gpu.create_sampled_depth([16; 2], DepthFormat::Depth32Float)?;
+        let sampler = gpu.create_shadow_sampler().await?;
+        let entry = |binding, kind| BindingLayout {
+            binding,
+            kind,
+            visibility: Visibility::Graphics,
+        };
+        let reader_layout = gpu
+            .create_bind_group_layout(&[
+                entry(0, BindingKind::DepthTexture),
+                entry(1, BindingKind::ComparisonSampler),
+            ])
+            .await?;
+        let empty_layout = gpu.create_bind_group_layout(&[]).await?;
+        let empty = gpu.create_bind_group(&empty_layout, &[]).await?;
+        let reader_group = gpu
+            .create_bind_group(
+                &reader_layout,
+                &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: Binding::DepthTexture(&map),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: Binding::Sampler(&sampler),
+                    },
+                ],
+            )
+            .await?;
+        let shader = gpu
+            .create_shader(
+                r"
+            @vertex fn vs(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {
+                let p=array(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3)); return vec4f(p[i],0.5,1);
+            }
+            @group(0) @binding(0) var depth:texture_depth_2d;
+            @group(0) @binding(1) var cmp:sampler_comparison;
+            @fragment fn fs()->@location(0) vec4f {
+                return vec4f(textureSampleCompareLevel(depth,cmp,vec2f(0.5),0.25),
+                             textureSampleCompareLevel(depth,cmp,vec2f(0.5),0.75),0,1);
+            }
+        ",
+            )
+            .await?;
+        let writer = gpu
+            .create_shadow_pipeline(ShadowPipelineDesc {
+                shader: shader.clone(),
+                groups: vec![empty_layout.clone(); 3],
+                vertex_entry: "vs".into(),
+                vertex_buffers: vec![],
+                constant_bias: 0,
+                slope_bias: 0.0,
+            })
+            .await?;
+        let reader = gpu
+            .create_render_pipeline_with_depth(
+                RenderPipelineDesc {
+                    shader,
+                    groups: vec![reader_layout, empty_layout.clone(), empty_layout],
+                    vertex_entry: "vs".into(),
+                    fragment_entry: "fs".into(),
+                    vertex_buffers: vec![],
+                    target: ColorFormat::Rgba8Srgb,
+                },
+                DepthFormat::Depth32Float,
+            )
+            .await?;
+        let target = gpu.create_readback_target([8; 2]).await?;
+        let depth = gpu.create_depth_texture([8; 2], DepthFormat::Depth32Float)?;
+        let indices = gpu.create_buffer(8, BufferKind::Index).await?;
+        gpu.write_buffers(&[BufferUpload {
+            buffer: &indices,
+            offset: 0,
+            bytes: &[0, 0, 1, 0, 2, 0, 0, 0],
+        }])
+        .await?;
+        let batches = [IndexedBatch {
+            vertices: gpu.create_buffer(4, BufferKind::Vertex).await?,
+            indices,
+            index_count: 3,
+            material: empty.clone(),
+            instances: 0..1,
+        }];
+        let globals = gpu.create_buffer(4, BufferKind::Uniform).await?;
+        let upload = || BufferUpload {
+            buffer: &globals,
+            offset: 0,
+            bytes: &[0; 4],
+        };
+        gpu.grow_frame_uploads(8).await?;
+        let main = IndexedScene {
+            pipeline: &reader,
+            frame: &reader_group,
+            objects: &empty,
+            depth: &depth,
+            clear: [0.; 4],
+            frame_upload: upload(),
+            instance_upload: None,
+            instance_count: 1,
+            batches: &batches,
+        };
+        let shadow = ShadowPass {
+            pipeline: &writer,
+            map: &map,
+            light: &empty,
+            empty: &empty,
+            upload: upload(),
+            batches: &batches,
+        };
+        let pixels = gpu
+            .capture_scene_passes_rgba8_on_submit(
+                &target,
+                ScenePasses {
+                    main,
+                    shadow: Some(shadow),
+                },
+                || {},
+            )
+            .await?;
+        assert_eq!(pixels, [255, 0, 0, 255].repeat(64));
+        Ok(())
+    })
+}

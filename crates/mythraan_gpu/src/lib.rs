@@ -70,8 +70,8 @@ pub use metal::{
     BatchEncoding, BindGroupEntry, BindGroupHandle, Binding, BufferHandle, BufferKind,
     BufferUpload, ComputePipelineHandle, DepthTextureHandle, FrameStatus, FrameTiming, Gpu,
     GpuError, IndexedBatch, IndexedDraw, IndexedPass, IndexedScene, PresentMode,
-    RenderPipelineHandle, ResourceScope, SamplerHandle, Sampling, ScopedResource, Surface,
-    SurfaceDraw, TextureHandle, TextureKind, WindowHandle,
+    RenderPipelineHandle, ResourceScope, SamplerHandle, Sampling, ScenePasses, ScopedResource,
+    ShadowPass, Surface, SurfaceDraw, TextureHandle, TextureKind, WindowHandle,
 };
 #[cfg(any(feature = "metal", test))]
 pub use pipeline_desc::{
