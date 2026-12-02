@@ -426,3 +426,72 @@ fn grazing_pcf_keeps_a_flat_receiver_lit() -> Result<(), Box<dyn std::error::Err
         Ok(())
     })
 }
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn directional_shadow_scene_matches_golden() -> Result<(), Box<dyn std::error::Error>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/r6");
+    let metadata = fs::read_to_string(root.join("scene.meta"))?;
+    let (metadata, shadow_settings) = metadata
+        .split_once("camera_eye_m=")
+        .ok_or_else(|| io::Error::other("missing R6 shadow metadata"))?;
+    validate_metadata(metadata, "directional-shadow-r6")?;
+    assert_eq!(
+        shadow_settings,
+        concat!(
+            "3,4.3,5.5\n",
+            "camera_target_m=0,0.5,0\n",
+            "surface_to_light_direction=-3,5,4\n",
+            "shadow_resolution=2048\n",
+            "shadow_format=Depth32Float\n",
+            "shadow_filter=pcf-3x3-nearest\n",
+            "shadow_constant_bias=1\n",
+            "shadow_slope_bias=1.5\n",
+            "shadow_normal_bias_texels=1.5\n",
+            "shadow_radius_m=11.463093\n",
+            "shadow_half_width_m=16\n",
+            "shadow_texel_m=0.015625\n",
+            "shadow_distance_m=12\n",
+            "shadow_casters=4\n",
+        )
+    );
+    let reference = fs::read(root.join("scene.pam"))?;
+    let expected = reference
+        .strip_prefix(HEADER)
+        .ok_or_else(|| io::Error::other("invalid R6 PAM header"))?;
+    let with_shadows = block_on(render_scene(true))?;
+    compare_pixels(expected, &with_shadows, "directional-shadow-r6")?;
+
+    let no_shadows = block_on(render_scene(false))?;
+    let r5 = fs::read(root.join("../r5/scene.pam"))?;
+    let control = pam(&no_shadows);
+    let first_difference = r5.iter().zip(&control).position(|(a, b)| a != b);
+    assert_eq!(control.len(), r5.len(), "R5 control PAM length");
+    assert_eq!(
+        first_difference, None,
+        "R5 unshadowed PAM must match exactly"
+    );
+    let rgb = |pixels: &[u8], x: usize, y: usize| {
+        let start = (y * SIZE[0] as usize + x) * 4;
+        [pixels[start], pixels[start + 1], pixels[start + 2]]
+    };
+    // The lower-right edge of the green cube meets the shadow on the ground.
+    // Test the first ground pixel at the contact, an interior shadow pixel,
+    // and a well-lit patch on the far side of the ground.
+    for (x, y) in [(67, 59), (72, 56)] {
+        let shadowed = rgb(&with_shadows, x, y);
+        let lit = rgb(&no_shadows, x, y);
+        let ambient = [69, 68, 67];
+        assert!(
+            shadowed
+                .iter()
+                .zip(ambient)
+                .all(|(a, b)| a.abs_diff(b) <= 2)
+                && lit[0].saturating_sub(shadowed[0]) > 50,
+            "ground at ({x}, {y}) should retain ambient light in the cast shadow"
+        );
+    }
+    let (x, y) = (24, 56);
+    assert_eq!(rgb(&with_shadows, x, y), rgb(&no_shadows, x, y));
+    Ok(())
+}
