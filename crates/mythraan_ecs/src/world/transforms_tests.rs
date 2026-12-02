@@ -59,16 +59,68 @@ fn propagation_restores_cache_after_a_despawn_destructor_unwinds() {
     assert!(world.despawn(entity));
 }
 
-fn snapshot(world: &World) -> Vec<(Entity, GlobalTransform, u64)> {
+fn snapshot(world: &World) -> Vec<(Entity, GlobalTransform, u64, u64)> {
     let Some(globals) = world.storage::<GlobalTransform>() else {
         return Vec::new();
     };
     let (_, ticks, values) = globals.query_parts_ref();
     let mut rows: Vec<_> = (0..values.len())
-        .map(|row| (globals.entities()[row], values[row], ticks[row].changed()))
+        .map(|row| {
+            let tick = &ticks[row];
+            (
+                globals.entities()[row],
+                values[row],
+                tick.added,
+                tick.changed(),
+            )
+        })
         .collect();
-    rows.sort_unstable_by_key(|(entity, _, _)| (entity.index(), entity.generation()));
+    rows.sort_unstable_by_key(|(entity, ..)| (entity.index(), entity.generation()));
     rows
+}
+
+#[test]
+fn propagation_keeps_the_remaining_parent_link_after_a_detach() {
+    fn scenario(mut propagate: impl FnMut(&mut World)) -> Vec<(Entity, GlobalTransform, u64, u64)> {
+        let mut world = World::new();
+        let parent = world.spawn().unwrap();
+        let child = world.spawn().unwrap();
+        let detached = world.spawn().unwrap();
+        for (entity, x) in [(parent, 10.0), (child, 1.0), (detached, 2.0)] {
+            world
+                .insert(
+                    entity,
+                    Transform {
+                        translation: Vec3::X * x,
+                        ..Transform::IDENTITY
+                    },
+                )
+                .unwrap();
+        }
+        propagate(&mut world);
+        world.set_parent(child, Some(parent)).unwrap();
+        world.set_parent(detached, Some(parent)).unwrap();
+        world.set_parent(detached, None).unwrap();
+        propagate(&mut world);
+        assert_eq!(
+            world.get::<GlobalTransform>(child).unwrap().0.w_axis.x,
+            11.0
+        );
+
+        world.get_mut::<Transform>(parent).unwrap().translation.x = 20.0;
+        propagate(&mut world);
+        assert_eq!(
+            world.get::<GlobalTransform>(child).unwrap().0.w_axis.x,
+            21.0
+        );
+        snapshot(&world)
+    }
+
+    let full = scenario(|world| world.propagate_transforms_full().unwrap());
+    assert_eq!(
+        scenario(|world| world.propagate_transforms().unwrap()),
+        full
+    );
 }
 
 #[test]
