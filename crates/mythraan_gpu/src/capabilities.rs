@@ -50,3 +50,37 @@ mod tests {
         }
     }
 }
+
+/// Support for a single-sampled Depth32Float directional shadow map.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShadowCapabilities {
+    /// Maximum square extent supporting a depth-only writer and a comparison reader.
+    /// Zero indicates that a required usage or comparison sampling is unavailable.
+    pub max_resolution: u32,
+    /// The adapter also supports filtering the comparison results.
+    pub linear_comparison: bool,
+}
+
+impl ShadowCapabilities {
+    /// Whether the requested square map can be used by both passes.
+    pub fn supports(self, resolution: u32) -> bool {
+        resolution != 0 && resolution <= self.max_resolution
+    }
+}
+
+#[cfg(test)]
+mod shadow_tests {
+    use super::ShadowCapabilities;
+
+    #[test]
+    fn nearest_shadow_support_is_independent_of_linear_filtering() {
+        let caps = ShadowCapabilities {
+            max_resolution: 2048,
+            linear_comparison: false,
+        };
+        assert!(caps.supports(2048));
+        assert!(!caps.supports(2049));
+        assert!(!caps.supports(0));
+        assert!(!ShadowCapabilities::default().supports(1));
+    }
+}

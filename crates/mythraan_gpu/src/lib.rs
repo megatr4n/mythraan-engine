@@ -64,7 +64,7 @@ mod slots;
 mod submissions;
 #[cfg(any(feature = "metal", test))]
 pub use cache::{BindingKind, BindingLayout, Visibility};
-pub use capabilities::{Capabilities, QualityTier};
+pub use capabilities::{Capabilities, QualityTier, ShadowCapabilities};
 #[cfg(feature = "metal")]
 pub use metal::{
     BatchEncoding, BindGroupEntry, BindGroupHandle, Binding, BufferHandle, BufferKind,

@@ -15,6 +15,32 @@ impl DepthFormat {
 }
 
 impl Gpu {
+    /// Reports the opened device's depth-map limits and optional comparison filtering.
+    pub fn shadow_capabilities(&self) -> Result<crate::ShadowCapabilities, GpuError> {
+        self.check_status()?;
+        let features = self
+            .adapter
+            .get_texture_format_features(wgpu::TextureFormat::Depth32Float);
+        let supported = features.allowed_usages.contains(
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        ) && self
+            .adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::COMPARISON_SAMPLERS);
+        Ok(crate::ShadowCapabilities {
+            max_resolution: if supported {
+                self.device.limits().max_texture_dimension_2d
+            } else {
+                0
+            },
+            linear_comparison: supported
+                && features
+                    .flags
+                    .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE),
+        })
+    }
+
     /// Allocates a depth-only attachment at a nonzero physical extent.
     pub fn create_depth_texture(
         &mut self,
