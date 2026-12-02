@@ -113,7 +113,7 @@ impl ShadowResources {
                 vertex_entry: "caster".into(),
                 vertex_buffers: vec![vertices.clone()],
                 constant_bias: 1,
-                slope_bias: 1.0,
+                slope_bias: 1.5,
             })
             .await?;
         ownership.track(ScopedResource::RenderPipeline(writer.clone()));

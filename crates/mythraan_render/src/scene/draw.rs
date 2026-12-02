@@ -24,6 +24,15 @@ use super::{
 use crate::{graph::TextureUse, shadow::ShadowFit};
 use mythraan_gpu::{ScenePasses, ShadowPass};
 
+/// Directional shadow visibility filter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShadowFilter {
+    /// One nearest comparison for a hard edge.
+    Hard,
+    /// Average nine nearest comparisons over a 3 by 3 kernel.
+    Pcf,
+}
+
 /// Options for collecting and submitting a scene.
 #[derive(Clone, Copy, Debug)]
 pub struct SceneOptions {
@@ -92,6 +101,8 @@ pub struct SceneRenderer {
     shadow_distance: f64,
     light_bytes: [u8; LIGHT_BYTES],
     log_fit: bool,
+    filter: ShadowFilter,
+    normal_offset: f32,
     submitted: Vec<u8>,
     #[cfg(test)]
     check_readback: fn() -> Result<(), GpuError>,
@@ -125,6 +136,8 @@ impl SceneRenderer {
             shadow_distance: 0.0,
             light_bytes: [0; LIGHT_BYTES],
             log_fit: false,
+            filter: ShadowFilter::Pcf,
+            normal_offset: 1.5,
             submitted: Vec::new(),
             #[cfg(test)]
             check_readback: || Ok(()),
@@ -147,6 +160,22 @@ impl SceneRenderer {
         }
         self.shadow_distance = distance;
         self.log_fit = true;
+        Ok(())
+    }
+
+    /// Sets receiver normal offset in world texels and selects the comparison kernel.
+    pub fn set_shadow_filter(
+        &mut self,
+        filter: ShadowFilter,
+        normal_offset: f32,
+    ) -> Result<(), GpuError> {
+        if !(0.0..=1.5).contains(&normal_offset) {
+            return Err(GpuError::InvalidDescriptor(
+                "shadow normal offset outside zero to 1.5 texels",
+            ));
+        }
+        self.filter = filter;
+        self.normal_offset = normal_offset;
         Ok(())
     }
 
@@ -278,9 +307,13 @@ impl SceneRenderer {
             )?;
             for (bytes, value) in self.light_bytes.as_chunks_mut::<4>().0.iter_mut().zip(
                 fit.matrix().to_cols_array().into_iter().chain([
-                    1.0 / RESOLUTION as f32,
+                    if self.filter == ShadowFilter::Pcf {
+                        1.0 / RESOLUTION as f32
+                    } else {
+                        0.0
+                    },
                     fit.texel as f32,
-                    0.25,
+                    self.normal_offset,
                     self.shadow_distance as f32,
                 ]),
             ) {

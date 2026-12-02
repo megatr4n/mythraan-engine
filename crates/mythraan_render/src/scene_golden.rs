@@ -344,3 +344,85 @@ fn generate_directional_shadow_reference() -> Result<(), Box<dyn std::error::Err
     fs::write(dir.join("scene.pam"), pam(&image))?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires native Metal"]
+fn grazing_pcf_keeps_a_flat_receiver_lit() -> Result<(), Box<dyn std::error::Error>> {
+    use mythraan_math::glam::Quat;
+    block_on(async {
+        let mut resources = SceneResources::default();
+        let plane = resources.insert_mesh(ground());
+        let material = resources.insert_material(Material {
+            base: [0.8, 0.8, 0.8, 1.0],
+        });
+        let mut world = World::new();
+        let entity = world.spawn()?;
+        world.insert(entity, plane)?;
+        world.insert(entity, material)?;
+        let light = Vec3::new(-3., 5., 4.).normalize();
+        let right = Vec3::Y.cross(light).normalize();
+        let up = light.cross(right);
+        let normal = (right + up + 0.27 * light).normalize();
+        world.insert(
+            entity,
+            Transform {
+                rotation: Quat::from_rotation_arc(Vec3::Y, normal),
+                scale: Vec3::splat(6.),
+                ..Default::default()
+            },
+        )?;
+        world.propagate_transforms()?;
+        let camera = Camera::looking_at(normal * 5., Vec3::ZERO, 1.).unwrap();
+        let mut gpu = Gpu::open_headless().await?;
+        let target = gpu.create_readback_target(SIZE).await?;
+        let mut renderer = SceneRenderer::new(&mut gpu, resources, ColorFormat::Rgba8Srgb).await?;
+        let (reference, _) = renderer
+            .capture(
+                &mut gpu,
+                &target,
+                &world,
+                SIZE,
+                camera,
+                SceneOptions::default(),
+            )
+            .await?;
+        renderer.enable_shadows(&mut gpu, 10.).await?;
+        let (filtered, _) = renderer
+            .capture(
+                &mut gpu,
+                &target,
+                &world,
+                SIZE,
+                camera,
+                SceneOptions::default(),
+            )
+            .await?;
+        let mismatches = |pixels: &[u8]| {
+            (32..64)
+                .flat_map(|y| (32..64).map(move |x| (y * 96 + x) * 4))
+                .filter(|&i| reference[i].abs_diff(pixels[i]) > 1)
+                .count()
+        };
+        assert_eq!(
+            mismatches(&filtered),
+            0,
+            "PCF self-shadowed the interior of the plane"
+        );
+        renderer.set_shadow_filter(crate::scene::ShadowFilter::Pcf, 0.)?;
+        let (unbiased, _) = renderer
+            .capture(
+                &mut gpu,
+                &target,
+                &world,
+                SIZE,
+                camera,
+                SceneOptions::default(),
+            )
+            .await?;
+        assert!(
+            mismatches(&unbiased) > 20,
+            "fixture missed the zero-offset mutation"
+        );
+        Ok(())
+    })
+}

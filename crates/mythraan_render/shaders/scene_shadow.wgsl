@@ -40,24 +40,44 @@ fn vertex_main(
     @builtin(instance_index) instance: u32,
 ) -> VertexOutput {
     let object = objects[instance];
+    let world_position = object.model * vec4f(position, 1.0);
     return VertexOutput(
-        frame.projection * frame.view * object.model * vec4f(position, 1.0),
-        (object.model * vec4f(position,1.0)).xyz,
+        frame.projection * frame.view * world_position,
+        world_position.xyz,
         object.normal * normal,
     );
 }
 
 @vertex
-fn caster(@location(0) position: vec3f, @builtin(instance_index) instance:u32) -> @builtin(position) vec4f {
-    return shadow.light_vp * objects[instance].model * vec4f(position,1.0);
+fn caster(@location(0) position: vec3f, @builtin(instance_index) instance: u32) -> @builtin(position) vec4f {
+    return shadow.light_vp * objects[instance].model * vec4f(position, 1.0);
 }
 
-fn visibility(position:vec3f, normal:vec3f, incidence:f32) -> f32 {
-    if -(frame.view * vec4f(position,1)).z > shadow.parameters.w { return 1.0; }
-    let projected = shadow.light_vp * vec4f(position,1.0);
-    let uv = projected.xy * vec2f(0.5,-0.5) + 0.5;
-    if any(uv < vec2f(0)) || any(uv > vec2f(1)) || projected.z < 0.0 || projected.z > 1.0 {return 1.0;}
-    return textureSampleCompareLevel(shadow_map,shadow_sampler,uv,projected.z);
+fn visibility(position: vec3f, normal: vec3f, incidence: f32) -> f32 {
+    if incidence <= 0.0 || -(frame.view * vec4f(position, 1.0)).z > shadow.parameters.w {
+        return 1.0;
+    }
+    let receiver = position + normal * (shadow.parameters.y * shadow.parameters.z * (1.0 - incidence));
+    let projected = shadow.light_vp * vec4f(receiver, 1.0);
+    let uv = projected.xy * vec2f(0.5, -0.5) + 0.5;
+    if any(uv < vec2f(0)) || any(uv > vec2f(1)) || projected.z < 0.0 || projected.z > 1.0 {
+        return 1.0;
+    }
+    if shadow.parameters.x == 0.0 {
+        return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, projected.z);
+    }
+    var sum = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let tap = uv + vec2f(f32(x), f32(y)) * shadow.parameters.x;
+            if all(tap >= vec2f(0)) && all(tap <= vec2f(1)) {
+                sum += textureSampleCompareLevel(shadow_map, shadow_sampler, tap, projected.z);
+            } else {
+                sum += 1.0;
+            }
+        }
+    }
+    return sum / 9.0;
 }
 
 @fragment
@@ -65,6 +85,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     let normal = normalize(input.world_normal);
     let incidence = max(dot(normal, frame.light_direction_ambient.xyz), 0.0);
     let direct = frame.light_color_intensity.xyz * (frame.light_color_intensity.w * incidence);
-    let linear_rgb = material.base.rgb * (vec3f(frame.light_direction_ambient.w) + visibility(input.world_position,normal,incidence) * direct);
+    let shadow_visibility = visibility(input.world_position, normal, incidence);
+    let linear_rgb = material.base.rgb * (vec3f(frame.light_direction_ambient.w) + shadow_visibility * direct);
     return vec4f(linear_rgb, material.base.a);
 }

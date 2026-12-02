@@ -10,7 +10,7 @@ mod shadow_resources;
 mod upload;
 
 pub use components::{Material, MaterialRef, Mesh, MeshRef, SceneResources};
-pub use draw::{SceneFrameStats, SceneOptions, SceneRenderer};
+pub use draw::{SceneFrameStats, SceneOptions, SceneRenderer, ShadowFilter};
 pub use extract::{ExtractionStats, SceneExtraction};
 pub use instances::{
     BatchKey, INSTANCE_BYTES, Instance, InstanceBatch, sort_instances, visit_batches,
