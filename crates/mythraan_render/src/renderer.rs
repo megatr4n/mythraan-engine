@@ -242,14 +242,8 @@ impl<W: WindowHandle> Renderer<W> {
         distance: f64,
         required: bool,
     ) -> Result<bool, GpuError> {
-        match scene.enable_shadows(&mut self.gpu, distance).await {
-            Ok(()) => Ok(true),
-            Err(GpuError::Unsupported(reason)) if !required => {
-                eprintln!("directional shadows unavailable: {reason}");
-                Ok(false)
-            }
-            Err(error) => Err(error),
-        }
+        let result = scene.enable_shadows(&mut self.gpu, distance).await;
+        scene.handle_shadow_support(result, required)
     }
 
     /// Collects and presents an instanced scene with CPU and GPU timing.

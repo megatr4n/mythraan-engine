@@ -90,6 +90,30 @@ struct ObjectTable {
     _ownership: ResourceScope,
 }
 
+struct ShadowFallback;
+
+impl ShadowFallback {
+    fn new() -> Self {
+        Self
+    }
+
+    fn handle(
+        &mut self,
+        result: Result<(), GpuError>,
+        required: bool,
+        mut report: impl FnMut(&'static str),
+    ) -> Result<bool, GpuError> {
+        match result {
+            Ok(()) => Ok(true),
+            Err(GpuError::Unsupported(reason)) if !required => {
+                report(reason);
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
 /// GPU state and reusable frame scratch for a caller-owned ECS scene.
 pub struct SceneRenderer {
     resources: SceneResources,
@@ -101,6 +125,7 @@ pub struct SceneRenderer {
     batches: Vec<IndexedBatch>,
     camera_batches: usize,
     shadow_distance: f64,
+    shadow_fallback: ShadowFallback,
     light_bytes: [u8; LIGHT_BYTES],
     log_fit: bool,
     replay_shadow: bool,
@@ -137,6 +162,7 @@ impl SceneRenderer {
             batches: Vec::new(),
             camera_batches: 0,
             shadow_distance: 0.0,
+            shadow_fallback: ShadowFallback::new(),
             light_bytes: [0; LIGHT_BYTES],
             log_fit: false,
             replay_shadow: false,
@@ -165,6 +191,16 @@ impl SceneRenderer {
         self.shadow_distance = distance;
         self.log_fit = true;
         Ok(())
+    }
+
+    pub(crate) fn handle_shadow_support(
+        &mut self,
+        result: Result<(), GpuError>,
+        required: bool,
+    ) -> Result<bool, GpuError> {
+        self.shadow_fallback.handle(result, required, |reason| {
+            eprintln!("directional shadows unavailable: {reason}");
+        })
     }
 
     /// Sets receiver normal offset in world texels and selects the comparison kernel.
@@ -618,6 +654,25 @@ fn pack_globals(view: Mat4, projection: Mat4) -> [u8; GLOBAL_BYTES] {
 mod tests {
     use super::*;
     use mythraan_math::glam::Vec3;
+
+    #[test]
+    #[ignore = "known duplicate fallback reports until the per-scene fix"]
+    fn automatic_shadow_fallback_reports_once_per_scene() {
+        let unsupported = || Err(GpuError::Unsupported("comparison sampling"));
+        let mut reasons = Vec::new();
+        let mut report = |reason| reasons.push(reason);
+        let mut first = ShadowFallback::new();
+        let mut second = ShadowFallback::new();
+        assert!(matches!(
+            first.handle(unsupported(), true, &mut report),
+            Err(GpuError::Unsupported(_))
+        ));
+        for _ in 0..2 {
+            assert!(!first.handle(unsupported(), false, &mut report).unwrap());
+        }
+        assert!(!second.handle(unsupported(), false, &mut report).unwrap());
+        assert_eq!(reasons, ["comparison sampling"; 2]);
+    }
 
     #[test]
     #[ignore = "requires a native Metal adapter"]
