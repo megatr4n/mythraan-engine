@@ -4,6 +4,7 @@
 
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
+    use mythraan_render::scene::ShadowMap;
     use std::process::ExitCode;
 
     let mut settings = mythraan_runtime::WindowSettings::default();
@@ -15,6 +16,7 @@ fn main() -> std::process::ExitCode {
     let mut cube_debug = false;
     let mut scene = None;
     let mut shadows = None;
+    let mut shadow_map = None;
     let mut shadow_replay = false;
     let mut mixed_batches = false;
     let mut motion = false;
@@ -45,6 +47,17 @@ fn main() -> std::process::ExitCode {
                 scene = Some(count);
             }
             Some("--shadow-replay") => shadow_replay = true,
+            Some("--shadows") => {
+                shadow_map = match arguments.next().as_deref().and_then(|s| s.to_str()) {
+                    Some("off") => Some(ShadowMap::Off),
+                    Some("1024") => Some(ShadowMap::Map1024),
+                    Some("2048") => Some(ShadowMap::Map2048),
+                    _ => {
+                        eprintln!("--shadows requires off, 1024, or 2048");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             Some("--scene-shadows") => {
                 shadows = match arguments.next().as_deref().and_then(|s| s.to_str()) {
                     Some("hard") => Some(mythraan_render::scene::ShadowFilter::Hard),
@@ -71,7 +84,7 @@ fn main() -> std::process::ExitCode {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: empty_frame [--triangle | --cube | --cube-debug | --scene COUNT [--scene-mixed] [--scene-motion] [--scene-shadows hard|pcf]] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
+                    "Usage: empty_frame [--triangle | --cube | --cube-debug | --scene COUNT [--scene-mixed] [--scene-motion] [--scene-shadows hard|pcf] [--shadows off|1024|2048]] [--no-vsync] [--benchmark [--trace PATH] [--gpu-timing]]"
                 );
                 #[cfg(feature = "shader-hot-reload")]
                 println!(
@@ -98,7 +111,12 @@ fn main() -> std::process::ExitCode {
     let watched = shader_directory.is_some();
     #[cfg(not(feature = "shader-hot-reload"))]
     let watched = false;
-    if ((mixed_batches || motion || partial_uploads || shadows.is_some()) && scene.is_none())
+    if shadows.is_some() && shadow_map == Some(ShadowMap::Off) {
+        eprintln!("--shadows off conflicts with --scene-shadows");
+        return ExitCode::FAILURE;
+    }
+    if ((mixed_batches || motion || partial_uploads || shadows.is_some() || shadow_map.is_some())
+        && scene.is_none())
         || (watched && scene.is_some())
     {
         eprintln!("Grid options require --scene. A shader watcher supports the single-mesh demos.");
@@ -111,6 +129,7 @@ fn main() -> std::process::ExitCode {
             mythraan_runtime::GridSettings {
                 objects,
                 shadows,
+                shadow_map,
                 shadow_replay,
                 automatic_shadows: !settings.benchmark,
                 mixed_batches,

@@ -2,7 +2,7 @@ use mythraan_ecs::{Schedule, World};
 use mythraan_math::{aabb::Aabb, camera::Camera, glam::Vec3, transform::Transform};
 use mythraan_render::{
     Renderer,
-    scene::{Material, Mesh, SceneRenderer, SceneResources},
+    scene::{Material, Mesh, SceneRenderer, SceneResources, ShadowMap},
 };
 use winit::window::Window;
 
@@ -13,6 +13,8 @@ use super::WindowError;
 pub struct GridSettings {
     /// Selects off, hard, or nine-tap directional shadows for an explicit benchmark.
     pub shadows: Option<mythraan_render::scene::ShadowFilter>,
+    /// Overrides the viewer's automatic shadow map selection.
+    pub shadow_map: Option<ShadowMap>,
     /// Select PCF where supported for interactive scene viewing.
     pub automatic_shadows: bool,
     /// Sample drained-queue shadow-only and empty submissions for diagnostics.
@@ -33,6 +35,7 @@ impl Default for GridSettings {
         Self {
             objects: 100,
             shadows: None,
+            shadow_map: None,
             automatic_shadows: true,
             shadow_replay: false,
             mixed_batches: false,
@@ -139,7 +142,8 @@ impl TestScene {
         let camera = Camera::looking_at(eye, Vec3::ZERO, 3.0)
             .ok_or_else(|| WindowError::Scene("invalid grid camera".into()))?;
         let mut scene = renderer.prepare_scene(resources).await?;
-        if settings.automatic_shadows || settings.shadows.is_some() {
+        if settings.automatic_shadows || settings.shadows.is_some() || settings.shadow_map.is_some()
+        {
             // Maximum forward distance of the axis-aligned grid bounds, plus one metre.
             let forward = camera.orientation() * Vec3::NEG_Z;
             let half = (span + 2.0) * 0.5;
@@ -147,7 +151,12 @@ impl TestScene {
                 + forward.abs().dot(Vec3::new(half, 0.5, half))
                 + 1.0;
             if renderer
-                .enable_scene_shadows(&mut scene, f64::from(distance), settings.shadows.is_some())
+                .configure_scene_shadows(
+                    &mut scene,
+                    settings.shadow_map.unwrap_or_default(),
+                    f64::from(distance),
+                    settings.shadows.is_some() || settings.shadow_map.is_some(),
+                )
                 .await?
             {
                 if let Some(filter) = settings.shadows {
