@@ -90,11 +90,13 @@ struct ObjectTable {
     _ownership: ResourceScope,
 }
 
-struct ShadowFallback;
+struct ShadowFallback {
+    reported: bool,
+}
 
 impl ShadowFallback {
     fn new() -> Self {
-        Self
+        Self { reported: false }
     }
 
     fn handle(
@@ -106,7 +108,9 @@ impl ShadowFallback {
         match result {
             Ok(()) => Ok(true),
             Err(GpuError::Unsupported(reason)) if !required => {
-                report(reason);
+                if !std::mem::replace(&mut self.reported, true) {
+                    report(reason);
+                }
                 Ok(false)
             }
             Err(error) => Err(error),
@@ -656,7 +660,6 @@ mod tests {
     use mythraan_math::glam::Vec3;
 
     #[test]
-    #[ignore = "known duplicate fallback reports until the per-scene fix"]
     fn automatic_shadow_fallback_reports_once_per_scene() {
         let unsupported = || Err(GpuError::Unsupported("comparison sampling"));
         let mut reasons = Vec::new();
