@@ -872,6 +872,8 @@ mod tests {
             let target = gpu.create_readback_target(size).await?;
             let camera = Camera::looking_at(Vec3::ZERO, Vec3::NEG_Z, 1.0).unwrap();
             let mut scene = None;
+            let mut clear = None;
+            let mut occupied = None;
             super::super::extract::shadow_growth_frames(|world, count, resources| {
                 crate::golden::block_on(async {
                     if scene.is_none() {
@@ -898,6 +900,14 @@ mod tests {
                         .await?;
                     assert_eq!(pixels.len(), 16 * 16 * 4);
                     assert_eq!((stats.visible, stats.casters), (count, count));
+                    if count == 0 {
+                        assert_eq!(&pixels, clear.get_or_insert_with(|| pixels.clone()));
+                    } else {
+                        // The cubes overlap exactly. Regardless of instance count,
+                        // they draw the same pixels as the first non-empty frame.
+                        assert_ne!(&pixels, clear.as_ref().unwrap());
+                        assert_eq!(&pixels, occupied.get_or_insert_with(|| pixels.clone()));
+                    }
                     Ok(())
                 })
             })
