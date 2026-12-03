@@ -495,6 +495,36 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "known shadow capacity regression until the reservation fix"]
+    fn shadow_capacity_grows_and_shrinks_between_frames() -> Result<(), GpuError> {
+        use mythraan_math::{camera::Camera, glam::DVec3};
+
+        let camera = Camera::looking_at(Vec3::ZERO, Vec3::NEG_Z, 1.0).unwrap();
+        let mut extraction = SceneExtraction::default();
+        shadow_growth_frames(|world, count, resources| {
+            let mut light =
+                crate::shadow::ShadowFit::new(camera, 1.0, 10.0, DVec3::Y, 2048).unwrap();
+            extraction.ensure_shadow_capacity(count)?;
+            let stats = extraction.collect_with_light(world, resources, None, true, &mut light)?;
+            assert_eq!((stats.visible, stats.casters), (count, count));
+            assert_eq!(extraction.bytes().len(), 2 * count * INSTANCE_BYTES);
+            let n = count as u32;
+            assert_eq!(
+                extraction.batches().first().map(|b| b.instances.clone()),
+                (n > 0).then_some(0..n)
+            );
+            assert_eq!(
+                extraction
+                    .shadow_batches()
+                    .first()
+                    .map(|b| b.instances.clone()),
+                (n > 0).then_some(n..n * 2)
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
     fn collect_errors_when_reservation_cannot_hold_valid_rows() {
         let mut resources = SceneResources::default();
         let mesh = resources.insert_mesh(mesh());
@@ -520,4 +550,38 @@ mod tests {
         let retry = extraction.collect(&world, &resources, None, true).unwrap();
         assert_eq!((retry.objects, retry.visible), (2, 2));
     }
+}
+
+#[cfg(test)]
+pub(super) fn shadow_growth_frames(
+    mut frame: impl FnMut(&World, usize, &mut SceneResources) -> Result<(), GpuError>,
+) -> Result<(), GpuError> {
+    use mythraan_ecs::Entity;
+    use mythraan_math::glam::{Mat4, Vec3};
+
+    let mut resources = SceneResources::default();
+    let mesh = resources.insert_mesh(super::Mesh::unit_cube());
+    let material = resources.insert_material(super::Material { base: [1.0; 4] });
+    let mut world = World::new();
+    let mut entities: Vec<Entity> = Vec::new();
+    let largest = if cfg!(miri) { 128 } else { 10_000 };
+    for count in [0, 1, 2, 3, 4, 100, largest, 100, 4, 3, 2, 1, 0] {
+        while entities.len() > count {
+            world.despawn(entities.pop().unwrap());
+        }
+        while entities.len() < count {
+            let entity = world.spawn().unwrap();
+            world.insert(entity, mesh.clone()).unwrap();
+            world.insert(entity, material.clone()).unwrap();
+            world
+                .insert(
+                    entity,
+                    GlobalTransform(Mat4::from_translation(Vec3::NEG_Z * 3.0)),
+                )
+                .unwrap();
+            entities.push(entity);
+        }
+        frame(&world, count, &mut resources)?;
+    }
+    Ok(())
 }

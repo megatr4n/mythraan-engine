@@ -621,6 +621,47 @@ mod tests {
 
     #[test]
     #[ignore = "requires a native Metal adapter"]
+    fn shadow_scene_captures_each_capacity_transition() -> Result<(), GpuError> {
+        crate::golden::block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let size = [16; 2];
+            let target = gpu.create_readback_target(size).await?;
+            let camera = Camera::looking_at(Vec3::ZERO, Vec3::NEG_Z, 1.0).unwrap();
+            let mut scene = None;
+            super::super::extract::shadow_growth_frames(|world, count, resources| {
+                crate::golden::block_on(async {
+                    if scene.is_none() {
+                        let mut renderer = SceneRenderer::new(
+                            &mut gpu,
+                            std::mem::take(resources),
+                            ColorFormat::Rgba8Srgb,
+                        )
+                        .await?;
+                        renderer.enable_shadows(&mut gpu, 10.0).await?;
+                        scene = Some(renderer);
+                    }
+                    let (pixels, stats) = scene
+                        .as_mut()
+                        .unwrap()
+                        .capture(
+                            &mut gpu,
+                            &target,
+                            world,
+                            size,
+                            camera,
+                            SceneOptions::default(),
+                        )
+                        .await?;
+                    assert_eq!(pixels.len(), 16 * 16 * 4);
+                    assert_eq!((stats.visible, stats.casters), (count, count));
+                    Ok(())
+                })
+            })
+        })
+    }
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
     fn dropping_scenes_retires_their_resources() -> Result<(), GpuError> {
         crate::golden::block_on(async {
             let mut gpu = Gpu::open_headless().await?;
