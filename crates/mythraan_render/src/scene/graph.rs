@@ -203,6 +203,27 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "known missing shadow binding validation until the graph fix"]
+    fn scene_rejects_an_undeclared_shadow_uniform() {
+        let (mut graph, mut main) = SceneGraph::declare(
+            [(96, 6)].into_iter(),
+            1,
+            112,
+            ColorFormat::Rgba8Srgb,
+            TextureUse::COPY_SRC,
+        )
+        .unwrap();
+        let mut writer = SceneGraph::add_shadow(&mut graph, &mut main);
+        writer.reads.pop();
+        graph.add_pass(main.clone());
+        graph.add_pass(writer.clone());
+        assert!(matches!(
+            SceneGraph::compile(&graph, &main, Some(&writer), [64, 64]),
+            Err(GraphError::InvalidOperation(_))
+        ));
+    }
+
+    #[test]
     fn scene_rejects_index_in_place_of_vertex_read() {
         let (mut graph, operation) = SceneGraph::declare(
             [(96, 6)].into_iter(),

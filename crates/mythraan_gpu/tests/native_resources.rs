@@ -450,6 +450,7 @@ fn depth_only_writer_is_visible_to_fragment_comparisons() -> Result<(), GpuError
     block_on(async {
         let mut gpu = Gpu::open_headless().await?;
         let map = gpu.create_sampled_depth([16; 2], DepthFormat::Depth32Float)?;
+        let wrong_map = gpu.create_sampled_depth([32; 2], DepthFormat::Depth32Float)?;
         let sampler = gpu.create_shadow_sampler().await?;
         let entry = |binding, kind| BindingLayout {
             binding,
@@ -540,7 +541,7 @@ fn depth_only_writer_is_visible_to_fragment_comparisons() -> Result<(), GpuError
             bytes: &[0; 4],
         };
         gpu.grow_frame_uploads(8).await?;
-        let scene = || ScenePasses {
+        let scene = |writer_map| ScenePasses {
             main: IndexedScene {
                 pipeline: &reader,
                 frame: &reader_group,
@@ -554,7 +555,7 @@ fn depth_only_writer_is_visible_to_fragment_comparisons() -> Result<(), GpuError
             },
             shadow: Some(ShadowPass {
                 pipeline: &writer,
-                map: &map,
+                map: writer_map,
                 light: &empty,
                 empty: &empty,
                 upload: upload(),
@@ -562,10 +563,17 @@ fn depth_only_writer_is_visible_to_fragment_comparisons() -> Result<(), GpuError
             }),
         };
         let pixels = gpu
-            .capture_scene_passes_rgba8_on_submit(&target, scene(), || {})
+            .capture_scene_passes_rgba8_on_submit(&target, scene(&map), || {})
             .await?;
         assert_eq!(pixels, [255, 0, 0, 255].repeat(64));
-        let [empty_elapsed, writer_elapsed] = gpu.measure_shadow_pass(&scene())?;
+        let mismatch = gpu
+            .capture_scene_passes_rgba8_on_submit(&target, scene(&wrong_map), || {})
+            .await;
+        assert!(
+            matches!(mismatch, Err(GpuError::InvalidDescriptor(_))),
+            "the public scene accepted different writer and reader maps"
+        );
+        let [empty_elapsed, writer_elapsed] = gpu.measure_shadow_pass(&scene(&map))?;
         assert!(!empty_elapsed.is_zero() && !writer_elapsed.is_zero());
         Ok(())
     })
