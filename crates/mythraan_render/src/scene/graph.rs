@@ -224,6 +224,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shadow_plan_preserves_light_binding_and_shared_depth_description() {
+        for size in [1024, 2048] {
+            let (mut graph, mut main) = SceneGraph::declare(
+                [(96, 6)].into_iter(),
+                1,
+                112,
+                ColorFormat::Rgba8Srgb,
+                TextureUse::COPY_SRC,
+            )
+            .unwrap();
+            let writer = SceneGraph::add_shadow(&mut graph, &mut main, size);
+            graph.add_pass(main.clone());
+            graph.add_pass(writer.clone());
+            let plan = SceneGraph::compile(&graph, &main, Some(&writer), [64, 64]).unwrap();
+            let read = *main.reads.last().unwrap();
+            let write = writer.writes[0].access;
+            let expected = Format::Depth(DepthFormat::Depth32Float);
+            for (access, pass) in [(write, 0), (read, 1)] {
+                let desc = plan.resource_at(access, pass).unwrap();
+                assert!(matches!(desc.desc, crate::graph::Desc::Texture(d)
+                    if d.dimensions([64, 64]) == [size; 2] && d.format == expected && d.samples == 1));
+            }
+        }
+    }
+
+    #[test]
     fn scene_rejects_an_undeclared_shadow_uniform() {
         let (mut graph, mut main) = SceneGraph::declare(
             [(96, 6)].into_iter(),
