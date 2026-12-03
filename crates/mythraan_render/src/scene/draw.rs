@@ -660,6 +660,38 @@ mod tests {
     use mythraan_math::glam::Vec3;
 
     #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn failed_shadow_reconfiguration_preserves_active_map() -> Result<(), GpuError> {
+        crate::golden::block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let size = [24; 2];
+            let target = gpu.create_readback_target(size).await?;
+            let world = World::new();
+            let camera = Camera::looking_at(Vec3::Z, Vec3::ZERO, 1.0).unwrap();
+            let mut scene =
+                SceneRenderer::new(&mut gpu, SceneResources::default(), ColorFormat::Rgba8Srgb)
+                    .await?;
+            scene.enable_shadows(&mut gpu, 12.0).await?;
+            scene
+                .capture(
+                    &mut gpu,
+                    &target,
+                    &world,
+                    size,
+                    camera,
+                    SceneOptions::default(),
+                )
+                .await?;
+            let map = scene.gpu_data.shadow.as_ref().unwrap().map.clone();
+            let error = scene.enable_shadows(&mut gpu, f64::NAN).await;
+            assert!(matches!(error, Err(GpuError::InvalidDescriptor(_))));
+            assert_eq!(scene.gpu_data.shadow.as_ref().unwrap().map, map);
+            assert!(scene.graph.is_some());
+            Ok(())
+        })
+    }
+
+    #[test]
     fn automatic_shadow_fallback_reports_once_per_scene() {
         let unsupported = || Err(GpuError::Unsupported("comparison sampling"));
         let mut reasons = Vec::new();
