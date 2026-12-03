@@ -89,7 +89,7 @@ impl SceneExtraction {
             .try_reserve_exact(required - self.visible.len())
             .map_err(allocation)?;
         self.bytes
-            .try_reserve_exact(bytes - self.bytes.len())
+            .try_reserve_exact(bytes.saturating_sub(self.bytes.len()))
             .map_err(allocation)?;
         self.batches
             .try_reserve_exact(required - self.batches.len())
@@ -495,7 +495,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "known shadow capacity regression until the reservation fix"]
     fn shadow_capacity_grows_and_shrinks_between_frames() -> Result<(), GpuError> {
         use mythraan_math::{camera::Camera, glam::DVec3};
 
