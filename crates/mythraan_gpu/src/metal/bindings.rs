@@ -211,6 +211,17 @@ impl Gpu {
         self.retire_resource(&handle.0, "bind group", |gpu| &mut gpu.bind_groups)
     }
 
+    pub(super) fn group_resources(
+        &self,
+        handle: &BindGroupHandle,
+    ) -> Result<&[BoundResource], GpuError> {
+        self.bind_group(handle)?;
+        self.bind_groups
+            .get(&handle.0)
+            .map(|group| group.dependencies.resources.as_ref())
+            .ok_or(GpuError::InvalidHandle("bind group"))
+    }
+
     pub(super) fn bind_group(
         &self,
         handle: &BindGroupHandle,

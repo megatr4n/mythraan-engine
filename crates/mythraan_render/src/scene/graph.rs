@@ -78,17 +78,7 @@ impl SceneGraph {
             ),
             BufferUse::UNIFORM,
         );
-        let mut reads: Vec<_> = main
-            .reads
-            .iter()
-            .copied()
-            .filter(|a| {
-                matches!(
-                    a,
-                    Access::Buffer(_, BufferUse::STORAGE | BufferUse::VERTEX | BufferUse::INDEX)
-                )
-            })
-            .collect();
+        let mut reads: Vec<_> = Self::caster_buffers(main).collect();
         reads.push(light);
         main.reads
             .extend([light, Access::Texture(map, TextureUse::SAMPLED)]);
@@ -110,17 +100,49 @@ impl SceneGraph {
         size: [u32; 2],
     ) -> Result<Plan, GraphError> {
         let plan = graph.compile(size)?;
-        let mismatch = || GraphError::InvalidOperation(operation.name);
-        let mut expected = writer.into_iter().chain(std::iter::once(operation));
-        plan.visit(|_, pass| {
-            (Some(pass) == expected.next())
-                .then_some(())
-                .ok_or_else(mismatch)
-        })?;
-        if expected.next().is_some() {
+        if let Some(writer) = writer {
+            Self::validate_shadow_accesses(operation, writer)?;
+        }
+        plan.validate_operations(
+            writer.into_iter().chain(std::iter::once(operation)),
+            operation.name,
+        )?;
+        Ok(plan)
+    }
+
+    fn caster_buffers(main: &Pass) -> impl Iterator<Item = Access> + '_ {
+        main.reads.iter().copied().filter(|access| {
+            matches!(
+                access,
+                Access::Buffer(_, BufferUse::STORAGE | BufferUse::VERTEX | BufferUse::INDEX)
+            )
+        })
+    }
+
+    fn validate_shadow_accesses(main: &Pass, writer: &Pass) -> Result<(), GraphError> {
+        let mismatch = || GraphError::InvalidOperation(writer.name);
+        let [
+            ..,
+            light @ Access::Buffer(_, BufferUse::UNIFORM),
+            Access::Texture(map, TextureUse::SAMPLED),
+        ] = main.reads.as_slice()
+        else {
+            return Err(mismatch());
+        };
+        // A graph ID has a single immutable descriptor used by both passes.
+        let expected_write = Write {
+            access: Access::Texture(*map, TextureUse::DEPTH),
+            load: false,
+            store: Store::Keep,
+        };
+        if writer.writes != [expected_write]
+            || !Self::caster_buffers(main)
+                .chain(std::iter::once(*light))
+                .eq(writer.reads.iter().copied())
+        {
             return Err(mismatch());
         }
-        Ok(plan)
+        Ok(())
     }
 
     fn declare(
@@ -203,7 +225,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "known missing shadow binding validation until the graph fix"]
     fn scene_rejects_an_undeclared_shadow_uniform() {
         let (mut graph, mut main) = SceneGraph::declare(
             [(96, 6)].into_iter(),

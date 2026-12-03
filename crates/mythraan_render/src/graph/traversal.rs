@@ -16,6 +16,24 @@ impl Plan {
         Ok(())
     }
 
+    /// Checks that the compiled operations use exactly the declared resources.
+    pub(crate) fn validate_operations<'a>(
+        &self,
+        mut expected: impl Iterator<Item = &'a Pass>,
+        name: &'static str,
+    ) -> Result<(), GraphError> {
+        let mismatch = || GraphError::InvalidOperation(name);
+        self.visit(|_, pass| {
+            (expected.next() == Some(pass))
+                .then_some(())
+                .ok_or_else(mismatch)
+        })?;
+        if expected.next().is_some() {
+            return Err(mismatch());
+        }
+        Ok(())
+    }
+
     pub(crate) fn visit<E>(
         &self,
         mut encode: impl FnMut(usize, &Pass) -> Result<(), E>,

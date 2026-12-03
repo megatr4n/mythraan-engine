@@ -3,6 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::bind_group_dependencies::BoundResource;
+
 use super::{
     BindGroupHandle, BufferHandle, BufferUpload, DepthTextureHandle, Gpu, GpuError,
     RenderPipelineHandle,
@@ -96,6 +98,9 @@ impl Gpu {
     ) -> Result<&super::uploads::Staging, GpuError> {
         let start = Instant::now();
         let scene = &passes.main;
+        if let Some(shadow) = &passes.shadow {
+            self.validate_shadow_bindings(shadow, scene)?;
+        }
         let uniform = wgpu::BufferUsages::UNIFORM;
         let globals = (&scene.frame_upload, uniform);
         let instance = scene
@@ -132,6 +137,44 @@ impl Gpu {
         staging.schedule_remap(encoder);
         timing.encode = start.elapsed();
         Ok(staging)
+    }
+
+    fn validate_shadow_bindings(
+        &self,
+        shadow: &ShadowPass<'_>,
+        scene: &IndexedScene<'_>,
+    ) -> Result<(), GpuError> {
+        let reader = self.group_resources(scene.frame)?;
+        let mut maps = reader.iter().filter_map(|resource| match resource {
+            BoundResource::DepthTexture(map) => Some(map),
+            _ => None,
+        });
+        // The same live view has the same extent, format, and sample count.
+        if maps.next() != Some(&shadow.map.0) || maps.next().is_some() {
+            return Err(GpuError::InvalidDescriptor(
+                "shadow writer and reader must use the same map",
+            ));
+        }
+        let bound_buffer = |resources: &[BoundResource], buffer: &BufferHandle| {
+            resources
+                .iter()
+                .any(|resource| matches!(resource, BoundResource::Buffer(key) if *key == buffer.0))
+        };
+        if !bound_buffer(reader, shadow.upload.buffer)
+            || !bound_buffer(self.group_resources(shadow.light)?, shadow.upload.buffer)
+        {
+            return Err(GpuError::InvalidDescriptor(
+                "shadow light upload does not match both passes",
+            ));
+        }
+        if let Some(upload) = &scene.instance_upload
+            && !bound_buffer(self.group_resources(scene.objects)?, upload.buffer)
+        {
+            return Err(GpuError::InvalidDescriptor(
+                "instance upload does not match the scene binding",
+            ));
+        }
+        Ok(())
     }
 
     fn encode_shadow(
@@ -179,6 +222,7 @@ impl Gpu {
         let shadow = passes.shadow.as_ref().ok_or(GpuError::InvalidDescriptor(
             "shadow diagnostic requires a writer",
         ))?;
+        self.validate_shadow_bindings(shadow, &passes.main)?;
         self.wait_idle()?;
         let mut times = [Duration::ZERO; 2];
         for (writer, elapsed) in [false, true].into_iter().zip(&mut times) {

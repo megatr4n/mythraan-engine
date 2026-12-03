@@ -95,12 +95,7 @@ impl FrameKey {
 
     pub(crate) fn compile_cube(self, graph: &Graph, operation: &Pass) -> Result<Plan, GraphError> {
         let plan = graph.compile(self.size)?;
-        let mismatch = || GraphError::InvalidOperation(operation.name);
-        plan.encode_into(&mut [()], mismatch(), |pass| {
-            // The indexed draw binds the cube's fixed buffer slots and clears both
-            // attachments. Check resource identities, usages and attachment ops.
-            (pass == operation).then_some(()).ok_or_else(mismatch)
-        })?;
+        plan.validate_operations(std::iter::once(operation), operation.name)?;
         Ok(plan)
     }
 }

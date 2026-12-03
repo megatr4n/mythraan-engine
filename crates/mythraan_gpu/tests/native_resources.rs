@@ -457,10 +457,20 @@ fn depth_only_writer_is_visible_to_fragment_comparisons() -> Result<(), GpuError
             kind,
             visibility: Visibility::Graphics,
         };
+        let light_buffer = gpu.create_buffer(4, BufferKind::Uniform).await?;
+        let uniform = BindGroupEntry {
+            binding: 2,
+            resource: Binding::Buffer(&light_buffer),
+        };
+        let writer_layout = gpu
+            .create_bind_group_layout(&[entry(2, BindingKind::Uniform)])
+            .await?;
+        let light = gpu.create_bind_group(&writer_layout, &[uniform]).await?;
         let reader_layout = gpu
             .create_bind_group_layout(&[
                 entry(0, BindingKind::DepthTexture),
                 entry(1, BindingKind::ComparisonSampler),
+                entry(2, BindingKind::Uniform),
             ])
             .await?;
         let empty_layout = gpu.create_bind_group_layout(&[]).await?;
@@ -477,6 +487,7 @@ fn depth_only_writer_is_visible_to_fragment_comparisons() -> Result<(), GpuError
                         binding: 1,
                         resource: Binding::Sampler(&sampler),
                     },
+                    uniform,
                 ],
             )
             .await?;
@@ -498,7 +509,7 @@ fn depth_only_writer_is_visible_to_fragment_comparisons() -> Result<(), GpuError
         let writer = gpu
             .create_shadow_pipeline(ShadowPipelineDesc {
                 shader: shader.clone(),
-                groups: vec![empty_layout.clone(); 3],
+                groups: vec![writer_layout, empty_layout.clone(), empty_layout.clone()],
                 vertex_entry: "vs".into(),
                 vertex_buffers: vec![],
                 constant_bias: 0,
@@ -556,9 +567,13 @@ fn depth_only_writer_is_visible_to_fragment_comparisons() -> Result<(), GpuError
             shadow: Some(ShadowPass {
                 pipeline: &writer,
                 map: writer_map,
-                light: &empty,
+                light: &light,
                 empty: &empty,
-                upload: upload(),
+                upload: BufferUpload {
+                    buffer: &light_buffer,
+                    offset: 0,
+                    bytes: &[0; 4],
+                },
                 batches: &batches,
             }),
         };
