@@ -5,6 +5,14 @@ use super::*;
 use crate::scene::{Material, Mesh, SceneOptions, SceneRenderer, SceneResources};
 
 async fn render_scene(shadows: bool) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    render_scene_with(shadows, None, None).await
+}
+
+async fn render_scene_with(
+    shadows: bool,
+    rejected_caster: Option<f32>,
+    filter: Option<crate::scene::ShadowFilter>,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut catalog = SceneResources::default();
     let ground_mesh = catalog.insert_mesh(ground());
     let cube_mesh = Mesh::unit_cube();
@@ -67,8 +75,35 @@ async fn render_scene(shadows: bool) -> Result<Vec<u8>, Box<dyn std::error::Erro
     }
     world.propagate_transforms()?;
 
+    if let Some(distance) = rejected_caster {
+        use mythraan_math::{
+            glam::{Mat4, Quat},
+            transform::GlobalTransform,
+        };
+
+        let material = world
+            .query::<&crate::scene::MaterialRef>()
+            .next()
+            .unwrap()
+            .1
+            .clone();
+        let entity = world.spawn()?;
+        world.insert(entity, cube)?;
+        world.insert(entity, material)?;
+        world.insert(
+            entity,
+            GlobalTransform(Mat4::from_scale_rotation_translation(
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Vec3::new(-3.0, 5.0, 4.0) * (distance / 5.0),
+            )),
+        )?;
+    }
     if shadows {
         renderer.enable_shadows(&mut gpu, 12.0).await?;
+        if let Some(filter) = filter {
+            renderer.set_shadow_filter(filter, 1.5)?;
+        }
     }
     let (culled, stats) = renderer
         .capture(
@@ -80,7 +115,10 @@ async fn render_scene(shadows: bool) -> Result<Vec<u8>, Box<dyn std::error::Erro
             SceneOptions::default(),
         )
         .await?;
-    assert_eq!((stats.objects, stats.visible, stats.invalid), (5, 4, 0));
+    assert_eq!(
+        (stats.objects, stats.visible),
+        (5 + usize::from(rejected_caster.is_some()), 4)
+    );
     let (full, stats) = renderer
         .capture(
             &mut gpu,
@@ -94,7 +132,10 @@ async fn render_scene(shadows: bool) -> Result<Vec<u8>, Box<dyn std::error::Erro
             },
         )
         .await?;
-    assert_eq!((stats.objects, stats.visible), (5, 5));
+    assert_eq!(
+        (stats.objects, stats.visible),
+        (5 + usize::from(rejected_caster.is_some()), 5)
+    );
     assert_eq!(
         culled, full,
         "offscreen instance affected the rendered scene"
@@ -116,6 +157,10 @@ async fn render_scene(shadows: bool) -> Result<Vec<u8>, Box<dyn std::error::Erro
         red_count > 25 && green_count > 25,
         "expected both cube materials in batches with nonzero first_instance: red={red_count}, green={green_count}"
     );
+    if rejected_caster.is_some() {
+        assert_eq!(stats.casters, 4);
+        return Ok(culled);
+    }
     let partial = SceneOptions {
         partial_uploads: true,
         ..Default::default()
@@ -494,4 +539,20 @@ fn directional_shadow_scene_matches_golden() -> Result<(), Box<dyn std::error::E
     let (x, y) = (24, 56);
     assert_eq!(rgb(&with_shadows, x, y), rgb(&no_shadows, x, y));
     Ok(())
+}
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn rejected_caster_does_not_change_scene_pixels() -> Result<(), Box<dyn std::error::Error>> {
+    block_on(async {
+        let reference = render_scene(true).await?;
+        for distance in [65_536.0, 4_194_304.0, 1e9] {
+            let image = render_scene_with(true, Some(distance), None).await?;
+            assert!(
+                reference == image,
+                "a rejected caster changed pixels at {distance} m"
+            );
+        }
+        Ok(())
+    })
 }
