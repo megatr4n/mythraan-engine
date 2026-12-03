@@ -85,6 +85,14 @@ impl ShadowFit {
     /// Adds an upstream caster to the depth interval if it overlaps the receiver footprint.
     /// The far receiver bound stays fixed, so the result is independent of iteration order.
     pub fn include_caster(&mut self, aabb: &Aabb) -> bool {
+        self.include_caster_if(aabb, || Some(())).is_some()
+    }
+
+    pub(crate) fn include_caster_if<T>(
+        &mut self,
+        aabb: &Aabb,
+        validate: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
         let (min, max) = self.interval(aabb);
         if min.x > self.center.x + self.half_width
             || max.x < self.center.x - self.half_width
@@ -92,10 +100,11 @@ impl ShadowFit {
             || max.y < self.center.y - self.half_width
             || max.z < self.depth_min
         {
-            return false;
+            return None;
         }
+        let validated = validate()?;
         self.depth_max = self.depth_max.max(max.z);
-        true
+        Some(validated)
     }
 
     /// Maps world points to light clip space with near depth zero and far depth one.

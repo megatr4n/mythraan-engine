@@ -229,8 +229,7 @@ impl SceneExtraction {
             }
             let started = now();
             for c in &self.candidates {
-                if let Some(normal) = c.model.normal_matrix()
-                    && light.include_caster(&c.bounds)
+                if let Some(normal) = light.include_caster_if(&c.bounds, || c.model.normal_matrix())
                 {
                     self.casters.push(Instance {
                         key: c.key,
