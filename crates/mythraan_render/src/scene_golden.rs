@@ -556,3 +556,20 @@ fn rejected_caster_does_not_change_scene_pixels() -> Result<(), Box<dyn std::err
         Ok(())
     })
 }
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn default_shadow_filter_softens_hard_shadow_edge() -> Result<(), Box<dyn std::error::Error>> {
+    block_on(async {
+        let default = render_scene(true).await?;
+        let hard = render_scene_with(true, None, Some(crate::scene::ShadowFilter::Hard)).await?;
+        let red = |pixels: &[u8], x: usize, y: usize| pixels[(y * SIZE[0] as usize + x) * 4];
+        assert_eq!(red(&default, 72, 56), red(&hard, 72, 56));
+        let edge = red(&default, 59, 42);
+        assert!(
+            edge > red(&hard, 59, 42) + 10 && edge < 134,
+            "default edge red was {edge}"
+        );
+        Ok(())
+    })
+}
