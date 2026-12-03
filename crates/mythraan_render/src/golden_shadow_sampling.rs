@@ -183,3 +183,13 @@ fn pcf_treats_taps_on_the_upper_boundary_as_outside() -> Result<(), Box<dyn Erro
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn receiver_strictly_outside_shadow_volume_is_fully_lit() -> Result<(), Box<dyn Error>> {
+    let pixels = block_on(visibility_samples())?;
+    // The fullscreen depth writer occludes z = 0.75 at the centre. The
+    // analytic receivers outside XY and outside far depth must stay lit.
+    assert_eq!((pixels[2 * 4], pixels[4 * 4], pixels[5 * 4]), (255, 0, 255));
+    Ok(())
+}
