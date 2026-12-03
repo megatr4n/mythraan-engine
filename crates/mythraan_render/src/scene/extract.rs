@@ -524,6 +524,40 @@ mod tests {
     }
 
     #[test]
+    fn rejected_shadow_candidates_cannot_extend_light_depth() -> Result<(), GpuError> {
+        use mythraan_math::{camera::Camera, glam::DVec3};
+
+        let mut resources = SceneResources::default();
+        let mesh = resources.insert_mesh(mesh());
+        let material = resources.insert_material(Material { base: [1.0; 4] });
+        let mut world = World::new();
+        let entity = world.spawn().unwrap();
+        world.insert(entity, mesh).unwrap();
+        world.insert(entity, material).unwrap();
+        let mut extraction = SceneExtraction::default();
+        extraction.ensure_shadow_capacity(1)?;
+        let camera = Camera::looking_at(Vec3::ZERO, Vec3::NEG_Z, 1.0).unwrap();
+        for z in [65_536.0, 4_194_304.0, 1e9] {
+            let mut light =
+                crate::shadow::ShadowFit::new(camera, 1.0, 10.0, DVec3::Z, 2048).unwrap();
+            let original = light.matrix();
+            world
+                .insert(
+                    entity,
+                    GlobalTransform(
+                        Mat4::from_translation(Vec3::Z * z) * Mat4::from_scale(Vec3::ZERO),
+                    ),
+                )
+                .unwrap();
+            let stats =
+                extraction.collect_with_light(&world, &resources, None, true, &mut light)?;
+            assert_eq!((stats.visible, stats.casters, stats.invalid), (0, 0, 1));
+            assert_eq!(light.matrix(), original);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn collect_errors_when_reservation_cannot_hold_valid_rows() {
         let mut resources = SceneResources::default();
         let mesh = resources.insert_mesh(mesh());
