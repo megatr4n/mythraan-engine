@@ -5,7 +5,7 @@ use mythraan_gpu::{FrameStatus, FrameTiming, Gpu, GpuError, PresentMode, Surface
 use mythraan_ecs::World;
 use mythraan_math::camera::Camera;
 
-use crate::scene::{SceneFrameStats, SceneOptions, SceneRenderer, SceneResources};
+use crate::scene::{SceneFrameStats, SceneOptions, SceneRenderer, SceneResources, ShadowMap};
 
 use crate::{
     cube::{Cube, CubeMode},
@@ -242,8 +242,22 @@ impl<W: WindowHandle> Renderer<W> {
         distance: f64,
         required: bool,
     ) -> Result<bool, GpuError> {
-        let result = scene.enable_shadows(&mut self.gpu, distance).await;
-        scene.handle_shadow_support(result, required)
+        self.configure_scene_shadows(scene, ShadowMap::Map2048, distance, required)
+            .await
+    }
+
+    /// Selects a map resolution or turns shadows off. Automatic selection can
+    /// fall back when the device cannot open the requested map.
+    pub async fn configure_scene_shadows(
+        &mut self,
+        scene: &mut SceneRenderer,
+        map: ShadowMap,
+        distance: f64,
+        required: bool,
+    ) -> Result<bool, GpuError> {
+        let result = scene.configure_shadows(&mut self.gpu, map, distance).await;
+        let opened = scene.handle_shadow_support(result, required)?;
+        Ok(opened && map != ShadowMap::Off)
     }
 
     /// Collects and presents an instanced scene with CPU and GPU timing.

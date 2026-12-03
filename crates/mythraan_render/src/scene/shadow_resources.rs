@@ -6,10 +6,10 @@ use mythraan_gpu::{
     VertexFormat, VertexLayout, Visibility,
 };
 
-pub(super) const RESOLUTION: u32 = 2048;
 pub(super) const LIGHT_BYTES: usize = 80;
 
 pub(super) struct ShadowResources {
+    pub resolution: u32,
     pub map: DepthTextureHandle,
     pub uniform: BufferHandle,
     pub writer_group: BindGroupHandle,
@@ -25,12 +25,15 @@ impl ShadowResources {
         gpu: &mut Gpu,
         scene: &SceneGpu,
         color: ColorFormat,
+        resolution: u32,
     ) -> Result<Self, GpuError> {
-        if !gpu.shadow_capabilities()?.supports(RESOLUTION) {
-            return Err(GpuError::Unsupported("2048 directional shadow map"));
+        if !gpu.shadow_capabilities()?.supports(resolution) {
+            return Err(GpuError::Unsupported(
+                "requested directional shadow map resolution",
+            ));
         }
         let mut ownership = gpu.resource_scope()?;
-        let map = gpu.create_sampled_depth([RESOLUTION; 2], DepthFormat::Depth32Float)?;
+        let map = gpu.create_sampled_depth([resolution; 2], DepthFormat::Depth32Float)?;
         ownership.track(ScopedResource::DepthTexture(map.clone()));
         let sampler = gpu.create_shadow_sampler().await?;
         ownership.track(ScopedResource::Sampler(sampler.clone()));
@@ -136,6 +139,7 @@ impl ShadowResources {
             .await?;
         ownership.track(ScopedResource::RenderPipeline(reader.clone()));
         Ok(Self {
+            resolution,
             map,
             uniform,
             writer_group,

@@ -14,7 +14,7 @@ use mythraan_math::{
     glam::Mat4,
 };
 
-use super::shadow_resources::{LIGHT_BYTES, RESOLUTION, ShadowResources};
+use super::shadow_resources::{LIGHT_BYTES, ShadowResources};
 use super::{
     ExtractionStats, INSTANCE_BYTES, SceneExtraction, SceneResources,
     gpu_data::{GLOBAL_BYTES, SceneGpu, make_group},
@@ -23,6 +23,29 @@ use super::{
 };
 use crate::{graph::TextureUse, shadow::ShadowFit};
 use mythraan_gpu::{ScenePasses, ShadowPass};
+
+/// Directional shadow map selection for a scene.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ShadowMap {
+    /// Use the unshadowed scene.
+    Off,
+    /// Render into a 1024 × 1024 depth map.
+    Map1024,
+    /// Render into a 2048 × 2048 depth map.
+    #[default]
+    Map2048,
+}
+
+impl ShadowMap {
+    /// Returns the shadow map edge in texels, or no extent when shadows are off.
+    pub const fn resolution(self) -> Option<u32> {
+        match self {
+            Self::Off => None,
+            Self::Map1024 => Some(1024),
+            Self::Map2048 => Some(2048),
+        }
+    }
+}
 
 /// Directional shadow visibility filter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -180,16 +203,56 @@ impl SceneRenderer {
         })
     }
 
-    /// Enables a required directional shadow map at the given camera-space distance.
+    /// Enables a required 2048 × 2048 map at the given camera-space distance.
     pub async fn enable_shadows(&mut self, gpu: &mut Gpu, distance: f64) -> Result<(), GpuError> {
+        self.configure_shadows(gpu, ShadowMap::Map2048, distance)
+            .await
+    }
+
+    /// Selects shadows and their camera-space distance. The previous map stays
+    /// active if allocation or validation of the replacement fails. On success
+    /// the old resources are queued for release after their final submission.
+    pub async fn configure_shadows(
+        &mut self,
+        gpu: &mut Gpu,
+        map: ShadowMap,
+        distance: f64,
+    ) -> Result<(), GpuError> {
         gpu.check_resource_scope(&self.gpu_data.ownership)?;
-        if !distance.is_finite() || distance <= 0.1 || distance > f32::MAX as f64 {
+        let resolution = map.resolution();
+        if resolution.is_some()
+            && (!distance.is_finite() || distance <= 0.1 || distance > f32::MAX as f64)
+        {
             return Err(GpuError::InvalidDescriptor("invalid shadow distance"));
         }
-        if self.gpu_data.shadow.is_none() {
-            self.gpu_data.shadow =
-                Some(ShadowResources::new(gpu, &self.gpu_data, self.color).await?);
-            self.graph = None;
+        if self
+            .gpu_data
+            .shadow
+            .as_ref()
+            .map(|active| active.resolution)
+            != resolution
+        {
+            let replacement = match resolution {
+                Some(size) => {
+                    Some(ShadowResources::new(gpu, &self.gpu_data, self.color, size).await?)
+                }
+                None => None,
+            };
+            let graph = match (&self.graph, &self.table) {
+                (Some(graph), Some(table)) => Some(SceneGraph::new(
+                    gpu,
+                    &self.gpu_data,
+                    table.bytes as u64,
+                    graph.size,
+                    self.color,
+                    graph.output,
+                    resolution,
+                )?),
+                _ => None,
+            };
+            self.gpu_data.shadow = replacement;
+            self.rebuilt |= graph.is_some();
+            self.graph = graph;
             self.created = true;
         }
         self.shadow_distance = distance;
@@ -323,6 +386,10 @@ impl SceneRenderer {
                 extent,
                 self.color,
                 output,
+                self.gpu_data
+                    .shadow
+                    .as_ref()
+                    .map(|shadow| shadow.resolution),
             )?;
             if let Some(old) = &self.graph {
                 gpu.destroy_depth_texture(&old.depth)?;
@@ -337,7 +404,8 @@ impl SceneRenderer {
         }
         let started = Instant::now();
         let stable = options.stable_instance_order || options.partial_uploads;
-        let mut stats = if self.gpu_data.shadow.is_some() {
+        let mut stats = if let Some(shadow) = &self.gpu_data.shadow {
+            let resolution = shadow.resolution;
             let fit_started = Instant::now();
             let light = crate::cube_lighting::light_uniforms()[0];
             let mut fit = ShadowFit::new(
@@ -345,7 +413,7 @@ impl SceneRenderer {
                 f64::from(width) / f64::from(height),
                 self.shadow_distance,
                 mythraan_math::glam::DVec3::new(light[0].into(), light[1].into(), light[2].into()),
-                RESOLUTION,
+                resolution,
             )
             .ok_or(GpuError::InvalidDescriptor("invalid shadow fit"))?;
             let fit_elapsed = fit_started.elapsed();
@@ -360,7 +428,7 @@ impl SceneRenderer {
             for (bytes, value) in self.light_bytes.as_chunks_mut::<4>().0.iter_mut().zip(
                 fit.matrix().to_cols_array().into_iter().chain([
                     if self.filter == ShadowFilter::Pcf {
-                        1.0 / RESOLUTION as f32
+                        1.0 / resolution as f32
                     } else {
                         0.0
                     },
@@ -380,7 +448,7 @@ impl SceneRenderer {
                     fit.texel,
                     self.shadow_distance,
                     stats.casters,
-                    RESOLUTION,
+                    resolution,
                     self.filter,
                     self.normal_offset
                 );
@@ -658,6 +726,92 @@ fn pack_globals(view: Mat4, projection: Mat4) -> [u8; GLOBAL_BYTES] {
 mod tests {
     use super::*;
     use mythraan_math::glam::Vec3;
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn shadow_resolution_replacement_retires_maps_and_preserves_active_on_error()
+    -> Result<(), GpuError> {
+        crate::golden::block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let size = [24; 2];
+            let target = gpu.create_readback_target(size).await?;
+            let baseline = gpu.live_resource_count()?;
+            let world = World::new();
+            let camera = Camera::looking_at(Vec3::Z, Vec3::ZERO, 1.0).unwrap();
+            let mut scene =
+                SceneRenderer::new(&mut gpu, SceneResources::default(), ColorFormat::Rgba8Srgb)
+                    .await?;
+            scene.enable_shadows(&mut gpu, 12.0).await?;
+            scene
+                .capture(
+                    &mut gpu,
+                    &target,
+                    &world,
+                    size,
+                    camera,
+                    SceneOptions::default(),
+                )
+                .await?;
+            let initial_map = scene.gpu_data.shadow.as_ref().unwrap().map.clone();
+            let shadow_count = gpu.live_resource_count()?;
+
+            let error = scene
+                .configure_shadows(&mut gpu, ShadowMap::Map1024, f64::NAN)
+                .await;
+            assert!(matches!(error, Err(GpuError::InvalidDescriptor(_))));
+            assert_eq!(scene.gpu_data.shadow.as_ref().unwrap().map, initial_map);
+            assert!(scene.graph.is_some());
+
+            let mut previous = initial_map;
+            for map in [ShadowMap::Map1024, ShadowMap::Map2048, ShadowMap::Map1024] {
+                scene.configure_shadows(&mut gpu, map, 12.0).await?;
+                let current = scene.gpu_data.shadow.as_ref().unwrap().map.clone();
+                assert_ne!(current, previous);
+                // Scoped GPU handles remain live until the next retirement sweep.
+                assert!(gpu.live_resource_count()? > shadow_count);
+                let (pixels, _) = scene
+                    .capture(
+                        &mut gpu,
+                        &target,
+                        &world,
+                        size,
+                        camera,
+                        SceneOptions::default(),
+                    )
+                    .await?;
+                assert_eq!(pixels.len(), 24 * 24 * 4);
+                gpu.wait_idle()?;
+                assert_eq!(gpu.live_resource_count()?, shadow_count);
+                assert!(matches!(
+                    gpu.destroy_depth_texture(&previous),
+                    Err(GpuError::InvalidHandle(_))
+                ));
+                scene.configure_shadows(&mut gpu, map, 12.0).await?;
+                assert_eq!(scene.gpu_data.shadow.as_ref().unwrap().map, current);
+                previous = current;
+            }
+            scene
+                .configure_shadows(&mut gpu, ShadowMap::Off, 0.0)
+                .await?;
+            let (pixels, _) = scene
+                .capture(
+                    &mut gpu,
+                    &target,
+                    &world,
+                    size,
+                    camera,
+                    SceneOptions::default(),
+                )
+                .await?;
+            assert_eq!(pixels.len(), 24 * 24 * 4);
+            assert!(scene.gpu_data.shadow.is_none());
+            drop(scene);
+            gpu.wait_idle()?;
+            assert_eq!(gpu.live_resource_count()?, baseline);
+            assert_eq!(gpu.retired_resource_count()?, 0);
+            Ok(())
+        })
+    }
 
     #[test]
     #[ignore = "requires a native Metal adapter"]

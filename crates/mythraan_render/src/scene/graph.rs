@@ -25,6 +25,7 @@ impl SceneGraph {
         size: [u32; 2],
         color: ColorFormat,
         output: TextureUse,
+        shadow_resolution: Option<u32>,
     ) -> Result<Self, GpuError> {
         let meshes = catalog
             .meshes
@@ -35,10 +36,8 @@ impl SceneGraph {
         let invalid = |_| GpuError::InvalidDescriptor("invalid instance graph");
         let (mut graph, mut operation) =
             Self::declare(meshes, materials, object_bytes, color, output).map_err(invalid)?;
-        let writer = catalog
-            .shadow
-            .as_ref()
-            .map(|_| Self::add_shadow(&mut graph, &mut operation));
+        let writer =
+            shadow_resolution.map(|size| Self::add_shadow(&mut graph, &mut operation, size));
         graph.add_pass(operation.clone());
         if let Some(pass) = &writer {
             graph.add_pass(pass.clone());
@@ -56,12 +55,12 @@ impl SceneGraph {
         })
     }
 
-    fn add_shadow(graph: &mut Graph, main: &mut Pass) -> Pass {
+    fn add_shadow(graph: &mut Graph, main: &mut Pass, resolution: u32) -> Pass {
         let map = graph.texture(
             "directional shadow",
             Origin::Transient,
             TextureDesc {
-                extent: Extent::Fixed([super::shadow_resources::RESOLUTION; 2]),
+                extent: Extent::Fixed([resolution; 2]),
                 format: Format::Depth(DepthFormat::Depth32Float),
                 samples: 1,
                 usage: TextureUse::DEPTH.also(TextureUse::SAMPLED),
@@ -234,7 +233,7 @@ mod tests {
             TextureUse::COPY_SRC,
         )
         .unwrap();
-        let mut writer = SceneGraph::add_shadow(&mut graph, &mut main);
+        let mut writer = SceneGraph::add_shadow(&mut graph, &mut main, 2048);
         writer.reads.pop();
         graph.add_pass(main.clone());
         graph.add_pass(writer.clone());

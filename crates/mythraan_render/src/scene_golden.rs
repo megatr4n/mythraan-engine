@@ -2,14 +2,23 @@ use mythraan_ecs::World;
 use mythraan_math::{aabb::Aabb, camera::Camera, glam::Vec3, transform::Transform};
 
 use super::*;
-use crate::scene::{Material, Mesh, SceneOptions, SceneRenderer, SceneResources};
+use crate::scene::{Material, Mesh, SceneOptions, SceneRenderer, SceneResources, ShadowMap};
 
 async fn render_scene(shadows: bool) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    render_scene_with(shadows, None, None).await
+    render_scene_with(
+        if shadows {
+            ShadowMap::Map2048
+        } else {
+            ShadowMap::Off
+        },
+        None,
+        None,
+    )
+    .await
 }
 
 async fn render_scene_with(
-    shadows: bool,
+    map: ShadowMap,
     rejected_caster: Option<f32>,
     filter: Option<crate::scene::ShadowFilter>,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -99,8 +108,8 @@ async fn render_scene_with(
             )),
         )?;
     }
-    if shadows {
-        renderer.enable_shadows(&mut gpu, 12.0).await?;
+    if map != ShadowMap::Off {
+        renderer.configure_shadows(&mut gpu, map, 12.0).await?;
         if let Some(filter) = filter {
             renderer.set_shadow_filter(filter, 1.5)?;
         }
@@ -547,7 +556,7 @@ fn rejected_caster_does_not_change_scene_pixels() -> Result<(), Box<dyn std::err
     block_on(async {
         let reference = render_scene(true).await?;
         for distance in [65_536.0, 4_194_304.0, 1e9] {
-            let image = render_scene_with(true, Some(distance), None).await?;
+            let image = render_scene_with(ShadowMap::Map2048, Some(distance), None).await?;
             assert!(
                 reference == image,
                 "a rejected caster changed pixels at {distance} m"
@@ -562,7 +571,12 @@ fn rejected_caster_does_not_change_scene_pixels() -> Result<(), Box<dyn std::err
 fn default_shadow_filter_softens_hard_shadow_edge() -> Result<(), Box<dyn std::error::Error>> {
     block_on(async {
         let default = render_scene(true).await?;
-        let hard = render_scene_with(true, None, Some(crate::scene::ShadowFilter::Hard)).await?;
+        let hard = render_scene_with(
+            ShadowMap::Map2048,
+            None,
+            Some(crate::scene::ShadowFilter::Hard),
+        )
+        .await?;
         let red = |pixels: &[u8], x: usize, y: usize| pixels[(y * SIZE[0] as usize + x) * 4];
         assert_eq!(red(&default, 72, 56), red(&hard, 72, 56));
         let edge = red(&default, 59, 42);
@@ -570,6 +584,28 @@ fn default_shadow_filter_softens_hard_shadow_edge() -> Result<(), Box<dyn std::e
             edge > red(&hard, 59, 42) + 10 && edge < 134,
             "default edge red was {edge}"
         );
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn smaller_shadow_map_preserves_scene_contact_and_lit_ground()
+-> Result<(), Box<dyn std::error::Error>> {
+    block_on(async {
+        let reference = render_scene(true).await?;
+        let small = render_scene_with(ShadowMap::Map1024, None, None).await?;
+        let difference = compare::measure(&reference, &small)
+            .ok_or_else(|| io::Error::other("invalid shadow readback"))?;
+        eprintln!("1024 vs 2048: {difference:?}");
+        for (x, y) in [(67, 59), (72, 56), (24, 56)] {
+            let i = (SIZE[0] as usize * y + x) * 4;
+            assert_eq!(
+                &small[i..i + 4],
+                &reference[i..i + 4],
+                "(x, y) = ({x}, {y})"
+            );
+        }
         Ok(())
     })
 }
