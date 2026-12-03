@@ -70,7 +70,7 @@ fn visibility(position: vec3f, normal: vec3f, incidence: f32) -> f32 {
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let tap = uv + vec2f(f32(x), f32(y)) * shadow.parameters.x;
-            if all(tap >= vec2f(0)) && all(tap <= vec2f(1)) {
+            if all(tap >= vec2f(0)) && all(tap < vec2f(1)) {
                 sum += textureSampleCompareLevel(shadow_map, shadow_sampler, tap, projected.z);
             } else {
                 sum += 1.0;
