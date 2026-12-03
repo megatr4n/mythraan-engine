@@ -319,3 +319,6 @@ fn rejected_lit_material_binding_keeps_the_drawable_pipeline()
 
 #[path = "scene_golden.rs"]
 mod scene;
+
+#[path = "golden_shadow_sampling.rs"]
+mod shadow_sampling;
