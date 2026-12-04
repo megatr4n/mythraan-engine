@@ -60,7 +60,7 @@ fn studio() -> Result<(World, SceneResources), Box<dyn Error>> {
     let mut resources = SceneResources::default();
     let mesh = resources.insert_mesh(Mesh::unit_cube());
     let neutral = resources.insert_material(Material {
-        base: Color::from_srgba([181.0 / 255.0, 173.0 / 255.0, 159.0 / 255.0, 1.0])
+        base: Color::from_srgba([213.0 / 255.0, 206.0 / 255.0, 194.0 / 255.0, 1.0])
             .to_linear_rgba(),
     });
     let mut world = World::new();

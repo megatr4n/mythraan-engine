@@ -63,9 +63,9 @@ fn viewport_pixel(ndc: vec2f, grid_enabled: bool) -> ViewportPixel {
     let ray = basis * vec3f(ndc.x / frame.projection[0].x, ndc.y / frame.projection[1].y, -1);
     let direction = normalize(ray);
     // Linear forms of the viewport's sRGB authoring swatches.
-    let horizon = vec3f(0.8070, 0.7305, 0.6445);
-    let zenith = vec3f(0.2462, 0.3185, 0.3864);
-    let elevation = smoothstep(0.0, 0.72, direction.y);
+    let horizon = vec3f(0.82, 0.61, 0.44);
+    let zenith = vec3f(0.055, 0.12, 0.23);
+    let elevation = smoothstep(-0.035, 0.33, direction.y);
     var color = mix(horizon, zenith, elevation);
     color = mix(color, vec3f(0.24, 0.19, 0.16), smoothstep(0.0, 0.5, -direction.y));
     let alignment = dot(direction, frame.light_direction_ambient.xyz);
@@ -81,13 +81,13 @@ fn viewport_pixel(ndc: vec2f, grid_enabled: bool) -> ViewportPixel {
         let normal = vec3f(0, 1, 0);
         let incidence = max(frame.light_direction_ambient.y, 0.0);
         let direct = frame.light_color_intensity.rgb * frame.light_color_intensity.w * incidence;
-        color = vec3f(0.3325, 0.2502, 0.2159) *
+        color = vec3f(0.218, 0.167, 0.143) *
             (vec3f(frame.light_direction_ambient.w) + visibility(ground, normal, incidence) * direct);
         let fade = 1.0 - smoothstep(10.0, 28.0, ground_t);
         if grid_enabled {
             let minor = filtered_grid(ground.xz, footprint, 1.0);
             let major = filtered_grid(ground.xz, footprint, 10.0);
-            color *= 1.0 + fade * max(0.19 * minor, 0.34 * major);
+            color = mix(color, vec3f(0.44, 0.37, 0.31), fade * max(0.20 * minor, 0.32 * major));
         }
         let width = max(footprint.yx, vec2f(1e-5));
         let axes = (1.0 - smoothstep(width * 0.12, width * 0.88, abs(ground.zx))) * fade;

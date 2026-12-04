@@ -302,7 +302,7 @@ impl SceneRenderer {
             .try_normalize()
             .filter(|direction| direction.y > 0.0)
             .ok_or(GpuError::InvalidDescriptor("invalid editor sun direction"))?;
-        self.lighting = [direction.extend(0.32).to_array(), [1.0, 0.95, 0.88, 0.85]];
+        self.lighting = [direction.extend(0.21).to_array(), [1.0, 0.95, 0.88, 1.16]];
         self.log_fit = true;
         Ok(())
     }
