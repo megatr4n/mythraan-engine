@@ -8,6 +8,18 @@ use mythraan_gpu::{
 
 pub(super) const LIGHT_BYTES: usize = 80;
 
+const VIEWPORT_SHADER: &str = concat!(
+    include_str!("../../shaders/scene_shadow.wgsl"),
+    "\n",
+    include_str!("../../shaders/editor_viewport.wgsl"),
+);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ViewportPalette {
+    Studio,
+    Neutral,
+}
+
 pub(super) struct ShadowResources {
     pub resolution: u32,
     pub map: DepthTextureHandle,
@@ -26,6 +38,7 @@ pub(super) struct Viewport {
     pub plain: RenderPipelineHandle,
     pub grid: RenderPipelineHandle,
     pub reader_msaa4: Option<RenderPipelineHandle>,
+    pub palette: ViewportPalette,
     _ownership: ResourceScope,
 }
 
@@ -165,23 +178,26 @@ impl ShadowResources {
         gpu: &mut Gpu,
         target: ColorFormat,
         msaa4: bool,
+        palette: ViewportPalette,
     ) -> Result<(), GpuError> {
         if let Some(viewport) = &self.viewport {
-            return if viewport.reader_msaa4.is_some() == msaa4 {
+            return if viewport.reader_msaa4.is_some() == msaa4 && viewport.palette == palette {
                 Ok(())
             } else {
                 Err(GpuError::InvalidDescriptor(
-                    "viewport sample count is fixed at setup",
+                    "viewport sample count and palette are fixed at setup",
                 ))
             };
         }
         let mut ownership = gpu.resource_scope()?;
+        let neutral_source = (palette == ViewportPalette::Neutral).then(|| {
+            format!(
+                "{VIEWPORT_SHADER}\n{}",
+                include_str!("../../shaders/editor_viewport_neutral.wgsl")
+            )
+        });
         let shader = gpu
-            .create_shader(concat!(
-                include_str!("../../shaders/scene_shadow.wgsl"),
-                "\n",
-                include_str!("../../shaders/editor_viewport.wgsl"),
-            ))
+            .create_shader(neutral_source.as_deref().unwrap_or(VIEWPORT_SHADER))
             .await?;
         ownership.track(ScopedResource::Shader(shader.clone()));
         let descriptor = |fragment: &str| RenderPipelineDesc {
@@ -192,9 +208,13 @@ impl ShadowResources {
             vertex_buffers: Vec::new(),
             target,
         };
-        let plain = viewport_pipeline(gpu, descriptor("viewport_plain"), msaa4).await?;
+        let [plain_entry, grid_entry] = match palette {
+            ViewportPalette::Studio => ["viewport_plain", "viewport_grid"],
+            ViewportPalette::Neutral => ["preview_plain", "preview_grid"],
+        };
+        let plain = viewport_pipeline(gpu, descriptor(plain_entry), msaa4).await?;
         ownership.track(ScopedResource::RenderPipeline(plain.clone()));
-        let grid = viewport_pipeline(gpu, descriptor("viewport_grid"), msaa4).await?;
+        let grid = viewport_pipeline(gpu, descriptor(grid_entry), msaa4).await?;
         ownership.track(ScopedResource::RenderPipeline(grid.clone()));
         let reader_msaa4 = if msaa4 {
             let reader = viewport_pipeline(gpu, self.reader_desc.clone(), true).await?;
@@ -207,6 +227,7 @@ impl ShadowResources {
             plain,
             grid,
             reader_msaa4,
+            palette,
             _ownership: ownership,
         });
         Ok(())

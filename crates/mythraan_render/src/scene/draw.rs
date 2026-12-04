@@ -15,7 +15,7 @@ use mythraan_math::{
     glam::{Mat4, Vec3},
 };
 
-use super::shadow_resources::{LIGHT_BYTES, ShadowResources};
+use super::shadow_resources::{LIGHT_BYTES, ShadowResources, ViewportPalette};
 use super::{
     ExtractionStats, INSTANCE_BYTES, SceneExtraction, SceneResources,
     gpu_data::{GLOBAL_BYTES, SceneGpu, make_group},
@@ -253,7 +253,12 @@ impl SceneRenderer {
                 && let Some(shadow) = &mut replacement
             {
                 shadow
-                    .enable_viewport(gpu, self.color, viewport.reader_msaa4.is_some())
+                    .enable_viewport(
+                        gpu,
+                        self.color,
+                        viewport.reader_msaa4.is_some(),
+                        viewport.palette,
+                    )
                     .await?;
             }
             let graph = match (&self.graph, &self.table) {
@@ -286,6 +291,26 @@ impl SceneRenderer {
         gpu: &mut Gpu,
         msaa4: bool,
     ) -> Result<(), GpuError> {
+        self.enable_viewport(gpu, msaa4, ViewportPalette::Studio)
+            .await
+    }
+
+    pub(crate) async fn enable_editor_layout_preview(
+        &mut self,
+        gpu: &mut Gpu,
+    ) -> Result<(), GpuError> {
+        self.enable_viewport(gpu, false, ViewportPalette::Neutral)
+            .await?;
+        self.lighting[1] = [1.0, 1.0, 1.0, 1.08];
+        Ok(())
+    }
+
+    async fn enable_viewport(
+        &mut self,
+        gpu: &mut Gpu,
+        msaa4: bool,
+        palette: ViewportPalette,
+    ) -> Result<(), GpuError> {
         gpu.check_resource_scope(&self.gpu_data.ownership)?;
         if msaa4 && self.graph.is_some() {
             return Err(GpuError::InvalidDescriptor(
@@ -298,7 +323,7 @@ impl SceneRenderer {
             .ok_or(GpuError::InvalidDescriptor(
                 "editor viewport requires directional shadows",
             ))?
-            .enable_viewport(gpu, self.color, msaa4)
+            .enable_viewport(gpu, self.color, msaa4, palette)
             .await?;
         self.created = true;
         Ok(())
@@ -871,6 +896,39 @@ mod tests {
                 gpu.wait_idle()?;
                 let count = gpu.live_resource_count()?;
                 assert_eq!(*live.get_or_insert(count), count);
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn layout_preview_horizon_matches_the_srgb_swatch() -> Result<(), GpuError> {
+        crate::golden::block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let size = [160, 120];
+            let target = gpu.create_readback_target(size).await?;
+            let mut scene =
+                SceneRenderer::new(&mut gpu, SceneResources::default(), ColorFormat::Rgba8Srgb)
+                    .await?;
+            scene.enable_shadows(&mut gpu, 16.0).await?;
+            scene.enable_editor_layout_preview(&mut gpu).await?;
+            let eye = Vec3::new(4.0, 3.0, 6.0);
+            let camera = Camera::looking_at(eye, eye + Vec3::NEG_Z, 3.0).unwrap();
+            let (pixels, _) = scene
+                .capture(
+                    &mut gpu,
+                    &target,
+                    &World::new(),
+                    size,
+                    camera,
+                    SceneOptions::default(),
+                )
+                .await?;
+            let texel = (59 * 160 + 80) * 4;
+            let horizon = &pixels[texel..texel + 3];
+            for (&actual, expected) in horizon.iter().zip([124, 132, 141]) {
+                assert!(actual.abs_diff(expected) <= 2, "{horizon:?}");
             }
             Ok(())
         })

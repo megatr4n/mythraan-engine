@@ -331,6 +331,14 @@ impl<W: WindowHandle> Renderer<W> {
         scene.enable_editor_viewport(&mut self.gpu, false).await
     }
 
+    /// Enables the single-sampled neutral environment for the editor layout preview.
+    pub async fn enable_scene_layout_preview(
+        &mut self,
+        scene: &mut SceneRenderer,
+    ) -> Result<(), GpuError> {
+        scene.enable_editor_layout_preview(&mut self.gpu).await
+    }
+
     /// Enables the shadowed editor environment with four samples and a color
     /// resolve. Call before the first scene frame, after configuring shadows.
     pub async fn enable_scene_editor_viewport_msaa4(
