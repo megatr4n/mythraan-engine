@@ -1,0 +1,286 @@
+use mythraan_app::{App, Plugin};
+use mythraan_ecs::World;
+use mythraan_reflect::RegisterTypeError;
+use mythraan_runtime::{
+    PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey, StudioModifiers,
+    StudioOverlay, UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio,
+};
+
+use crate::panels::EditorPanels;
+
+/// Registers the studio editor and its reflected inspector.
+pub struct EditorPlugin;
+
+impl Plugin for EditorPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(EditorPanels::new());
+    }
+}
+
+/// Opens the native editor on the example studio scene.
+pub fn run(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    let panels = app
+        .world_mut()
+        .resources_mut()
+        .remove::<Result<EditorPanels, RegisterTypeError>>()
+        .ok_or_else(|| {
+            std::io::Error::other("register EditorPlugin before launching the studio")
+        })??;
+    run_studio(Host {
+        panels,
+        modifiers: StudioModifiers::default(),
+    })
+}
+
+struct Host {
+    panels: EditorPanels,
+    modifiers: StudioModifiers,
+}
+
+impl StudioOverlay for Host {
+    fn replace_surface(&mut self) {
+        self.panels.reset_context();
+        self.modifiers = StudioModifiers::default();
+    }
+
+    fn frame(&mut self, input: StudioInput<'_>, world: &mut World) -> StudioFrame {
+        if input
+            .events
+            .iter()
+            .any(|event| matches!(event, StudioEvent::CameraCapture))
+        {
+            self.panels.context().memory_mut(|memory| {
+                if let Some(id) = memory.focused() {
+                    memory.surrender_focus(id);
+                }
+            });
+        }
+        let raw = egui_input(&input, &mut self.modifiers);
+        let frame = self.panels.show(raw, world, input.objects, input.fps);
+        let context = self.panels.context();
+        let scale = frame.output.pixels_per_point;
+        let viewport = rect(frame.viewport, scale, input.extent).unwrap_or(PixelRect {
+            origin: [0, 0],
+            size: [0, 0],
+        });
+        let cursor = match frame.output.platform_output.cursor_icon {
+            egui::CursorIcon::PointingHand => StudioCursor::Hand,
+            egui::CursorIcon::Text => StudioCursor::Text,
+            egui::CursorIcon::ResizeHorizontal
+            | egui::CursorIcon::ResizeEast
+            | egui::CursorIcon::ResizeWest => StudioCursor::Resize,
+            _ => StudioCursor::Default,
+        };
+        let ui = paint(context, frame.output, input.extent);
+        StudioFrame {
+            ui,
+            viewport,
+            toggle_grid: frame.toggle_grid,
+            wants_keyboard: context.egui_wants_keyboard_input(),
+            cursor,
+        }
+    }
+}
+
+fn egui_input(input: &StudioInput<'_>, previous: &mut StudioModifiers) -> egui::RawInput {
+    let mut raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(
+                input.extent[0] as f32 / input.scale,
+                input.extent[1] as f32 / input.scale,
+            ),
+        )),
+        time: Some(input.time),
+        focused: input.focused,
+        ..Default::default()
+    };
+    raw.viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .native_pixels_per_point = Some(input.scale);
+    let point = |[x, y]: [f32; 2]| egui::pos2(x / input.scale, y / input.scale);
+    let mut current = *previous;
+    raw.events
+        .extend(input.events.iter().map(|event| match *event {
+            StudioEvent::Pointer(pos) => egui::Event::PointerMoved(point(pos)),
+            StudioEvent::Primary(pos, pressed) => egui::Event::PointerButton {
+                pos: point(pos),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: modifiers(current),
+            },
+            StudioEvent::PointerGone | StudioEvent::CameraCapture => egui::Event::PointerGone,
+            StudioEvent::Scroll([x, y], lines) => {
+                let (unit, factor) = if lines {
+                    (egui::MouseWheelUnit::Line, 1.0)
+                } else {
+                    (egui::MouseWheelUnit::Point, input.scale.recip())
+                };
+                egui::Event::MouseWheel {
+                    unit,
+                    delta: egui::vec2(x, y) * factor,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: modifiers(current),
+                }
+            }
+            StudioEvent::Key(key, pressed, repeat) => egui::Event::Key {
+                key: egui_key(key),
+                physical_key: None,
+                pressed,
+                repeat,
+                modifiers: modifiers(current),
+            },
+            StudioEvent::Text(ref text) => egui::Event::Text(text.clone()),
+            StudioEvent::Modifiers(state) => {
+                current = state;
+                egui::Event::ModifiersChanged(modifiers(state))
+            }
+            StudioEvent::Focus(focused) => egui::Event::WindowFocused(focused),
+        }));
+    *previous = current;
+    raw
+}
+
+fn modifiers(modifiers: StudioModifiers) -> egui::Modifiers {
+    egui::Modifiers {
+        alt: modifiers.alt,
+        ctrl: modifiers.control,
+        shift: modifiers.shift,
+        mac_cmd: modifiers.command,
+        command: modifiers.command,
+    }
+}
+
+fn egui_key(key: StudioKey) -> egui::Key {
+    use egui::Key;
+    match key {
+        StudioKey::Enter => Key::Enter,
+        StudioKey::Escape => Key::Escape,
+        StudioKey::Tab => Key::Tab,
+        StudioKey::Backspace => Key::Backspace,
+        StudioKey::Delete => Key::Delete,
+        StudioKey::Home => Key::Home,
+        StudioKey::End => Key::End,
+        StudioKey::Left => Key::ArrowLeft,
+        StudioKey::Right => Key::ArrowRight,
+        StudioKey::Up => Key::ArrowUp,
+        StudioKey::Down => Key::ArrowDown,
+        StudioKey::A => Key::A,
+    }
+}
+
+fn rect(rect: egui::Rect, scale: f32, extent: [u32; 2]) -> Option<PixelRect> {
+    PixelRect::from_points(
+        [rect.min.x, rect.min.y],
+        [rect.max.x, rect.max.y],
+        scale,
+        extent,
+    )
+}
+
+fn paint(context: &egui::Context, mut output: egui::FullOutput, extent: [u32; 2]) -> UiFrame {
+    let scale = output.pixels_per_point;
+    let meshes = context
+        .tessellate(output.shapes, scale)
+        .into_iter()
+        .filter_map(|primitive| {
+            let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive else {
+                return None;
+            };
+            let egui::TextureId::Managed(texture) = mesh.texture_id else {
+                return None;
+            };
+            let clip = rect(primitive.clip_rect, scale, extent)?;
+            Some(UiMesh {
+                texture,
+                clip,
+                indices: mesh.indices,
+                vertices: mesh
+                    .vertices
+                    .into_iter()
+                    .map(|v| UiVertex {
+                        position: [v.pos.x * scale, v.pos.y * scale],
+                        uv: [v.uv.x, v.uv.y],
+                        color: v.color.to_array(),
+                    })
+                    .collect(),
+            })
+        })
+        .collect();
+    let textures = output
+        .textures_delta
+        .set
+        .drain()
+        .flat_map(|(id, deltas)| deltas.into_iter().map(move |delta| (id, delta)))
+        .filter_map(|(id, delta)| {
+            let egui::TextureId::Managed(texture) = id else {
+                return None;
+            };
+            let egui::ImageData::Color(image) = delta.image;
+            Some(UiTextureUpdate {
+                texture,
+                size: image.size.map(|v| v as u32),
+                origin: delta.pos.map(|pos| pos.map(|v| v as u32)),
+                pixels: image.pixels.iter().map(|pixel| pixel.to_array()).collect(),
+            })
+        })
+        .collect();
+    let release = output
+        .textures_delta
+        .free
+        .drain()
+        .filter_map(|id| match id {
+            egui::TextureId::Managed(id) => Some(id),
+            egui::TextureId::User(_) => None,
+        })
+        .collect();
+    UiFrame {
+        textures,
+        meshes,
+        release,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retina_input_uses_points_and_preserves_modifier_event_order() {
+        let command = StudioModifiers {
+            command: true,
+            ..StudioModifiers::default()
+        };
+        let events = [
+            StudioEvent::Pointer([300.0, 40.0]),
+            StudioEvent::Modifiers(command),
+            StudioEvent::Key(StudioKey::A, true, false),
+            StudioEvent::Modifiers(StudioModifiers::default()),
+            StudioEvent::Primary([300.0, 40.0], true),
+        ];
+        let input = StudioInput {
+            extent: [1920, 1080],
+            scale: 2.0,
+            focused: true,
+            time: 0.5,
+            fps: None,
+            events: &events,
+            objects: &[],
+        };
+        let raw = egui_input(&input, &mut StudioModifiers::default());
+        let screen = raw.screen_rect.unwrap();
+        assert_eq!(screen.size(), egui::vec2(960.0, 540.0));
+        assert!(matches!(
+            raw.events.as_slice(),
+            [
+                egui::Event::PointerMoved(pos),
+                egui::Event::ModifiersChanged(_),
+                egui::Event::Key { modifiers: keys, .. },
+                egui::Event::ModifiersChanged(_),
+                egui::Event::PointerButton { modifiers: pointer, .. },
+            ] if *pos == egui::pos2(150.0, 20.0) && keys.mac_cmd && !pointer.mac_cmd
+        ));
+    }
+}

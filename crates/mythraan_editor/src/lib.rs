@@ -3,7 +3,8 @@
 //! Editor widgets and reversible scene edits.
 
 mod commands;
+mod host;
 mod panels;
 
 pub use commands::TransformEdit;
-pub use panels::{EditorPanels, PanelFrame};
+pub use host::{EditorPlugin, run};

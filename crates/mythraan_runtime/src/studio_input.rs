@@ -51,6 +51,8 @@ pub enum StudioEvent {
     Primary([f32; 2], bool),
     /// Pointer no longer interacts with panels.
     PointerGone,
+    /// The viewport captured the pointer for camera control.
+    CameraCapture,
     /// Relative scroll deltas and whether they are in lines.
     Scroll([f32; 2], bool),
     /// Logical navigation key, down state, and repeat flag.
@@ -71,8 +73,6 @@ pub struct StudioInput<'a> {
     pub scale: f32,
     /// Whether the window currently has keyboard focus.
     pub focused: bool,
-    /// Current modifier state.
-    pub modifiers: StudioModifiers,
     /// Time since editor startup in seconds.
     pub time: f64,
     /// Frames per second from recently presented frames.

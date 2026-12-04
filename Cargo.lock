@@ -1170,9 +1170,11 @@ name = "mythraan_editor"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "mythraan_app",
  "mythraan_ecs",
  "mythraan_math",
  "mythraan_reflect",
+ "mythraan_runtime",
 ]
 
 [[package]]
@@ -1230,6 +1232,14 @@ dependencies = [
  "mythraan_render",
  "thiserror 2.0.21",
  "winit",
+]
+
+[[package]]
+name = "mythraan_sandbox"
+version = "0.1.0"
+dependencies = [
+ "mythraan_app",
+ "mythraan_editor",
 ]
 
 [[package]]

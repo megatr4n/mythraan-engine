@@ -205,7 +205,6 @@ impl Active {
                     extent: [size.width, size.height],
                     scale: self.window.scale_factor() as f32,
                     focused: editor.events.focused,
-                    modifiers: editor.events.modifiers,
                     time: editor.started.elapsed().as_secs_f64(),
                     fps: editor.fps.value,
                     events: &editor.events.pending,
@@ -268,7 +267,7 @@ impl Active {
             }
         }
         if enabled && let Some(editor) = &mut self.editor {
-            editor.events.pending.push(StudioEvent::PointerGone);
+            editor.events.pending.push(StudioEvent::CameraCapture);
         }
         self.window.set_cursor_visible(!enabled);
         self.captured = enabled;
@@ -347,6 +346,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Occluded(occluded) => {
                 active.occluded = occluded;
+                if occluded && let Some(editor) = &mut active.editor {
+                    editor.fps = Fps::default();
+                }
                 Ok(())
             }
             WindowEvent::Focused(false) if active.captured => {

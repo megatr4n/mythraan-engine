@@ -10,6 +10,8 @@ workspace = true
 
 [dependencies]
 egui.workspace = true
+mythraan_app.workspace = true
 mythraan_ecs.workspace = true
 mythraan_math.workspace = true
 mythraan_reflect.workspace = true
+mythraan_runtime.workspace = true
