@@ -36,6 +36,18 @@ fn filtered_grid(position: vec2f, footprint: vec2f, spacing: f32) -> f32 {
     return max(visible.x, visible.y);
 }
 
+fn upright_axis_hit(eye: vec3f, ray: vec3f, near: f32, radius: f32) -> f32 {
+    // The guides are drawn in Main, so they cannot cast scene shadows.
+    let divisor = select(min(ray, vec3f(-1e-6)), max(ray, vec3f(1e-6)), ray >= vec3f(0));
+    let a = (vec3f(-radius, 0, -radius) - eye) / divisor;
+    let b = (vec3f(radius, 4, radius) - eye) / divisor;
+    let low = min(a, b);
+    let high = max(a, b);
+    let enter = max(low.x, max(low.y, low.z));
+    let leave = min(high.x, min(high.y, high.z));
+    return select(0.0, near / max(enter, near), enter >= near && enter <= leave);
+}
+
 fn viewport_pixel(ndc: vec2f, grid_enabled: bool) -> ViewportPixel {
     let basis = transpose(mat3x3f(frame.view[0].xyz, frame.view[1].xyz, frame.view[2].xyz));
     let eye = basis * -frame.view[3].xyz;
@@ -67,7 +79,19 @@ fn viewport_pixel(ndc: vec2f, grid_enabled: bool) -> ViewportPixel {
             color = mix(color, vec3f(0.32, 0.37, 0.43), minor * 0.42);
             color = mix(color, vec3f(0.57, 0.63, 0.70), major * 0.74);
         }
+        let width = max(footprint.yx, vec2f(1e-5));
+        let axes = 1.0 - smoothstep(width * 0.18, width * 1.10, abs(ground.zx));
+        color = mix(color, vec3f(0.82, 0.035, 0.033), axes.x);
+        color = mix(color, vec3f(0.035, 0.20, 0.92), axes.y);
         depth = near / ground_t;
+    }
+    // Keep the finite Y guide readable at different viewport resolutions.
+    let axis_mid_depth = -(frame.view * vec4f(0, 2, 0, 1)).z;
+    let axis_radius = clamp(axis_mid_depth * fwidth(ndc.y) / frame.projection[1].y, 0.018, 0.20);
+    let y_depth = upright_axis_hit(eye, ray, near, axis_radius);
+    if y_depth > depth {
+        color = vec3f(0.05, 0.78, 0.15);
+        depth = y_depth;
     }
     return ViewportPixel(vec4f(color, 1), depth);
 }

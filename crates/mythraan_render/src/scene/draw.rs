@@ -778,6 +778,73 @@ mod tests {
 
     #[test]
     #[ignore = "requires a native Metal adapter"]
+    fn editor_viewport_keeps_axes_when_toggling_grid_and_centers_sun_on_light()
+    -> Result<(), GpuError> {
+        crate::golden::block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let size = [128; 2];
+            let target = gpu.create_readback_target(size).await?;
+            let world = World::new();
+            let mut scene =
+                SceneRenderer::new(&mut gpu, SceneResources::default(), ColorFormat::Rgba8Srgb)
+                    .await?;
+            scene.enable_shadows(&mut gpu, 16.0).await?;
+            scene.enable_editor_viewport(&mut gpu).await?;
+            let camera =
+                Camera::looking_at(Vec3::new(6.0, 5.0, 8.0), Vec3::new(0.0, 0.75, 0.0), 3.0)
+                    .unwrap();
+            let options = SceneOptions::default();
+            let (grid, _) = scene
+                .capture(&mut gpu, &target, &world, size, camera, options)
+                .await?;
+            scene.toggle_editor_grid();
+            let (plain, _) = scene
+                .capture(&mut gpu, &target, &world, size, camera, options)
+                .await?;
+            let center = (size[1] / 2 * size[0] + size[0] / 2) as usize;
+            let plane_start = (size[0] * size[1] / 2 * 4) as usize;
+            let difference = plain[plane_start..]
+                .chunks_exact(4)
+                .zip(grid[plane_start..].chunks_exact(4))
+                .filter(|(left, right)| left[0].abs_diff(right[0]) > 4)
+                .count();
+            assert!(difference > 100, "missing ground markings");
+            for (channel, area) in [
+                (0, plane_start..plain.len()),
+                (2, plane_start..plain.len()),
+                (1, 0..plain.len()),
+            ] {
+                assert!(
+                    plain[area].chunks_exact(4).any(|pixel| {
+                        pixel[channel] > 135
+                            && pixel[channel].saturating_sub(pixel[(channel + 1) % 3]) > 55
+                            && pixel[channel].saturating_sub(pixel[(channel + 2) % 3]) > 55
+                    }),
+                    "missing axis channel {channel} with the grid hidden"
+                );
+            }
+            scene.toggle_editor_grid();
+            let (restored, _) = scene
+                .capture(&mut gpu, &target, &world, size, camera, options)
+                .await?;
+            assert_eq!(grid, restored);
+            let [x, y, z, _] = crate::cube_lighting::light_uniforms()[0];
+            let eye = Vec3::new(0.0, 1.65, 0.0);
+            let toward_sun = Camera::looking_at(eye, eye + Vec3::new(x, y, z), 3.0).unwrap();
+            let (sky, _) = scene
+                .capture(&mut gpu, &target, &world, size, toward_sun, options)
+                .await?;
+            assert!(sky[center * 4] >= 245 && sky[center * 4 + 1] >= 230);
+            assert!(
+                sky[center * 4] > sky[0].saturating_add(40),
+                "sun does not contrast with the sky"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
     fn shadow_resolution_replacement_retires_maps_and_preserves_active_on_error()
     -> Result<(), GpuError> {
         crate::golden::block_on(async {
