@@ -12,7 +12,7 @@ use mythraan_gpu::{
 use mythraan_math::{
     camera::{Camera, reversed_perspective},
     frustum::Frustum,
-    glam::Mat4,
+    glam::{Mat4, Vec3},
 };
 
 use super::shadow_resources::{LIGHT_BYTES, ShadowResources};
@@ -157,6 +157,7 @@ pub struct SceneRenderer {
     shadow_distance: f64,
     shadow_fallback: ShadowFallback,
     light_bytes: [u8; LIGHT_BYTES],
+    lighting: [[f32; 4]; 2],
     editor_grid: bool,
     log_fit: bool,
     replay_shadow: bool,
@@ -195,6 +196,7 @@ impl SceneRenderer {
             shadow_distance: 0.0,
             shadow_fallback: ShadowFallback::new(),
             light_bytes: [0; LIGHT_BYTES],
+            lighting: crate::cube_lighting::light_uniforms(),
             editor_grid: true,
             log_fit: false,
             replay_shadow: false,
@@ -291,6 +293,18 @@ impl SceneRenderer {
     /// Toggles meter markings in the optional editor viewport.
     pub fn toggle_editor_grid(&mut self) {
         self.editor_grid = !self.editor_grid;
+    }
+
+    /// Sets the editor's warm daylight and softer ambient fill. The world-space
+    /// vector points toward the same sun used for shading and shadow placement.
+    pub fn set_editor_daylight(&mut self, toward_sun: Vec3) -> Result<(), GpuError> {
+        let direction = toward_sun
+            .try_normalize()
+            .filter(|direction| direction.y > 0.0)
+            .ok_or(GpuError::InvalidDescriptor("invalid editor sun direction"))?;
+        self.lighting = [direction.extend(0.32).to_array(), [1.0, 0.95, 0.88, 0.85]];
+        self.log_fit = true;
+        Ok(())
     }
 
     pub(crate) fn handle_shadow_support(
@@ -441,7 +455,7 @@ impl SceneRenderer {
         let mut stats = if let Some(shadow) = &self.gpu_data.shadow {
             let resolution = shadow.resolution;
             let fit_started = Instant::now();
-            let light = crate::cube_lighting::light_uniforms()[0];
+            let light = self.lighting[0];
             let mut fit = ShadowFit::new(
                 camera,
                 f64::from(width) / f64::from(height),
@@ -526,7 +540,7 @@ impl SceneRenderer {
             });
         }
         stats.collect = started.elapsed();
-        Ok((pack_globals(view, projection), stats))
+        Ok((pack_globals(view, projection, self.lighting), stats))
     }
 
     fn draw_parts(&mut self) -> Result<(SceneDraw<'_>, &mut Vec<u8>), GpuError> {
@@ -758,12 +772,12 @@ fn allocation_error(_: std::collections::TryReserveError) -> GpuError {
     GpuError::InvalidDescriptor("scene scratch allocation failed")
 }
 
-fn pack_globals(view: Mat4, projection: Mat4) -> [u8; GLOBAL_BYTES] {
+fn pack_globals(view: Mat4, projection: Mat4, lighting: [[f32; 4]; 2]) -> [u8; GLOBAL_BYTES] {
     let values = view
         .to_cols_array()
         .into_iter()
         .chain(projection.to_cols_array())
-        .chain(crate::cube_lighting::light_uniforms().into_iter().flatten());
+        .chain(lighting.into_iter().flatten());
     let mut bytes = [0; GLOBAL_BYTES];
     for (output, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(values) {
         *output = value.to_le_bytes();
@@ -774,7 +788,6 @@ fn pack_globals(view: Mat4, projection: Mat4) -> [u8; GLOBAL_BYTES] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mythraan_math::glam::Vec3;
 
     #[test]
     #[ignore = "requires a native Metal adapter"]
@@ -828,9 +841,11 @@ mod tests {
                 .capture(&mut gpu, &target, &world, size, camera, options)
                 .await?;
             assert_eq!(grid, restored);
-            let [x, y, z, _] = crate::cube_lighting::light_uniforms()[0];
+            let daylight = Vec3::new(8.0, 5.0, -1.0);
+            scene.set_editor_daylight(daylight)?;
+            assert!(scene.set_editor_daylight(Vec3::NEG_Y).is_err());
             let eye = Vec3::new(0.0, 1.65, 0.0);
-            let toward_sun = Camera::looking_at(eye, eye + Vec3::new(x, y, z), 3.0).unwrap();
+            let toward_sun = Camera::looking_at(eye, eye + daylight, 3.0).unwrap();
             let (sky, _) = scene
                 .capture(&mut gpu, &target, &world, size, toward_sun, options)
                 .await?;
