@@ -64,7 +64,7 @@ impl Gpu {
         if kind == TextureKind::ColorTarget {
             usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
         }
-        self.create_color_texture(size, format, usage).await
+        self.create_color_texture(size, format, usage, 1).await
     }
 
     /// Allocates an sRGB RGBA8 render target with CPU copy support.
@@ -76,8 +76,20 @@ impl Gpu {
             size,
             ColorFormat::Rgba8Srgb,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            1,
         )
         .await
+    }
+
+    /// Allocates a four-sample color attachment with hardware resolve support.
+    pub async fn create_color_msaa4(
+        &mut self,
+        size: [u32; 2],
+        format: ColorFormat,
+    ) -> Result<TextureHandle, GpuError> {
+        self.check_msaa4(format, crate::DepthFormat::Depth32Float)?;
+        self.create_color_texture(size, format, wgpu::TextureUsages::RENDER_ATTACHMENT, 4)
+            .await
     }
 
     async fn create_color_texture(
@@ -85,6 +97,7 @@ impl Gpu {
         [width, height]: [u32; 2],
         format: ColorFormat,
         usage: wgpu::TextureUsages,
+        samples: u32,
     ) -> Result<TextureHandle, GpuError> {
         self.check_status()?;
         let maximum = self.device.limits().max_texture_dimension_2d;
@@ -114,7 +127,7 @@ impl Gpu {
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
-                    sample_count: 1,
+                    sample_count: samples,
                     dimension: wgpu::TextureDimension::D2,
                     format,
                     usage,

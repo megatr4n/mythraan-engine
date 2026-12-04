@@ -2,7 +2,7 @@ use crate::{DepthFormat, slots::Key};
 
 use super::{Gpu, GpuError};
 
-/// Identifies a single-sampled depth attachment owned by this device.
+/// Identifies a depth attachment owned by this device.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct DepthTextureHandle(pub(super) Key);
 
@@ -51,7 +51,17 @@ impl Gpu {
             [width, height],
             format,
             wgpu::TextureUsages::RENDER_ATTACHMENT,
+            1,
         )
+    }
+
+    /// Allocates a four-sample camera depth attachment.
+    pub fn create_depth_msaa4(
+        &mut self,
+        size: [u32; 2],
+        format: DepthFormat,
+    ) -> Result<DepthTextureHandle, GpuError> {
+        self.allocate_depth(size, format, wgpu::TextureUsages::RENDER_ATTACHMENT, 4)
     }
 
     /// Creates a single-sampled depth map for a depth pass and subsequent shader reads.
@@ -64,6 +74,7 @@ impl Gpu {
             size,
             format,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            1,
         )
     }
 
@@ -72,6 +83,7 @@ impl Gpu {
         [width, height]: [u32; 2],
         format: DepthFormat,
         usage: wgpu::TextureUsages,
+        samples: u32,
     ) -> Result<DepthTextureHandle, GpuError> {
         self.check_status()?;
         let maximum = self.device.limits().max_texture_dimension_2d;
@@ -81,13 +93,16 @@ impl Gpu {
             ));
         }
         let format = format.backend();
-        if !self
-            .adapter
-            .get_texture_format_features(format)
-            .allowed_usages
-            .contains(usage)
-        {
+        let features = self.adapter.get_texture_format_features(format);
+        if !features.allowed_usages.contains(usage) {
             return Err(GpuError::Unsupported("depth render attachment format"));
+        }
+        if samples == 4
+            && !features
+                .flags
+                .contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4)
+        {
+            return Err(GpuError::Unsupported("4x MSAA camera depth format"));
         }
         let view = self
             .device
@@ -99,7 +114,7 @@ impl Gpu {
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
-                sample_count: 1,
+                sample_count: samples,
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage,

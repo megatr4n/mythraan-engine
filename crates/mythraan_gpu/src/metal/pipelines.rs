@@ -11,7 +11,7 @@ pub struct RenderPipelineHandle(pub(super) Key);
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum DepthMode {
     ColorOnly,
-    Camera(DepthFormat),
+    Camera(DepthFormat, u32),
     Shadow { constant: i32, slope_bits: u32 },
 }
 
@@ -19,7 +19,7 @@ impl DepthMode {
     fn state(self) -> Option<wgpu::DepthStencilState> {
         let (format, comparison, bias) = match self {
             Self::ColorOnly => return None,
-            Self::Camera(format) => (format, wgpu::CompareFunction::Greater, Default::default()),
+            Self::Camera(format, _) => (format, wgpu::CompareFunction::Greater, Default::default()),
             Self::Shadow {
                 constant,
                 slope_bits,
@@ -44,6 +44,13 @@ impl DepthMode {
 
     fn writes_color(self) -> bool {
         !matches!(self, Self::Shadow { .. })
+    }
+
+    fn samples(self) -> u32 {
+        match self {
+            Self::Camera(_, samples) => samples,
+            _ => 1,
+        }
     }
 }
 
@@ -115,7 +122,43 @@ impl Gpu {
         desc: RenderPipelineDesc,
         depth: DepthFormat,
     ) -> Result<RenderPipelineHandle, GpuError> {
-        self.get_render_pipeline(desc, DepthMode::Camera(depth))
+        self.get_render_pipeline(desc, DepthMode::Camera(depth, 1))
+            .await
+    }
+
+    /// Checks support for four color and depth samples and a hardware color resolve.
+    pub fn check_msaa4(&self, color: ColorFormat, depth: DepthFormat) -> Result<(), GpuError> {
+        use wgpu::TextureFormatFeatureFlags as Flags;
+
+        self.check_status()?;
+        let supports = |format, flags| {
+            let features = self.adapter.get_texture_format_features(format);
+            features
+                .allowed_usages
+                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+                && features.flags.contains(flags)
+        };
+        if supports(
+            color.backend(),
+            Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE,
+        ) && supports(depth.backend(), Flags::MULTISAMPLE_X4)
+        {
+            Ok(())
+        } else {
+            Err(GpuError::Unsupported(
+                "4x MSAA color/depth and resolve combination",
+            ))
+        }
+    }
+
+    /// Creates or retrieves a four-sample pipeline with writable reversed-Z depth.
+    pub async fn create_render_pipeline_msaa4(
+        &mut self,
+        desc: RenderPipelineDesc,
+        depth: DepthFormat,
+    ) -> Result<RenderPipelineHandle, GpuError> {
+        self.check_msaa4(desc.target, depth)?;
+        self.get_render_pipeline(desc, DepthMode::Camera(depth, 4))
             .await
     }
 
@@ -234,7 +277,10 @@ impl Gpu {
                 },
                 primitive: Default::default(),
                 depth_stencil: depth.state(),
-                multisample: Default::default(),
+                multisample: wgpu::MultisampleState {
+                    count: depth.samples(),
+                    ..Default::default()
+                },
                 fragment: depth.writes_color().then_some(wgpu::FragmentState {
                     module: shader,
                     entry_point: Some(&desc.fragment_entry),
