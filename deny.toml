@@ -13,6 +13,8 @@ exceptions = [
     { crate = "inotify-sys@0.1.8", allow = ["ISC"] },
     { crate = "notify@8.0.0", allow = ["CC0-1.0"] },
     { crate = "unicode-ident@1.0.27", allow = ["Unicode-3.0"] },
+    # Unicode data used by egui's epaint; review on egui update.
+    { crate = "unicode-properties@=0.1.5", allow = ["Unicode-3.0"] },
     { crate = "winx@0.36.4", allow = ["Apache-2.0 WITH LLVM-exception"] },
 ]
 

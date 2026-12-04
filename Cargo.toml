@@ -11,6 +11,7 @@ publish = false
 # every third-party and workspace crate version is declared here, once
 cap-std = "3.4.6"
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+egui = { version = "=0.37.0", default-features = false }
 glam = "0.29.3"
 mythraan_core = { path = "crates/mythraan_core" }
 mythraan_ecs = { path = "crates/mythraan_ecs" }
