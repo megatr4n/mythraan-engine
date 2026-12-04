@@ -1,6 +1,6 @@
 use egui::{
     Align2, Button, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Panel,
-    Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, WidgetInfo, pos2, vec2,
+    Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, WidgetInfo, pos2, vec2,
 };
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
@@ -40,6 +40,7 @@ pub(crate) struct EditorPanels {
     registry: TypeRegistry,
     selected: Option<Entity>,
     select_on_open: bool,
+    object_filter: String,
 }
 
 impl EditorPanels {
@@ -52,6 +53,7 @@ impl EditorPanels {
             registry,
             selected: None,
             select_on_open: true,
+            object_filter: String::new(),
         })
     }
 
@@ -139,19 +141,12 @@ impl EditorPanels {
                         .show(ui, |ui| {
                             panel_heading(ui, "Scene Outliner");
                             body.show(ui, |ui| {
-                                ScrollArea::vertical().show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    for (entity, label) in objects {
-                                        let entity = *entity;
-                                        let selected = self.selected == Some(entity);
-                                        let row = ui
-                                            .push_id(entity, |ui| object_row(ui, label, selected))
-                                            .inner;
-                                        if row.clicked() {
-                                            self.selected = Some(entity);
-                                        }
-                                    }
-                                });
+                                show_outliner(
+                                    ui,
+                                    objects,
+                                    &mut self.object_filter,
+                                    &mut self.selected,
+                                );
                             });
                         });
                     egui::CentralPanel::no_frame().frame(panel).show(ui, |ui| {
@@ -216,6 +211,60 @@ fn panel_heading(ui: &mut egui::Ui, label: &'static str) {
                 ui.label(RichText::new(label).size(12.0).strong());
             });
         });
+}
+
+fn show_outliner(
+    ui: &mut egui::Ui,
+    objects: &[(Entity, String)],
+    filter: &mut String,
+    selection: &mut Option<Entity>,
+) {
+    let width = ui.available_width();
+    ui.add_sized(
+        [width, 24.0],
+        TextEdit::singleline(filter)
+            .desired_width(width)
+            .hint_text("Search objects...")
+            .id_salt("object-search"),
+    );
+    Frame::new()
+        .fill(HEADER)
+        .inner_margin(Margin::symmetric(7, 3))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("Name").small().color(MUTED));
+        });
+    let filter = filter.trim().as_bytes();
+    ScrollArea::vertical().show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let mut has_match = false;
+        for (entity, label) in objects {
+            if !filter.is_empty()
+                && !label
+                    .as_bytes()
+                    .windows(filter.len())
+                    .any(|part| part.eq_ignore_ascii_case(filter))
+            {
+                continue;
+            }
+            has_match = true;
+            let selected = *selection == Some(*entity);
+            let row = ui
+                .push_id(*entity, |ui| object_row(ui, label, selected))
+                .inner;
+            if row.clicked() {
+                *selection = Some(*entity);
+            }
+        }
+        if !has_match {
+            let message = if objects.is_empty() {
+                "No objects"
+            } else {
+                "No matching objects"
+            };
+            ui.label(RichText::new(message).small().color(MUTED));
+        }
+    });
 }
 
 fn paint_frame_status(ui: &egui::Ui, viewport: Rect, count: usize, fps: Option<f64>) {
@@ -352,7 +401,7 @@ mod tests {
 
         fn check(shape: &egui::Shape, clip: Rect, viewport: Rect) {
             match shape {
-                egui::Shape::Text(text) if !text.galley.is_empty() => {
+                egui::Shape::Text(text) if !text.galley.text().is_empty() => {
                     let bounds = text.visual_bounding_rect();
                     assert!(!text.galley.elided, "elided label: {}", text.galley.text());
                     assert!(
@@ -418,6 +467,8 @@ mod tests {
             "Add Wall",
             "Add Pillar",
             "Scene Outliner",
+            "Search objects...",
+            "Name",
             "Platform",
             "Inspector",
             "Position · m",
@@ -438,6 +489,71 @@ mod tests {
         for shape in &output.shapes {
             check(&shape.shape, shape.clip_rect, viewport);
         }
+    }
+
+    #[test]
+    fn outliner_search_filters_names_and_keeps_the_selected_inspector() {
+        let mut world = World::new();
+        let platform = world.spawn().unwrap();
+        let pillar = world.spawn().unwrap();
+        for entity in [platform, pillar] {
+            world.insert(entity, Transform::IDENTITY).unwrap();
+        }
+        let objects = [
+            (platform, "Platform".to_owned()),
+            (pillar, "Pillar".to_owned()),
+        ];
+        let mut editor = EditorPanels::new().unwrap();
+        let input = |events| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        let initial = editor.show(input(vec![]), &mut world, &objects, None);
+        let search = find_text(&initial.output.shapes, |text, _| {
+            text == "Search objects..."
+        });
+        initial.output.drop_without_applying_deltas();
+        let search = search.unwrap();
+        for pressed in [true, false] {
+            let click = egui::Event::PointerButton {
+                pos: search,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            editor
+                .show(
+                    input(vec![egui::Event::PointerMoved(search), click]),
+                    &mut world,
+                    &objects,
+                    None,
+                )
+                .output
+                .drop_without_applying_deltas();
+        }
+        assert!(editor.context().egui_wants_keyboard_input());
+        let filtered = editor.show(
+            input(vec![egui::Event::Text(" piL ".to_owned())]),
+            &mut world,
+            &objects,
+            None,
+        );
+        let mut output = filtered.output;
+        output.textures_delta.clear();
+        assert_eq!(editor.object_filter, " piL ");
+        assert_eq!(editor.selected, Some(platform));
+        assert!(find_text(&output.shapes, |text, _| text == "Pillar").is_some());
+        assert!(
+            find_text(&output.shapes, |text, pos| text == "Platform"
+                && pos.y < 324.0)
+            .is_none()
+        );
+        assert!(
+            find_text(&output.shapes, |text, pos| text == "Platform"
+                && pos.y > 324.0)
+            .is_some()
+        );
     }
 
     #[test]
@@ -552,11 +668,12 @@ mod tests {
         };
         let initial = editor.show(input(vec![]), &mut world, &objects, None);
         let row = find_text(&initial.output.shapes, |text, _| text == "Pillar");
+        let inspector = find_text(&initial.output.shapes, |text, _| text == "Inspector");
         initial.output.drop_without_applying_deltas();
         let row = row.unwrap();
         assert!(
-            row.y < 135.0,
-            "object rows must stay below the panel header"
+            row.y < inspector.unwrap().y,
+            "object rows must stay above the inspector"
         );
         editor
             .show(

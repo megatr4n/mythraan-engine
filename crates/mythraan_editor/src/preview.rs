@@ -73,7 +73,7 @@ impl Layout {
             return None;
         }
         let right = width - sidebar;
-        let outliner_height = middle.div_ceil(3);
+        let outliner_height = middle.div_ceil(3).max(144).min(middle.div_ceil(2));
         let split = TOP + outliner_height;
         Some(Self {
             viewport: rect(0, TOP, right, middle),
