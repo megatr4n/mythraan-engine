@@ -91,7 +91,7 @@ impl Gpu {
     ) -> Result<(), GpuError> {
         let depth = self.depth_view(draw.depth, color)?;
         let indices = self.index_buffer(draw.index_buffer, &draw.indices)?;
-        let mut pass = begin_indexed_pass(encoder, color, depth, clear);
+        let mut pass = begin_indexed_pass(encoder, color, depth, clear, None);
         self.bind_draw_inputs(&mut pass, draw.pipeline, draw.vertex_buffers, draw.groups)?;
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
         pass.draw_indexed(draw.indices.clone(), 0, 0..1);
@@ -140,15 +140,20 @@ pub(super) fn begin_indexed_pass<'encoder>(
     color: &wgpu::TextureView,
     depth: &wgpu::TextureView,
     clear: wgpu::Color,
+    resolve: Option<&wgpu::TextureView>,
 ) -> wgpu::RenderPass<'encoder> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: color,
             depth_slice: None,
-            resolve_target: None,
+            resolve_target: resolve,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Clear(clear),
-                store: wgpu::StoreOp::Store,
+                store: if resolve.is_some() {
+                    wgpu::StoreOp::Discard
+                } else {
+                    wgpu::StoreOp::Store
+                },
             },
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {

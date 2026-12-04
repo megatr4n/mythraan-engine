@@ -70,6 +70,15 @@ pub struct ScenePasses<'a> {
     pub main: IndexedScene<'a>,
 }
 
+/// Optional attachments and environment for the opaque scene pass.
+#[derive(Clone, Copy, Default)]
+pub struct SceneTarget<'a> {
+    /// Four-sample color attachment resolved into the single-sample frame output.
+    pub multisampled_color: Option<&'a super::TextureHandle>,
+    /// Fullscreen pipeline taking the scene frame group and no vertex buffers.
+    pub background: Option<&'a RenderPipelineHandle>,
+}
+
 impl<'a> From<IndexedScene<'a>> for ScenePasses<'a> {
     fn from(main: IndexedScene<'a>) -> Self {
         Self { shadow: None, main }
@@ -91,14 +100,30 @@ impl Gpu {
     pub(super) fn encode_scene(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        color: &wgpu::TextureView,
+        output: &wgpu::TextureView,
         passes: &ScenePasses<'_>,
         serial: u64,
         timing: &mut BatchEncoding,
-        background: Option<&RenderPipelineHandle>,
+        target: SceneTarget<'_>,
     ) -> Result<&super::uploads::Staging, GpuError> {
         let start = Instant::now();
         let scene = &passes.main;
+        let msaa = target
+            .multisampled_color
+            .map(|handle| self.color_attachment(handle))
+            .transpose()?;
+        if let Some(color) = msaa
+            && (color.texture().sample_count() != 4
+                || output.texture().sample_count() != 1
+                || color.texture().size() != output.texture().size()
+                || color.texture().format() != output.texture().format())
+        {
+            return Err(GpuError::InvalidDescriptor(
+                "incompatible scene resolve attachments",
+            ));
+        }
+        let color = msaa.unwrap_or(output);
+        let depth = self.depth_view(scene.depth, color)?;
         if let Some(shadow) = &passes.shadow {
             self.validate_shadow_bindings(shadow, scene)?;
         }
@@ -122,11 +147,15 @@ impl Gpu {
             timing.shadow_encode = started.elapsed();
         }
 
-        let depth = self.depth_view(scene.depth, color)?;
         let [r, g, b, a] = scene.clear;
-        let mut pass =
-            super::indexed::begin_indexed_pass(encoder, color, depth, wgpu::Color { r, g, b, a });
-        if let Some(pipeline) = background {
+        let mut pass = super::indexed::begin_indexed_pass(
+            encoder,
+            color,
+            depth,
+            wgpu::Color { r, g, b, a },
+            msaa.map(|_| output),
+        );
+        if let Some(pipeline) = target.background {
             self.encode_surface_draw(
                 &mut pass,
                 super::SurfaceDraw {

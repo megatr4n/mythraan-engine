@@ -28,7 +28,9 @@ mod shaders;
 mod textures;
 mod uploads;
 pub use crate::error::{GpuError, PresentMode};
-pub use batches::{BatchEncoding, IndexedBatch, IndexedScene, ScenePasses, ShadowPass};
+pub use batches::{
+    BatchEncoding, IndexedBatch, IndexedScene, ScenePasses, SceneTarget, ShadowPass,
+};
 pub use bindings::{BindGroupEntry, BindGroupHandle, Binding};
 pub use compute::ComputePipelineHandle;
 pub use depth::DepthTextureHandle;
@@ -89,7 +91,7 @@ enum WindowDraw<'a> {
     Indexed(&'a [IndexedPass<'a>]),
     Scene(
         &'a ScenePasses<'a>,
-        Option<&'a RenderPipelineHandle>,
+        SceneTarget<'a>,
         &'a mut BatchEncoding,
         &'a mut dyn FnMut(),
     ),
@@ -412,6 +414,22 @@ impl Gpu {
         scene: ScenePasses<'_>,
         background: Option<&RenderPipelineHandle>,
         measure_completion: bool,
+        on_submit: impl FnMut(),
+    ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
+        let target = SceneTarget {
+            background,
+            ..SceneTarget::default()
+        };
+        self.draw_scene_to_target(surface, scene, target, measure_completion, on_submit)
+    }
+
+    /// Presents an opaque scene with an optional multisampled color resolve.
+    pub fn draw_scene_to_target(
+        &mut self,
+        surface: &mut Surface,
+        scene: ScenePasses<'_>,
+        target: SceneTarget<'_>,
+        measure_completion: bool,
         mut on_submit: impl FnMut(),
     ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
         let mut encoding = BatchEncoding::default();
@@ -421,7 +439,7 @@ impl Gpu {
             measure_completion,
             Some(WindowDraw::Scene(
                 &scene,
-                background,
+                target,
                 &mut encoding,
                 &mut on_submit,
             )),
@@ -461,9 +479,9 @@ impl Gpu {
         let mut on_submit = None;
         let staging = if let Some(WindowDraw::Indexed(passes)) = draw {
             self.encode_indexed_frame(&mut encoder, &view, passes, serial)?
-        } else if let Some(WindowDraw::Scene(scene, background, encoding, callback)) = draw {
+        } else if let Some(WindowDraw::Scene(scene, target, encoding, callback)) = draw {
             on_submit = Some(callback);
-            Some(self.encode_scene(&mut encoder, &view, scene, serial, encoding, background)?)
+            Some(self.encode_scene(&mut encoder, &view, scene, serial, encoding, target)?)
         } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

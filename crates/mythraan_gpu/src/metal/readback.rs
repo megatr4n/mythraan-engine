@@ -76,13 +76,29 @@ impl Gpu {
         target: &TextureHandle,
         scene: super::ScenePasses<'_>,
         background: Option<&super::RenderPipelineHandle>,
+        on_submit: impl FnMut(),
+    ) -> Result<Vec<u8>, GpuError> {
+        let attachments = super::SceneTarget {
+            background,
+            ..Default::default()
+        };
+        self.capture_scene_to_target(target, scene, attachments, on_submit)
+            .await
+    }
+
+    /// Captures a scene after the optional four-sample color resolve.
+    pub async fn capture_scene_to_target(
+        &mut self,
+        target: &TextureHandle,
+        scene: super::ScenePasses<'_>,
+        attachments: super::SceneTarget<'_>,
         mut on_submit: impl FnMut(),
     ) -> Result<Vec<u8>, GpuError> {
         self.capture_draw(
             target,
             WindowDraw::Scene(
                 &scene,
-                background,
+                attachments,
                 &mut BatchEncoding::default(),
                 &mut on_submit,
             ),
@@ -143,9 +159,9 @@ impl Gpu {
             WindowDraw::Indexed(passes) => {
                 self.encode_indexed_frame(&mut encoder, view, passes, serial)?
             }
-            WindowDraw::Scene(scene, background, timing, callback) => {
+            WindowDraw::Scene(scene, attachments, timing, callback) => {
                 on_submit = Some(callback);
-                Some(self.encode_scene(&mut encoder, view, scene, serial, timing, background)?)
+                Some(self.encode_scene(&mut encoder, view, scene, serial, timing, attachments)?)
             }
             WindowDraw::Linear(_) => {
                 return Err(GpuError::InvalidDescriptor(

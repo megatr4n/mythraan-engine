@@ -16,6 +16,8 @@ pub enum ScopedResource {
     Sampler(super::SamplerHandle),
     /// A depth attachment.
     DepthTexture(DepthTextureHandle),
+    /// A color attachment.
+    Texture(super::TextureHandle),
     /// A shader module.
     Shader(ShaderHandle),
     /// A render pipeline.
@@ -91,6 +93,9 @@ impl Gpu {
                     }
                     ScopedResource::DepthTexture(handle) => {
                         self.depths.retire(&handle.0, fence);
+                    }
+                    ScopedResource::Texture(handle) => {
+                        self.textures.retire(&handle.0, fence);
                     }
                     ScopedResource::BindGroup(handle) => {
                         self.bind_groups.retire(&handle.0, fence);
