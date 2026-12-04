@@ -19,7 +19,9 @@ impl Graph {
                             || (resource.origin == Origin::Output
                                 && matches!(desc.format, Format::Color(_))
                                 && desc.samples == 1
-                                && desc.usage == TextureUse::COLOR.also(TextureUse::PRESENT)))
+                                && (desc.usage == TextureUse::COLOR.also(TextureUse::PRESENT)
+                                    || desc.usage
+                                        == TextureUse::RESOLVE.also(TextureUse::PRESENT))))
                         && (!desc.usage.allows(TextureUse::COLOR)
                             || matches!(desc.format, Format::Color(_)))
                         && (!desc.usage.allows(TextureUse::DEPTH)
@@ -36,6 +38,9 @@ impl Graph {
         for (index, pass) in self.passes.iter().enumerate() {
             let mut attachments = None;
             let mut has_depth = false;
+            let mut colors = 0;
+            let mut color = None;
+            let mut resolve = None;
             for write in &pass.writes {
                 let resource = self.resource(write.access, Role::Write)?;
                 if resource.origin == Origin::Input {
@@ -53,6 +58,10 @@ impl Graph {
                     Desc::Texture(desc),
                 ) = (write.access, resource.desc)
                 {
+                    if matches!(write.access, Access::Texture(_, TextureUse::COLOR)) {
+                        colors += 1;
+                        color = Some(desc);
+                    }
                     if matches!(write.access, Access::Texture(_, TextureUse::DEPTH))
                         && std::mem::replace(&mut has_depth, true)
                     {
@@ -66,6 +75,23 @@ impl Graph {
                         return Err(GraphError::InvalidAttachments(pass.name));
                     }
                 }
+                if let (Access::Texture(_, TextureUse::RESOLVE), Desc::Texture(desc)) =
+                    (write.access, resource.desc)
+                    && (resolve.replace(desc).is_some() || write.store != Store::Keep)
+                {
+                    return Err(GraphError::InvalidAttachments(pass.name));
+                }
+            }
+            if let Some(destination) = resolve
+                && (colors != 1
+                    || !color.is_some_and(|source| {
+                        source.samples == 4
+                            && destination.samples == 1
+                            && source.format == destination.format
+                            && source.dimensions(drawable) == destination.dimensions(drawable)
+                    }))
+            {
+                return Err(GraphError::InvalidAttachments(pass.name));
             }
         }
         let mut dependencies = vec![Vec::new(); self.passes.len()];

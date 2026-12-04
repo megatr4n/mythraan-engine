@@ -42,6 +42,7 @@ impl TextureUse {
     pub(crate) const COPY_SRC: Self = Self(1 << 3);
     pub(crate) const COPY_DST: Self = Self(1 << 4);
     pub(crate) const PRESENT: Self = Self(1 << 5);
+    pub(crate) const RESOLVE: Self = Self(1 << 6);
 
     pub(crate) const fn also(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -143,6 +144,7 @@ impl Access {
                         Role::Read => matches!(usage, TextureUse::SAMPLED | TextureUse::COPY_SRC),
                         Role::Write => match usage {
                             TextureUse::COLOR => matches!(desc.format, Format::Color(_)),
+                            TextureUse::RESOLVE => matches!(desc.format, Format::Color(_)),
                             TextureUse::DEPTH => matches!(desc.format, Format::Depth(_)),
                             TextureUse::COPY_DST => true,
                             _ => false,

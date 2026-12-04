@@ -439,6 +439,61 @@ fn rejects_multisampled_color_readback_without_resolve() {
 }
 
 #[test]
+fn resolve_requires_matching_color_and_a_single_sampled_destination() {
+    let good = TextureDesc {
+        extent: Extent::Drawable,
+        format: Format::Color(ColorFormat::Rgba8Srgb),
+        samples: 1,
+        usage: TextureUse::RESOLVE.also(TextureUse::COPY_SRC),
+    };
+    let compile = |source_samples, destination| {
+        let mut graph = Graph::new().unwrap();
+        let source = graph.texture(
+            "multisampled color",
+            Origin::Transient,
+            TextureDesc {
+                samples: source_samples,
+                usage: TextureUse::COLOR,
+                ..good
+            },
+        );
+        let output = graph.texture("resolved output", Origin::Output, destination);
+        add(
+            &mut graph,
+            "resolve",
+            &[],
+            &[
+                write(source, TextureUse::COLOR, Store::Discard),
+                write(output, TextureUse::RESOLVE, Store::Keep),
+            ],
+        );
+        graph.export(Access::Texture(output, TextureUse::COPY_SRC));
+        graph.compile(SIZE)
+    };
+    assert!(compile(4, good).is_ok());
+    assert!(matches!(
+        compile(1, good),
+        Err(GraphError::InvalidAttachments("resolve"))
+    ));
+    for invalid in [
+        TextureDesc { samples: 4, ..good },
+        TextureDesc {
+            extent: Extent::Fixed([1, 1]),
+            ..good
+        },
+        TextureDesc {
+            format: Format::Color(ColorFormat::Bgra8Srgb),
+            ..good
+        },
+    ] {
+        assert!(matches!(
+            compile(4, invalid),
+            Err(GraphError::InvalidAttachments("resolve"))
+        ));
+    }
+}
+
+#[test]
 fn rejects_foreign_texture_export_with_a_matching_slot() {
     let mut other = Graph::new().unwrap();
     let foreign = color(&mut other, "foreign", Origin::Output, TextureUse::PRESENT);
