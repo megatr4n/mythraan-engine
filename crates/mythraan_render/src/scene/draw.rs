@@ -24,6 +24,8 @@ use super::{
 use crate::{graph::TextureUse, shadow::ShadowFit};
 use mythraan_gpu::{ScenePasses, ShadowPass};
 
+const NORMAL_OFFSET_LIMIT_TEXELS: f32 = 2.5;
+
 /// Directional shadow map selection for a scene.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ShadowMap {
@@ -194,7 +196,7 @@ impl SceneRenderer {
             log_fit: false,
             replay_shadow: false,
             filter: ShadowFilter::Pcf,
-            normal_offset: 1.5,
+            normal_offset: NORMAL_OFFSET_LIMIT_TEXELS,
             submitted: Vec::new(),
             #[cfg(test)]
             check_readback: || Ok(()),
@@ -270,15 +272,16 @@ impl SceneRenderer {
         })
     }
 
-    /// Sets receiver normal offset in world texels and selects the comparison kernel.
+    /// Selects the comparison kernel and a receiver normal offset from 0 to
+    /// 2.5 world texels. Larger offsets can separate thin shadows from casters.
     pub fn set_shadow_filter(
         &mut self,
         filter: ShadowFilter,
         normal_offset: f32,
     ) -> Result<(), GpuError> {
-        if !(0.0..=1.5).contains(&normal_offset) {
+        if !(0.0..=NORMAL_OFFSET_LIMIT_TEXELS).contains(&normal_offset) {
             return Err(GpuError::InvalidDescriptor(
-                "shadow normal offset outside zero to 1.5 texels",
+                "shadow normal offset outside zero to 2.5 texels",
             ));
         }
         self.filter = filter;

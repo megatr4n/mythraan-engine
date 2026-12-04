@@ -2,7 +2,9 @@ use mythraan_ecs::World;
 use mythraan_math::{aabb::Aabb, camera::Camera, glam::Vec3, transform::Transform};
 
 use super::*;
-use crate::scene::{Material, Mesh, SceneOptions, SceneRenderer, SceneResources, ShadowMap};
+use crate::scene::{
+    Material, Mesh, SceneOptions, SceneRenderer, SceneResources, ShadowFilter, ShadowMap,
+};
 
 async fn render_scene(shadows: bool) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     render_scene_with(
@@ -20,7 +22,7 @@ async fn render_scene(shadows: bool) -> Result<Vec<u8>, Box<dyn std::error::Erro
 async fn render_scene_with(
     map: ShadowMap,
     rejected_caster: Option<f32>,
-    filter: Option<crate::scene::ShadowFilter>,
+    filter_and_offset: Option<(ShadowFilter, f32)>,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut catalog = SceneResources::default();
     let ground_mesh = catalog.insert_mesh(ground());
@@ -110,8 +112,8 @@ async fn render_scene_with(
     }
     if map != ShadowMap::Off {
         renderer.configure_shadows(&mut gpu, map, 12.0).await?;
-        if let Some(filter) = filter {
-            renderer.set_shadow_filter(filter, 1.5)?;
+        if let Some((filter, offset)) = filter_and_offset {
+            renderer.set_shadow_filter(filter, offset)?;
         }
     }
     let (culled, stats) = renderer
@@ -513,7 +515,12 @@ fn directional_shadow_scene_matches_golden() -> Result<(), Box<dyn std::error::E
     let expected = reference
         .strip_prefix(HEADER)
         .ok_or_else(|| io::Error::other("invalid R6 PAM header"))?;
-    let with_shadows = block_on(render_scene(true))?;
+    // Keep checking the approved reference at the offset recorded in its metadata.
+    let with_shadows = block_on(render_scene_with(
+        ShadowMap::Map2048,
+        None,
+        Some((ShadowFilter::Pcf, 1.5)),
+    ))?;
     compare_pixels(expected, &with_shadows, "directional-shadow-r6")?;
 
     let no_shadows = block_on(render_scene(false))?;
@@ -571,12 +578,8 @@ fn rejected_caster_does_not_change_scene_pixels() -> Result<(), Box<dyn std::err
 fn default_shadow_filter_softens_hard_shadow_edge() -> Result<(), Box<dyn std::error::Error>> {
     block_on(async {
         let default = render_scene(true).await?;
-        let hard = render_scene_with(
-            ShadowMap::Map2048,
-            None,
-            Some(crate::scene::ShadowFilter::Hard),
-        )
-        .await?;
+        let hard =
+            render_scene_with(ShadowMap::Map2048, None, Some((ShadowFilter::Hard, 2.5))).await?;
         let red = |pixels: &[u8], x: usize, y: usize| pixels[(y * SIZE[0] as usize + x) * 4];
         assert_eq!(red(&default, 72, 56), red(&hard, 72, 56));
         let edge = red(&default, 59, 42);
@@ -617,7 +620,7 @@ fn r6_pcf_keeps_unoccluded_cube_faces_lit() -> Result<(), Box<dyn std::error::Er
     let hard = block_on(render_scene_with(
         ShadowMap::Map2048,
         None,
-        Some(crate::scene::ShadowFilter::Hard),
+        Some((ShadowFilter::Hard, 2.5)),
     ))?;
     let pcf = block_on(render_scene(true))?;
     let rgb = |frame: &[u8], (x, y): (usize, usize)| -> [u8; 3] {

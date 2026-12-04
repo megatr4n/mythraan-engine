@@ -160,7 +160,7 @@ impl TestScene {
                 .await?
             {
                 if let Some(filter) = settings.shadows {
-                    scene.set_shadow_filter(filter, 1.5)?;
+                    scene.set_shadow_filter(filter, 2.5)?;
                 }
                 scene.measure_shadow_replay(settings.shadow_replay);
             }
