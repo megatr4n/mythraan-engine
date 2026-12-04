@@ -1,7 +1,6 @@
 use egui::{
-    Align, Align2, Button, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, Layout,
-    Margin, Panel, Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, WidgetInfo, pos2,
-    vec2,
+    Align2, Button, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Panel,
+    Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, WidgetInfo, pos2, vec2,
 };
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
@@ -10,7 +9,7 @@ use mythraan_runtime::StudioProp;
 
 use crate::{
     TransformEdit,
-    preview::{BOTTOM, Layout as WorkspaceLayout, TOP},
+    preview::{Layout as WorkspaceLayout, TOP},
 };
 
 mod inspector;
@@ -93,11 +92,9 @@ impl EditorPanels {
         let mut toggle_grid = false;
         let mut add_prop = None;
         let mut pending = None;
-        let chrome = |height| {
-            Frame::new()
-                .fill(CHROME)
-                .inner_margin(Margin::symmetric(10, height))
-        };
+        let chrome = Frame::new()
+            .fill(CHROME)
+            .inner_margin(Margin::symmetric(10, 4));
         let panel = Frame::new().fill(PANEL).inner_margin(9);
         let output = self.context.run_ui(input, |ui| {
             let size = ui.available_size();
@@ -108,7 +105,7 @@ impl EditorPanels {
             let sidebar_width = size.x.round() - layout.viewport.size[0] as f32;
             Panel::top("toolbar")
                 .exact_size(TOP as f32)
-                .frame(chrome(5))
+                .frame(chrome)
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.menu_button("View", |ui| {
@@ -123,32 +120,10 @@ impl EditorPanels {
                             ("Add Wall", StudioProp::Wall),
                             ("Add Pillar", StudioProp::Pillar),
                         ] {
-                            if ui.add_sized([80.0, 24.0], Button::new(label)).clicked() {
+                            if ui.add_sized([80.0, 22.0], Button::new(label)).clicked() {
                                 add_prop = Some(prop);
                             }
                         }
-                    });
-                });
-            Panel::bottom("status")
-                .exact_size(BOTTOM as f32)
-                .frame(chrome(3))
-                .show(ui, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        let count = objects.len();
-                        let noun = if count == 1 { "object" } else { "objects" };
-                        ui.label(
-                            RichText::new(format!("{count} {noun}"))
-                                .size(12.0)
-                                .color(MUTED),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let sample = fps.filter(|value| value.is_finite() && *value > 0.0);
-                            let stats = sample.map_or_else(
-                                || "FPS —    Frame —".to_owned(),
-                                |fps| format!("FPS {fps:.0}    Frame {:.2} ms", 1000.0 / fps),
-                            );
-                            ui.label(RichText::new(stats).size(12.0).color(TEXT));
-                        });
                     });
                 });
             Panel::right("sidebar")
@@ -210,6 +185,7 @@ impl EditorPanels {
                     });
                 });
             viewport = ui.available_rect_before_wrap();
+            paint_frame_status(ui, viewport, objects.len(), fps);
         });
         if let Some(edit) = pending {
             edit.apply(world);
@@ -220,6 +196,29 @@ impl EditorPanels {
             toggle_grid,
             add_prop,
         }
+    }
+}
+
+fn paint_frame_status(ui: &egui::Ui, viewport: Rect, count: usize, fps: Option<f64>) {
+    let noun = if count == 1 { "object" } else { "objects" };
+    let sample = fps.filter(|value| value.is_finite() && *value > 0.0);
+    let status = sample.map_or_else(
+        || format!("FPS —   Frame —   {count} {noun}"),
+        |fps| {
+            format!(
+                "FPS {fps:.0}   Frame {:.2} ms   {count} {noun}",
+                1000.0 / fps
+            )
+        },
+    );
+    let painter = ui.painter().with_clip_rect(viewport);
+    let galley = painter.layout_no_wrap(status, FontId::proportional(12.0), TEXT);
+    let padding = vec2(8.0, 4.0);
+    let label = viewport.right_bottom() - vec2(10.0, 10.0) - padding - galley.size();
+    let background = Rect::from_min_size(label, galley.size()).expand2(padding);
+    if viewport.contains_rect(background) {
+        painter.rect_filled(background, 2, CHROME);
+        painter.galley(label, galley, TEXT);
     }
 }
 
@@ -321,7 +320,9 @@ mod tests {
     }
 
     #[test]
-    fn reference_workspace_keeps_labels_inside_the_chrome_and_clears_the_viewport() {
+    fn reference_workspace_shows_unclipped_panels_and_a_viewport_status() {
+        const STATUS: &str = "FPS 60   Frame 16.67 ms   1 object";
+
         fn check(shape: &egui::Shape, clip: Rect, viewport: Rect) {
             match shape {
                 egui::Shape::Text(text) if !text.galley.is_empty() => {
@@ -332,11 +333,17 @@ mod tests {
                         "clipped label: {} at {bounds:?}, clip: {clip:?}",
                         text.galley.text(),
                     );
-                    assert!(
-                        !viewport.intersects(bounds),
-                        "label inside viewport: {}",
-                        text.galley.text()
-                    );
+                    if text.galley.text() == STATUS {
+                        assert!(viewport.contains_rect(bounds));
+                        assert!(viewport.right() - bounds.right() < 24.0);
+                        assert!(viewport.bottom() - bounds.bottom() < 24.0);
+                    } else {
+                        assert!(
+                            !viewport.intersects(bounds),
+                            "panel label inside viewport: {}",
+                            text.galley.text()
+                        );
+                    }
                 }
                 egui::Shape::Vec(shapes) => {
                     for shape in shapes {
@@ -373,8 +380,8 @@ mod tests {
                 [1440, 900],
             ),
             Some(mythraan_runtime::PixelRect {
-                origin: [0, 36],
-                size: [1080, 840],
+                origin: [0, 32],
+                size: [1080, 868],
             })
         );
         for text in [
@@ -388,8 +395,7 @@ mod tests {
             "Position · m",
             "Rotation · °",
             "Scale",
-            "1 object",
-            "FPS 60    Frame 16.67 ms",
+            STATUS,
         ] {
             assert!(
                 find_text(&output.shapes, |label, _| label == text).is_some(),
@@ -400,7 +406,7 @@ mod tests {
         let outliner = text_position("Scene Outliner");
         let inspector = text_position("Inspector");
         assert!(outliner.x > viewport.right() && inspector.x > viewport.right());
-        assert!(outliner.y < 316.0 && inspector.y > 316.0);
+        assert!(outliner.y < 322.0 && inspector.y > 322.0);
         for shape in &output.shapes {
             check(&shape.shape, shape.clip_rect, viewport);
         }

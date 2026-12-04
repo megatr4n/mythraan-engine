@@ -4,8 +4,7 @@ use mythraan_runtime::{
     UiTextureUpdate, UiVertex, run_studio_layout_preview,
 };
 
-pub(crate) const TOP: u32 = 36;
-pub(crate) const BOTTOM: u32 = 24;
+pub(crate) const TOP: u32 = 32;
 const BAR: [u8; 4] = [0x15, 0x15, 0x15, 255];
 const PANEL: [u8; 4] = [0x1a, 0x1a, 0x1a, 255];
 const LINE: [u8; 4] = [0x10, 0x10, 0x10, 255];
@@ -39,8 +38,8 @@ impl StudioOverlay for Preview {
             let mut mesh = UiMesh {
                 texture: 0,
                 clip: rect(0, 0, input.extent[0], input.extent[1]),
-                vertices: Vec::with_capacity(32),
-                indices: Vec::with_capacity(48),
+                vertices: Vec::with_capacity(layout.surfaces.len() * 4),
+                indices: Vec::with_capacity(layout.surfaces.len() * 6),
             };
             for (rect, color) in layout.surfaces {
                 add_rectangle(&mut mesh, rect, color);
@@ -62,12 +61,12 @@ impl StudioOverlay for Preview {
 pub(crate) struct Layout {
     pub(crate) viewport: PixelRect,
     pub(crate) outliner_height: u32,
-    surfaces: [(PixelRect, [u8; 4]); 8],
+    surfaces: [(PixelRect, [u8; 4]); 6],
 }
 
 impl Layout {
     pub(crate) fn new([width, height]: [u32; 2]) -> Option<Self> {
-        let middle = height.checked_sub(TOP + BOTTOM)?;
+        let middle = height.checked_sub(TOP)?;
         let sidebar = width.div_ceil(4).max(228).min(width / 2);
         if middle < 2 || sidebar == 0 {
             return None;
@@ -75,17 +74,14 @@ impl Layout {
         let right = width - sidebar;
         let outliner_height = middle.div_ceil(3);
         let split = TOP + outliner_height;
-        let lower = height - BOTTOM;
         Some(Self {
             viewport: rect(0, TOP, right, middle),
             outliner_height,
             surfaces: [
                 (rect(0, 0, width, TOP), BAR),
-                (rect(0, lower, width, BOTTOM), BAR),
                 (rect(right, TOP, sidebar, outliner_height), PANEL),
-                (rect(right, split, sidebar, lower - split), PANEL),
+                (rect(right, split, sidebar, height - split), PANEL),
                 (rect(0, TOP - 1, width, 1), LINE),
-                (rect(0, lower, width, 1), LINE),
                 (rect(right, split, sidebar, 1), LINE),
                 (rect(right, TOP, 1, middle), LINE),
             ],
@@ -123,14 +119,13 @@ mod tests {
     #[test]
     fn reference_shell_has_exact_panel_bounds_and_grows_with_the_drawable() {
         let reference = Layout::new([1440, 900]).unwrap();
-        assert_eq!(reference.viewport, rect(0, 36, 1080, 840));
-        let [top, bottom, outliner, inspector, ..] = reference.surfaces;
-        assert_eq!(top.0, rect(0, 0, 1440, 36));
-        assert_eq!(bottom.0, rect(0, 876, 1440, 24));
-        assert_eq!(outliner.0, rect(1080, 36, 360, 280));
-        assert_eq!(inspector.0, rect(1080, 316, 360, 560));
+        assert_eq!(reference.viewport, rect(0, 32, 1080, 868));
+        let [top, outliner, inspector, ..] = reference.surfaces;
+        assert_eq!(top.0, rect(0, 0, 1440, 32));
+        assert_eq!(outliner.0, rect(1080, 32, 360, 290));
+        assert_eq!(inspector.0, rect(1080, 322, 360, 578));
         let smaller = Layout::new([961, 540]).unwrap();
-        assert_eq!(smaller.viewport, rect(0, 36, 720, 480));
+        assert_eq!(smaller.viewport, rect(0, 32, 720, 508));
         assert!(
             smaller
                 .surfaces
@@ -138,6 +133,6 @@ mod tests {
                 .all(|(rect, _)| rect.fits([961, 540]))
         );
         assert!(Layout::new([0, 540]).is_none());
-        assert!(Layout::new([1440, 60]).is_none());
+        assert!(Layout::new([1440, 32]).is_none());
     }
 }
