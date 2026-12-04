@@ -791,8 +791,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a native Metal adapter"]
-    fn editor_viewport_keeps_axes_when_toggling_grid_and_centers_sun_on_light()
-    -> Result<(), GpuError> {
+    fn editor_viewport_anchors_rotating_axes_and_centers_sun_on_light() -> Result<(), GpuError> {
         crate::golden::block_on(async {
             let mut gpu = Gpu::open_headless().await?;
             let size = [128; 2];
@@ -822,20 +821,43 @@ mod tests {
                 .filter(|(left, right)| left[0].abs_diff(right[0]) > 4)
                 .count();
             assert!(difference > 100, "missing ground markings");
-            for (channel, area) in [
-                (0, plane_start..plain.len()),
-                (2, plane_start..plain.len()),
-                (1, 0..plain.len()),
-            ] {
+            let badge_pixels = |image: &[u8]| -> Vec<[u8; 4]> {
+                image
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter_map(|(index, pixel)| {
+                        let x = index % 128;
+                        let y = index / 128;
+                        let offset =
+                            (x as f32 + 0.5 - 40.0).powi(2) + (127.5 - y as f32 - 40.0).powi(2);
+                        (offset < 20.0_f32.powi(2)).then_some(pixel)
+                    })
+                    .collect()
+            };
+            let badge = badge_pixels(&plain);
+            assert_eq!(badge, badge_pixels(&grid), "G changed the axis indicator");
+            for channel in 0..3 {
                 assert!(
-                    plain[area].chunks_exact(4).any(|pixel| {
+                    badge.iter().any(|pixel| {
                         pixel[channel] > 135
-                            && pixel[channel].saturating_sub(pixel[(channel + 1) % 3]) > 55
-                            && pixel[channel].saturating_sub(pixel[(channel + 2) % 3]) > 55
+                            && pixel[channel].saturating_sub(pixel[(channel + 1) % 3]) > 32
+                            && pixel[channel].saturating_sub(pixel[(channel + 2) % 3]) > 32
                     }),
-                    "missing axis channel {channel} with the grid hidden"
+                    "missing axis channel {channel} in the corner"
                 );
             }
+            let other_camera =
+                Camera::looking_at(Vec3::new(8.0, 5.0, -6.0), Vec3::new(0.0, 0.75, 0.0), 3.0)
+                    .unwrap();
+            let (rotated, _) = scene
+                .capture(&mut gpu, &target, &world, size, other_camera, options)
+                .await?;
+            let anchor = (73 * 128 + 25) * 4;
+            assert_eq!(&plain[anchor..anchor + 4], &rotated[anchor..anchor + 4]);
+            assert_ne!(badge, badge_pixels(&rotated), "axes did not rotate");
             scene.toggle_editor_grid();
             let (restored, _) = scene
                 .capture(&mut gpu, &target, &world, size, camera, options)
