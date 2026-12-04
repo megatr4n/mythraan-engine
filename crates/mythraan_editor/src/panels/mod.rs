@@ -1,6 +1,7 @@
 use egui::{
-    Align, Color32, FontData, FontDefinitions, FontFamily, Frame, Layout, Panel, Rect, RichText,
-    ScrollArea,
+    Align, Align2, Button, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, Layout,
+    Margin, Panel, Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, WidgetInfo, pos2,
+    vec2,
 };
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
@@ -10,10 +11,12 @@ use crate::TransformEdit;
 
 mod inspector;
 
-const CHROME: Color32 = Color32::from_rgb(25, 28, 33);
-const PANEL: Color32 = Color32::from_rgb(31, 35, 40);
-const TEXT: Color32 = Color32::from_rgb(228, 233, 239);
-const MUTED: Color32 = Color32::from_rgb(150, 163, 178);
+const CHROME: Color32 = Color32::from_rgb(24, 26, 28);
+const PANEL: Color32 = Color32::from_rgb(31, 34, 36);
+const BORDER: Color32 = Color32::from_rgb(55, 59, 61);
+const TEXT: Color32 = Color32::from_rgb(224, 227, 226);
+const MUTED: Color32 = Color32::from_rgb(155, 163, 162);
+const ACCENT: Color32 = Color32::from_rgb(116, 187, 169);
 
 /// The result of displaying the editor panels for one frame.
 pub(crate) struct PanelFrame {
@@ -30,6 +33,7 @@ pub(crate) struct EditorPanels {
     context: egui::Context,
     registry: TypeRegistry,
     selected: Option<Entity>,
+    select_on_open: bool,
 }
 
 impl EditorPanels {
@@ -41,6 +45,7 @@ impl EditorPanels {
             context: themed_context(),
             registry,
             selected: None,
+            select_on_open: true,
         })
     }
 
@@ -61,73 +66,102 @@ impl EditorPanels {
         objects: &[(Entity, &'static str)],
         fps: Option<f64>,
     ) -> PanelFrame {
-        self.selected = self.selected.filter(|entity| {
-            world.get::<Transform>(*entity).is_some()
-                && objects.iter().any(|(object, _)| object == entity)
+        let editable = |entity| world.get::<Transform>(entity).is_some();
+        self.selected = self.selected.filter(|&entity| {
+            editable(entity) && objects.iter().any(|(object, _)| *object == entity)
         });
+        if std::mem::take(&mut self.select_on_open) && self.selected.is_none() {
+            self.selected = objects
+                .iter()
+                .map(|(entity, _)| *entity)
+                .find(|&id| editable(id));
+        }
         let mut viewport = Rect::NOTHING;
         let mut toggle_grid = false;
         let mut pending = None;
-        let frame = |color| Frame::new().fill(color).inner_margin(10);
+        let chrome = |height| {
+            Frame::new()
+                .fill(CHROME)
+                .inner_margin(Margin::symmetric(10, height))
+        };
+        let panel = Frame::new().fill(PANEL).inner_margin(9);
         let output = self.context.run_ui(input, |ui| {
-            Panel::top("toolbar").frame(frame(CHROME)).show(ui, |ui| {
+            Panel::top("toolbar").frame(chrome(5)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Studio").size(17.0).strong());
+                    ui.label(RichText::new("Studio").size(14.0).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         toggle_grid |= ui
-                            .button("Grid  G")
-                            .on_hover_text("Toggle viewport grid")
+                            .add(Button::new(("Grid", RichText::new("G").color(MUTED))).small())
+                            .on_hover_text("Toggle the viewport grid")
                             .clicked();
                     });
                 });
             });
-            Panel::bottom("status").frame(frame(CHROME)).show(ui, |ui| {
+            Panel::bottom("status").frame(chrome(3)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} objects", objects.len())).color(MUTED));
+                    ui.label(
+                        RichText::new("Click viewport to look   ·   Esc to release")
+                            .small()
+                            .color(MUTED),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let fps =
                             fps.map_or_else(|| "FPS …".to_owned(), |fps| format!("{fps:.0} FPS"));
-                        ui.label(RichText::new(fps).color(MUTED));
+                        ui.label(RichText::new(fps).small().color(MUTED));
                     });
                 });
             });
             let width = ui.available_width();
             Panel::left("objects")
-                .exact_size((width * 0.20).clamp(126.0, 192.0))
+                .exact_size((width * 0.18).clamp(120.0, 176.0))
                 .resizable(false)
-                .frame(frame(PANEL))
+                .frame(panel)
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Objects").strong());
-                    ui.add_space(7.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Objects").strong());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(objects.len().to_string())
+                                    .small()
+                                    .color(MUTED),
+                            );
+                        });
+                    });
+                    ui.separator();
                     ScrollArea::vertical().show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         for &(entity, label) in objects {
-                            if ui
-                                .push_id(entity, |ui| {
-                                    ui.selectable_label(self.selected == Some(entity), label)
-                                })
-                                .inner
-                                .clicked()
-                            {
+                            let selected = self.selected == Some(entity);
+                            let row = ui
+                                .push_id(entity, |ui| object_row(ui, label, selected))
+                                .inner;
+                            if row.clicked() {
                                 self.selected = Some(entity);
                             }
                         }
                     });
                 });
             Panel::right("inspector")
-                .exact_size((width * 0.24).clamp(155.0, 230.0))
+                .exact_size((width * 0.255).clamp(190.0, 248.0))
                 .resizable(false)
-                .frame(frame(PANEL))
+                .frame(panel)
                 .show(ui, |ui| {
                     ui.label(RichText::new("Inspector").strong());
+                    ui.separator();
                     let Some(entity) = self.selected else {
-                        ui.add_space(7.0);
-                        ui.label(RichText::new("Select an object").color(MUTED));
+                        ui.label(
+                            RichText::new("Select an object to edit its transform.")
+                                .small()
+                                .color(MUTED),
+                        );
                         return;
                     };
                     if let Some((_, name)) = objects.iter().find(|(object, _)| *object == entity) {
-                        ui.label(RichText::new(*name).color(MUTED));
+                        ui.label(RichText::new(*name).size(15.0).strong());
                     }
                     if let Some(&transform) = world.get::<Transform>(entity) {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Local transform").small().color(MUTED));
                         ScrollArea::vertical().show(ui, |ui| {
                             if let Some(after) = ui
                                 .push_id(entity, |ui| {
@@ -153,6 +187,33 @@ impl EditorPanels {
     }
 }
 
+fn object_row(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), 23.0), Sense::click());
+    row.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, label));
+    let painter = ui.painter().with_clip_rect(rect);
+    if selected {
+        painter.rect_filled(rect, 2, ui.visuals().selection.bg_fill);
+        let marker = Rect::from_min_max(
+            pos2(rect.left() + 1.0, rect.top() + 4.0),
+            pos2(rect.left() + 3.0, rect.bottom() - 4.0),
+        );
+        painter.rect_filled(marker, 1, ACCENT);
+    } else if row.hovered() {
+        painter.rect_filled(rect, 2, ui.visuals().widgets.hovered.bg_fill);
+    }
+    if row.has_focus() {
+        painter.rect_stroke(rect, 2, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+    }
+    painter.text(
+        rect.left_center() + vec2(10.0, 0.0),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.0),
+        TEXT,
+    );
+    row.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn themed_context() -> egui::Context {
     let context = egui::Context::default();
     let mut fonts = FontDefinitions::empty();
@@ -172,12 +233,23 @@ fn themed_context() -> egui::Context {
     context.set_fonts(fonts);
     context.set_theme(egui::Theme::Dark);
     context.style_mut_of(egui::Theme::Dark, |style| {
+        style.spacing.item_spacing = vec2(5.0, 4.0);
         style.visuals.override_text_color = Some(TEXT);
-        style.visuals.selection.bg_fill = Color32::from_rgb(56, 81, 104);
-        style.visuals.selection.stroke.color = Color32::from_rgb(132, 193, 232);
-        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(43, 49, 57);
-        style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(52, 64, 76);
-        style.visuals.widgets.active.bg_fill = Color32::from_rgb(56, 81, 104);
+        style.visuals.extreme_bg_color = CHROME;
+        style.visuals.widgets.noninteractive.bg_stroke.color = BORDER;
+        style.visuals.selection.bg_fill = Color32::from_rgb(41, 65, 61);
+        style.visuals.selection.stroke.color = ACCENT;
+        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(40, 44, 46);
+        style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(48, 56, 57);
+        style.visuals.widgets.active.bg_fill = Color32::from_rgb(46, 71, 65);
+        style.visuals.widgets.active.bg_stroke.color = ACCENT;
+        for widget in [
+            &mut style.visuals.widgets.inactive,
+            &mut style.visuals.widgets.hovered,
+            &mut style.visuals.widgets.active,
+        ] {
+            widget.corner_radius = 2.into();
+        }
     });
     context.options_mut(|options| options.zoom_with_keyboard = false);
     context
@@ -193,7 +265,6 @@ mod tests {
         let entity = world.spawn().unwrap();
         world.insert(entity, Transform::IDENTITY).unwrap();
         let mut editor = EditorPanels::new().unwrap();
-        editor.selected = Some(entity);
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -204,6 +275,17 @@ mod tests {
         let frame = editor.show(input.clone(), &mut world, &[(entity, "Block")], Some(60.0));
         assert!(frame.viewport.width() > 520.0 && frame.viewport.height() > 400.0);
         assert!(!frame.output.shapes.is_empty());
+        frame.output.drop_without_applying_deltas();
+        assert_eq!(editor.selected, Some(entity));
+        let small = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 360.0),
+            )),
+            ..Default::default()
+        };
+        let frame = editor.show(small, &mut world, &[(entity, "Block")], Some(60.0));
+        assert!(frame.viewport.width() > 300.0 && frame.viewport.height() > 280.0);
         frame.output.drop_without_applying_deltas();
         assert!(world.despawn(entity));
         editor
@@ -263,6 +345,10 @@ mod tests {
         let row = find_text(&initial.output.shapes, |text, _| text == "Pillar");
         initial.output.drop_without_applying_deltas();
         let row = row.unwrap();
+        assert!(
+            row.y < 135.0,
+            "object rows must stay below the panel header"
+        );
         editor
             .show(
                 input(vec![egui::Event::PointerMoved(row), button(row, true)]),

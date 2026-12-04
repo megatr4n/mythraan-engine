@@ -1,3 +1,4 @@
+use egui::{Color32, DragValue, RichText};
 use mythraan_math::{
     glam::{EulerRot, Quat, Vec3},
     transform::Transform,
@@ -23,14 +24,16 @@ pub(super) fn show(
     registry: &TypeRegistry,
     original: Transform,
 ) -> Option<Transform> {
-    let angles = original.rotation.to_euler(EulerRot::XYZ);
+    let (x, y, z) = original.rotation.to_euler(EulerRot::XYZ);
     let mut fields = Fields {
         position: original.translation.to_array(),
-        rotation: [
-            angles.0.to_degrees(),
-            angles.1.to_degrees(),
-            angles.2.to_degrees(),
-        ],
+        rotation: [x, y, z].map(|angle| {
+            if angle == 0.0 {
+                0.0
+            } else {
+                angle.to_degrees()
+            }
+        }),
         scale: original.scale.to_array(),
     };
     let info = registry.get_by_id(std::any::TypeId::of::<Fields>())?;
@@ -50,26 +53,30 @@ pub(super) fn show(
             "scale" => ("Scale", 0.01),
             _ => continue,
         };
-        ui.add_space(9.0);
-        ui.label(label);
+        ui.add_space(5.0);
+        ui.label(RichText::new(label).small());
         ui.push_id(name, |ui| {
-            for (axis, value) in ["X", "Y", "Z"].into_iter().zip(values) {
-                let edited = ui
-                    .horizontal(|ui| {
-                        ui.add_sized([16.0, 21.0], egui::Label::new(axis));
-                        let mut input = egui::DragValue::new(value)
-                            .speed(speed)
-                            .max_decimals(3)
-                            .update_while_editing(false);
-                        if name == "scale" {
-                            input = input.range(0.001..=1000.0);
-                        }
-                        ui.add_sized([ui.available_width(), 21.0], input).changed()
-                    })
-                    .inner;
-                changed |= edited;
-                rotated |= edited && name == "rotation";
-            }
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
+                let axes = [
+                    ("X  ", Color32::from_rgb(218, 138, 127)),
+                    ("Y  ", Color32::from_rgb(153, 194, 139)),
+                    ("Z  ", Color32::from_rgb(131, 177, 211)),
+                ];
+                for ((axis, color), value) in axes.into_iter().zip(values) {
+                    let mut input = DragValue::new(value)
+                        .prefix(RichText::new(axis).small().color(color))
+                        .speed(speed)
+                        .max_decimals(3)
+                        .update_while_editing(false);
+                    if name == "scale" {
+                        input = input.range(0.001..=1000.0);
+                    }
+                    let edited = ui.add_sized([width, 22.0], input).changed();
+                    changed |= edited;
+                    rotated |= edited && name == "rotation";
+                }
+            });
         });
     }
     let [x, y, z] = fields.rotation.map(f32::to_radians);
