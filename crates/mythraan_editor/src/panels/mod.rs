@@ -167,8 +167,16 @@ impl EditorPanels {
                                     ui.label(RichText::new(name).size(15.0).strong());
                                 }
                                 if let Some(&transform) = world.get::<Transform>(entity) {
-                                    ui.add_space(8.0);
-                                    ui.label(RichText::new("Local transform").small().color(MUTED));
+                                    ui.add_space(4.0);
+                                    Frame::new()
+                                        .fill(HEADER)
+                                        .inner_margin(Margin::symmetric(7, 4))
+                                        .show(ui, |ui| {
+                                            ui.set_min_width(ui.available_width());
+                                            ui.label(
+                                                RichText::new("Local Transform").small().strong(),
+                                            );
+                                        });
                                     if let Some(after) = ui
                                         .push_id(entity, |ui| {
                                             inspector::show(ui, &self.registry, transform)
@@ -183,6 +191,7 @@ impl EditorPanels {
                     });
                 });
             viewport = ui.available_rect_before_wrap();
+            paint_viewport_badge(ui, viewport, Align2::LEFT_TOP, VIEWPORT_HINT.to_owned());
             paint_frame_status(ui, viewport, objects.len(), fps);
         });
         if let Some(edit) = pending {
@@ -267,6 +276,26 @@ fn show_outliner(
     });
 }
 
+const VIEWPORT_HINT: &str = "Perspective   ·   G: Grid";
+
+fn paint_viewport_badge(ui: &egui::Ui, viewport: Rect, align: Align2, text: String) {
+    let painter = ui.painter().with_clip_rect(viewport);
+    let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), TEXT);
+    let padding = vec2(8.0, 4.0);
+    let available = viewport.shrink(10.0);
+    let background = align.align_size_within_rect(galley.size() + padding * 2.0, available);
+    if available.contains_rect(background) {
+        painter.rect(
+            background,
+            2,
+            BAR,
+            Stroke::new(1.0, BORDER),
+            StrokeKind::Inside,
+        );
+        painter.galley(background.min + padding, galley, TEXT);
+    }
+}
+
 fn paint_frame_status(ui: &egui::Ui, viewport: Rect, count: usize, fps: Option<f64>) {
     let noun = if count == 1 { "object" } else { "objects" };
     let sample = fps.filter(|value| value.is_finite() && *value > 0.0);
@@ -279,21 +308,7 @@ fn paint_frame_status(ui: &egui::Ui, viewport: Rect, count: usize, fps: Option<f
             )
         },
     );
-    let painter = ui.painter().with_clip_rect(viewport);
-    let galley = painter.layout_no_wrap(status, FontId::proportional(12.0), TEXT);
-    let padding = vec2(8.0, 4.0);
-    let label = viewport.right_bottom() - vec2(10.0, 10.0) - padding - galley.size();
-    let background = Rect::from_min_size(label, galley.size()).expand2(padding);
-    if viewport.contains_rect(background) {
-        painter.rect(
-            background,
-            2,
-            BAR,
-            Stroke::new(1.0, BORDER),
-            StrokeKind::Inside,
-        );
-        painter.galley(label, galley, TEXT);
-    }
+    paint_viewport_badge(ui, viewport, Align2::RIGHT_BOTTOM, status);
 }
 
 fn object_row(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
@@ -413,6 +428,10 @@ mod tests {
                         assert!(viewport.contains_rect(bounds));
                         assert!(viewport.right() - bounds.right() < 24.0);
                         assert!(viewport.bottom() - bounds.bottom() < 24.0);
+                    } else if text.galley.text() == VIEWPORT_HINT {
+                        assert!(viewport.contains_rect(bounds));
+                        assert!(bounds.left() - viewport.left() < 24.0);
+                        assert!(bounds.top() - viewport.top() < 24.0);
                     } else {
                         assert!(
                             !viewport.intersects(bounds),
@@ -471,9 +490,11 @@ mod tests {
             "Name",
             "Platform",
             "Inspector",
+            "Local Transform",
             "Position · m",
             "Rotation · °",
             "Scale",
+            VIEWPORT_HINT,
             STATUS,
         ] {
             assert!(
@@ -486,6 +507,19 @@ mod tests {
         let inspector = text_position("Inspector");
         assert!(outliner.x > viewport.right() && inspector.x > viewport.right());
         assert!(outliner.y < 324.0 && inspector.y > 324.0);
+        let first_field = |label| {
+            let label = text_position(label);
+            find_text(&output.shapes, |text, pos| {
+                (text == "0.000" || text == "1.000")
+                    && pos.x > label.x
+                    && (pos.y - label.y).abs() < 9.0
+            })
+            .unwrap()
+        };
+        let position = first_field("Position · m");
+        for label in ["Rotation · °", "Scale"] {
+            assert!((first_field(label).x - position.x).abs() <= 1.0);
+        }
         for shape in &output.shapes {
             check(&shape.shape, shape.clip_rect, viewport);
         }
