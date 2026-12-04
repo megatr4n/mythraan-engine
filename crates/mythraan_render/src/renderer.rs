@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use mythraan_gpu::{FrameStatus, FrameTiming, Gpu, GpuError, PresentMode, Surface, WindowHandle};
+use mythraan_gpu::{
+    FrameStatus, FrameTiming, Gpu, GpuError, PixelRect, PresentMode, SceneOverlay, Surface,
+    UiFrame, UiPainter, WindowHandle,
+};
 
 use mythraan_ecs::World;
 use mythraan_math::camera::Camera;
@@ -22,6 +25,66 @@ pub enum FrameOutcome {
     Deferred,
     /// A lost surface was recreated and configured.
     Recreated,
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use mythraan_gpu::{ColorFormat, UiMesh, UiTextureUpdate, UiVertex};
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn ui_pipeline_accepts_atlas_updates_and_rejects_released_atlases() -> Result<(), GpuError> {
+        crate::golden::block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let mut painter = gpu
+                .create_ui_painter(
+                    ColorFormat::Rgba8Srgb,
+                    include_str!("../shaders/editor_ui.wgsl"),
+                )
+                .await?;
+            let mut frame = UiFrame {
+                textures: vec![UiTextureUpdate {
+                    texture: 0,
+                    origin: None,
+                    size: [2, 2],
+                    pixels: vec![[255; 4]; 4],
+                }],
+                meshes: vec![UiMesh {
+                    texture: 0,
+                    clip: PixelRect {
+                        origin: [0, 0],
+                        size: [8, 8],
+                    },
+                    vertices: [[0.0, 0.0], [8.0, 0.0], [0.0, 8.0]]
+                        .map(|position| UiVertex {
+                            position,
+                            uv: [0.0, 0.0],
+                            color: [255; 4],
+                        })
+                        .into(),
+                    indices: vec![0, 1, 2],
+                }],
+                release: vec![0],
+            };
+            painter.prepare(&gpu, &frame, [8, 8])?;
+            frame.textures = vec![UiTextureUpdate {
+                texture: 0,
+                origin: Some([1, 1]),
+                size: [1, 1],
+                pixels: vec![[128; 4]],
+            }];
+            painter.prepare(&gpu, &frame, [8, 8])?;
+            gpu.wait_idle()?;
+            painter.release(&frame.release);
+            frame.textures.clear();
+            assert!(matches!(
+                painter.prepare(&gpu, &frame, [8, 8]),
+                Err(GpuError::InvalidDescriptor("invalid UI batch"))
+            ));
+            Ok(())
+        })
+    }
 }
 
 /// Renders to one window surface.
@@ -297,6 +360,53 @@ impl<W: WindowHandle> Renderer<W> {
             .await?;
         let (outcome, timing) = self.finish_frame(status, timing)?;
         Ok((outcome, timing, stats))
+    }
+
+    /// Creates a painter for this window's single-sampled editor scene.
+    pub async fn prepare_ui(&self) -> Result<UiPainter, GpuError> {
+        let surface = self.surface.as_ref().ok_or(GpuError::UnconfiguredSurface)?;
+        let format = self.gpu.surface_color_format(surface)?;
+        self.gpu
+            .create_ui_painter(format, include_str!("../shaders/editor_ui.wgsl"))
+            .await
+    }
+
+    /// Presents a scene within the center viewport and paints editor UI in the same pass.
+    pub async fn draw_studio(
+        &mut self,
+        scene: &mut SceneRenderer,
+        world: &World,
+        camera: Camera,
+        viewport: PixelRect,
+        painter: &mut UiPainter,
+        frame: &UiFrame,
+    ) -> Result<FrameOutcome, GpuError> {
+        painter.prepare(&self.gpu, frame, self.size)?;
+        let result = if !viewport.fits(self.size) {
+            Ok(FrameOutcome::Deferred)
+        } else if let Some(surface) = self.surface.as_mut() {
+            let overlay = SceneOverlay { viewport, painter };
+            match scene
+                .present_inner(
+                    &mut self.gpu,
+                    surface,
+                    world,
+                    (self.size, Some(overlay)),
+                    camera,
+                    SceneOptions::default(),
+                )
+                .await
+            {
+                Ok((status, timing, _)) => self
+                    .finish_frame(status, timing)
+                    .map(|(outcome, _)| outcome),
+                Err(error) => Err(error),
+            }
+        } else {
+            self.recreate_surface().map(|(outcome, _)| outcome)
+        };
+        painter.release(&frame.release);
+        result
     }
 
     /// Clears and presents the next available frame.

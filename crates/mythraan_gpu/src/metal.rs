@@ -26,6 +26,7 @@ mod report;
 mod resources;
 mod shaders;
 mod textures;
+mod ui;
 mod uploads;
 pub use crate::error::{GpuError, PresentMode};
 pub use batches::{
@@ -39,6 +40,7 @@ pub use owned::{ResourceScope, ScopedResource};
 pub use pipelines::RenderPipelineHandle;
 pub use resources::{BufferHandle, BufferKind};
 pub use textures::{SamplerHandle, Sampling, TextureHandle, TextureKind};
+pub use ui::{SceneOverlay, UiPainter};
 pub use uploads::BufferUpload;
 
 /// An owned window that can supply safe native handles.
@@ -91,7 +93,7 @@ enum WindowDraw<'a> {
     Indexed(&'a [IndexedPass<'a>]),
     Scene(
         &'a ScenePasses<'a>,
-        SceneTarget<'a>,
+        (SceneTarget<'a>, Option<SceneOverlay<'a>>),
         &'a mut BatchEncoding,
         &'a mut dyn FnMut(),
     ),
@@ -430,6 +432,19 @@ impl Gpu {
         scene: ScenePasses<'_>,
         target: SceneTarget<'_>,
         measure_completion: bool,
+        on_submit: impl FnMut(),
+    ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
+        self.draw_scene_with_ui(surface, scene, target, None, measure_completion, on_submit)
+    }
+
+    /// Presents a scene inside a viewport with an optional single-sampled UI overlay.
+    pub fn draw_scene_with_ui(
+        &mut self,
+        surface: &mut Surface,
+        scene: ScenePasses<'_>,
+        target: SceneTarget<'_>,
+        overlay: Option<SceneOverlay<'_>>,
+        measure_completion: bool,
         mut on_submit: impl FnMut(),
     ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
         let mut encoding = BatchEncoding::default();
@@ -439,7 +454,7 @@ impl Gpu {
             measure_completion,
             Some(WindowDraw::Scene(
                 &scene,
-                target,
+                (target, overlay),
                 &mut encoding,
                 &mut on_submit,
             )),

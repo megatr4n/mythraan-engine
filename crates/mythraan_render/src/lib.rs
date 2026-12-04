@@ -10,6 +10,7 @@ mod cube_uniform;
 mod golden;
 mod graph;
 mod renderer;
+pub use mythraan_gpu::{PixelRect, UiFrame, UiMesh, UiPainter, UiTextureUpdate, UiVertex};
 pub mod scene;
 #[cfg(feature = "shader-hot-reload")]
 mod shader_watch;

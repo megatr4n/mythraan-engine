@@ -62,6 +62,7 @@ mod shader_interface;
 mod slots;
 #[cfg(any(feature = "metal", test))]
 mod submissions;
+mod ui_types;
 #[cfg(any(feature = "metal", test))]
 pub use cache::{BindingKind, BindingLayout, Visibility};
 pub use capabilities::{Capabilities, QualityTier, ShadowCapabilities};
@@ -70,8 +71,9 @@ pub use metal::{
     BatchEncoding, BindGroupEntry, BindGroupHandle, Binding, BufferHandle, BufferKind,
     BufferUpload, ComputePipelineHandle, DepthTextureHandle, FrameStatus, FrameTiming, Gpu,
     GpuError, IndexedBatch, IndexedDraw, IndexedPass, IndexedScene, PresentMode,
-    RenderPipelineHandle, ResourceScope, SamplerHandle, Sampling, ScenePasses, SceneTarget,
-    ScopedResource, ShadowPass, Surface, SurfaceDraw, TextureHandle, TextureKind, WindowHandle,
+    RenderPipelineHandle, ResourceScope, SamplerHandle, Sampling, SceneOverlay, ScenePasses,
+    SceneTarget, ScopedResource, ShadowPass, Surface, SurfaceDraw, TextureHandle, TextureKind,
+    UiPainter, WindowHandle,
 };
 #[cfg(any(feature = "metal", test))]
 pub use pipeline_desc::{
@@ -80,6 +82,7 @@ pub use pipeline_desc::{
 };
 #[cfg(any(feature = "metal", test))]
 pub use submissions::FRAMES_IN_FLIGHT;
+pub use ui_types::{PixelRect, UiFrame, UiMesh, UiTextureUpdate, UiVertex};
 
 #[cfg(test)]
 mod model_test;

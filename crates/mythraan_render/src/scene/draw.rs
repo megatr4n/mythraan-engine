@@ -23,7 +23,7 @@ use super::{
     upload::upload_range,
 };
 use crate::{graph::TextureUse, shadow::ShadowFit};
-use mythraan_gpu::{ScenePasses, SceneTarget, ShadowPass};
+use mythraan_gpu::{SceneOverlay, ScenePasses, SceneTarget, ShadowPass};
 
 const NORMAL_OFFSET_LIMIT_TEXELS: f32 = 2.5;
 
@@ -411,13 +411,13 @@ impl SceneRenderer {
         &mut self,
         gpu: &mut Gpu,
         world: &World,
-        extent: [u32; 2],
+        (extent, view_size): ([u32; 2], [u32; 2]),
         camera: Camera,
         output: TextureUse,
         options: SceneOptions,
     ) -> Result<([u8; GLOBAL_BYTES], ExtractionStats), GpuError> {
         gpu.check_resource_scope(&self.gpu_data.ownership)?;
-        let [width, height] = extent;
+        let [width, height] = view_size;
         let projection =
             reversed_perspective(60.0_f32.to_radians(), width as f32 / height as f32, 0.1)
                 .ok_or(GpuError::InvalidDescriptor("invalid scene projection"))?;
@@ -585,8 +585,29 @@ impl SceneRenderer {
         camera: Camera,
         options: SceneOptions,
     ) -> Result<(FrameStatus, Option<FrameTiming>, SceneFrameStats), GpuError> {
+        self.present_inner(gpu, surface, world, (extent, None), camera, options)
+            .await
+    }
+
+    pub(crate) async fn present_inner(
+        &mut self,
+        gpu: &mut Gpu,
+        surface: &mut Surface,
+        world: &World,
+        (extent, overlay): ([u32; 2], Option<SceneOverlay<'_>>),
+        camera: Camera,
+        options: SceneOptions,
+    ) -> Result<(FrameStatus, Option<FrameTiming>, SceneFrameStats), GpuError> {
+        let view_size = overlay.as_ref().map_or(extent, |ui| ui.viewport.size);
         let (globals, extraction) = self
-            .prepare(gpu, world, extent, camera, TextureUse::PRESENT, options)
+            .prepare(
+                gpu,
+                world,
+                (extent, view_size),
+                camera,
+                TextureUse::PRESENT,
+                options,
+            )
             .await?;
         let replay = self.replay_shadow && self.gpu_data.shadow.is_some();
         let (draw, snapshot) = self.draw_parts()?;
@@ -596,10 +617,11 @@ impl SceneRenderer {
         let upload_bytes = range.len();
         let packet = draw.packet(&globals, range, extraction.visible + extraction.casters)?;
         let mut snapshot_time = Duration::ZERO;
-        let (status, timing, encoding) = gpu.draw_scene_to_target(
+        let (status, timing, encoding) = gpu.draw_scene_with_ui(
             surface,
             packet,
             draw.target(),
+            overlay,
             options.measure_completion,
             || {
                 let start = Instant::now();
@@ -644,7 +666,14 @@ impl SceneRenderer {
         options: SceneOptions,
     ) -> Result<(Vec<u8>, ExtractionStats), GpuError> {
         let (globals, stats) = self
-            .prepare(gpu, world, extent, camera, TextureUse::COPY_SRC, options)
+            .prepare(
+                gpu,
+                world,
+                (extent, extent),
+                camera,
+                TextureUse::COPY_SRC,
+                options,
+            )
             .await?;
         let (draw, snapshot) = self.draw_parts()?;
         let packet = draw.packet(

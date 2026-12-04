@@ -104,7 +104,7 @@ impl Gpu {
         passes: &ScenePasses<'_>,
         serial: u64,
         timing: &mut BatchEncoding,
-        target: SceneTarget<'_>,
+        (target, overlay): (SceneTarget<'_>, Option<super::SceneOverlay<'_>>),
     ) -> Result<&super::uploads::Staging, GpuError> {
         let start = Instant::now();
         let scene = &passes.main;
@@ -124,6 +124,11 @@ impl Gpu {
         }
         let color = msaa.unwrap_or(output);
         let depth = self.depth_view(scene.depth, color)?;
+        let extent = [color.texture().width(), color.texture().height()];
+        if let Some(ui) = &overlay {
+            ui.painter
+                .validate_target(self, ui.viewport, extent, color.texture())?;
+        }
         if let Some(shadow) = &passes.shadow {
             self.validate_shadow_bindings(shadow, scene)?;
         }
@@ -155,6 +160,12 @@ impl Gpu {
             wgpu::Color { r, g, b, a },
             msaa.map(|_| output),
         );
+        if let Some(ui) = &overlay {
+            let [x, y] = ui.viewport.origin;
+            let [w, h] = ui.viewport.size;
+            pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
+            pass.set_scissor_rect(x, y, w, h);
+        }
         if let Some(pipeline) = target.background {
             self.encode_surface_draw(
                 &mut pass,
@@ -174,6 +185,9 @@ impl Gpu {
             scene.batches,
             None,
         )?;
+        if let Some(ui) = &overlay {
+            ui.painter.encode(&mut pass, extent);
+        }
         drop(pass);
         staging.schedule_remap(encoder);
         timing.encode = start.elapsed();

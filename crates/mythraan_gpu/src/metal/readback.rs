@@ -98,7 +98,7 @@ impl Gpu {
             target,
             WindowDraw::Scene(
                 &scene,
-                attachments,
+                (attachments, None),
                 &mut BatchEncoding::default(),
                 &mut on_submit,
             ),
