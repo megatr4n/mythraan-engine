@@ -609,3 +609,49 @@ fn smaller_shadow_map_preserves_scene_contact_and_lit_ground()
         Ok(())
     })
 }
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn r6_pcf_keeps_unoccluded_cube_faces_lit() -> Result<(), Box<dyn std::error::Error>> {
+    let off = block_on(render_scene(false))?;
+    let hard = block_on(render_scene_with(
+        ShadowMap::Map2048,
+        None,
+        Some(crate::scene::ShadowFilter::Hard),
+    ))?;
+    let pcf = block_on(render_scene(true))?;
+    let rgb = |frame: &[u8], (x, y): (usize, usize)| -> [u8; 3] {
+        let offset = (y * SIZE[0] as usize + x) * 4;
+        [frame[offset], frame[offset + 1], frame[offset + 2]]
+    };
+    // Interior pixels on the three +Z faces. The CPU camera and light-ray
+    // oracle confirms these points and their PCF neighborhoods are clear
+    // of the other cubes. The unshadowed colors also identify the +Z faces.
+    let mut failed = Vec::new();
+    for (xy, expected) in [
+        ((33, 45), [186, 45, 54]),
+        ((33, 50), [186, 45, 54]),
+        ((49, 43), [186, 45, 54]),
+        ((51, 47), [186, 45, 54]),
+        ((56, 53), [46, 168, 63]),
+        ((54, 54), [46, 168, 63]),
+        ((58, 56), [46, 168, 63]),
+        ((60, 59), [46, 168, 63]),
+    ] {
+        assert_eq!(rgb(&off, xy), expected, "unshadowed +Z pixel at {xy:?}");
+        assert_eq!(rgb(&hard, xy), expected, "hard-shadow pixel at {xy:?}");
+        let actual = rgb(&pcf, xy);
+        if actual.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 2) {
+            failed.push((xy, expected, actual));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "PCF self-shadowed interior pixels: {failed:?}"
+    );
+    // This is the first ground pixel at the green cube's contact.
+    let contact = (67, 59);
+    assert_eq!(rgb(&pcf, contact), [69, 68, 67]);
+    assert!(rgb(&off, contact)[0].saturating_sub(rgb(&pcf, contact)[0]) > 50);
+    Ok(())
+}
