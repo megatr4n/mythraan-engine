@@ -34,12 +34,13 @@ const WALK_KEYS: [KeyCode; 6] = [
     KeyCode::ShiftRight,
 ];
 
-pub(super) fn run(mode: Mode) -> Result<(), Box<dyn Error>> {
+pub(super) fn run(mode: Mode, msaa4: bool) -> Result<(), Box<dyn Error>> {
     eprintln!(
         "Click to look around. WASD moves, Shift sprints, G toggles the grid, Esc releases the mouse."
     );
     let mut app = App {
         mode,
+        msaa4,
         active: None,
         error: None,
     };
@@ -49,6 +50,7 @@ pub(super) fn run(mode: Mode) -> Result<(), Box<dyn Error>> {
 
 struct App {
     mode: Mode,
+    msaa4: bool,
     active: Option<Active>,
     error: Option<Box<dyn Error>>,
 }
@@ -69,7 +71,7 @@ struct Active {
 }
 
 impl Active {
-    fn open(event_loop: &ActiveEventLoop, mode: Mode) -> Result<Self, Box<dyn Error>> {
+    fn open(event_loop: &ActiveEventLoop, mode: Mode, msaa4: bool) -> Result<Self, Box<dyn Error>> {
         let window = Arc::new(
             event_loop.create_window(
                 Window::default_attributes()
@@ -94,7 +96,13 @@ impl Active {
             renderer
                 .enable_scene_shadows(&mut scene, SHADOW_DISTANCE, true)
                 .await?;
-            renderer.enable_scene_editor_viewport(&mut scene).await?;
+            if msaa4 {
+                renderer
+                    .enable_scene_editor_viewport_msaa4(&mut scene)
+                    .await?;
+            } else {
+                renderer.enable_scene_editor_viewport(&mut scene).await?;
+            }
             if let Mode::Studio(daylight) = mode {
                 scene.set_editor_daylight(daylight.direction())?;
             }
@@ -188,7 +196,7 @@ impl Drop for Active {
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.active.is_none() {
-            match Active::open(event_loop, self.mode) {
+            match Active::open(event_loop, self.mode, self.msaa4) {
                 Ok(window) => self.active = Some(window),
                 Err(error) => {
                     self.error = Some(error);
