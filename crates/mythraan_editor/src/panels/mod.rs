@@ -9,19 +9,17 @@ use mythraan_runtime::StudioProp;
 
 use crate::{
     TransformEdit,
-    preview::{Layout as WorkspaceLayout, TOP},
+    preview::{BAR, BORDER, Layout as WorkspaceLayout, PANEL, TOP},
 };
 
 mod inspector;
 
-const CHROME: Color32 = Color32::from_gray(0x15);
-const PANEL: Color32 = Color32::from_gray(0x1a);
-const BORDER: Color32 = Color32::from_gray(0x10);
-const FIELD: Color32 = Color32::from_gray(0x0d);
-const BUTTON: Color32 = Color32::from_gray(0x2a);
-const HOVER: Color32 = Color32::from_gray(0x35);
-const TEXT: Color32 = Color32::from_gray(0xd0);
-const MUTED: Color32 = Color32::from_gray(0x80);
+const FIELD: Color32 = Color32::from_rgb(0x0d, 0x0e, 0x11);
+const HEADER: Color32 = Color32::from_rgb(0x1a, 0x1d, 0x22);
+const HOVER: Color32 = Color32::from_rgb(0x20, 0x23, 0x29);
+const SELECTED: Color32 = Color32::from_rgb(0x28, 0x2c, 0x34);
+const TEXT: Color32 = Color32::from_rgb(0xe2, 0xe4, 0xe8);
+const MUTED: Color32 = Color32::from_rgb(0x8b, 0x90, 0x9a);
 const ACCENT: Color32 = Color32::from_rgb(0x26, 0x80, 0xeb);
 
 /// The result of displaying the editor panels for one frame.
@@ -93,9 +91,10 @@ impl EditorPanels {
         let mut add_prop = None;
         let mut pending = None;
         let chrome = Frame::new()
-            .fill(CHROME)
-            .inner_margin(Margin::symmetric(10, 4));
-        let panel = Frame::new().fill(PANEL).inner_margin(9);
+            .fill(BAR)
+            .inner_margin(Margin::symmetric(10, 5));
+        let panel = Frame::new().fill(PANEL);
+        let body = Frame::new().inner_margin(8);
         let output = self.context.run_ui(input, |ui| {
             let size = ui.available_size();
             let Some(layout) = WorkspaceLayout::new([size.x.round() as u32, size.y.round() as u32])
@@ -108,6 +107,8 @@ impl EditorPanels {
                 .frame(chrome)
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
+                        ui.label(RichText::new("Studio").strong());
+                        ui.separator();
                         ui.menu_button("View", |ui| {
                             if ui.button("Toggle Grid    G").clicked() {
                                 toggle_grid = true;
@@ -120,7 +121,7 @@ impl EditorPanels {
                             ("Add Wall", StudioProp::Wall),
                             ("Add Pillar", StudioProp::Pillar),
                         ] {
-                            if ui.add_sized([80.0, 22.0], Button::new(label)).clicked() {
+                            if ui.add_sized([80.0, 24.0], Button::new(label)).clicked() {
                                 add_prop = Some(prop);
                             }
                         }
@@ -136,52 +137,54 @@ impl EditorPanels {
                         .show_separator_line(true)
                         .frame(panel)
                         .show(ui, |ui| {
-                            ui.label(RichText::new("Scene Outliner").strong());
-                            ui.separator();
-                            ScrollArea::vertical().show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                for (entity, label) in objects {
-                                    let entity = *entity;
-                                    let selected = self.selected == Some(entity);
-                                    let row = ui
-                                        .push_id(entity, |ui| object_row(ui, label, selected))
-                                        .inner;
-                                    if row.clicked() {
-                                        self.selected = Some(entity);
+                            panel_heading(ui, "Scene Outliner");
+                            body.show(ui, |ui| {
+                                ScrollArea::vertical().show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    for (entity, label) in objects {
+                                        let entity = *entity;
+                                        let selected = self.selected == Some(entity);
+                                        let row = ui
+                                            .push_id(entity, |ui| object_row(ui, label, selected))
+                                            .inner;
+                                        if row.clicked() {
+                                            self.selected = Some(entity);
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                    egui::CentralPanel::no_frame().frame(panel).show(ui, |ui| {
+                        panel_heading(ui, "Inspector");
+                        ScrollArea::vertical().show(ui, |ui| {
+                            body.show(ui, |ui| {
+                                let Some(entity) = self.selected else {
+                                    ui.label(
+                                        RichText::new("Select an object to edit its transform.")
+                                            .small()
+                                            .color(MUTED),
+                                    );
+                                    return;
+                                };
+                                if let Some((_, name)) =
+                                    objects.iter().find(|(object, _)| *object == entity)
+                                {
+                                    ui.label(RichText::new(name).size(15.0).strong());
+                                }
+                                if let Some(&transform) = world.get::<Transform>(entity) {
+                                    ui.add_space(8.0);
+                                    ui.label(RichText::new("Local transform").small().color(MUTED));
+                                    if let Some(after) = ui
+                                        .push_id(entity, |ui| {
+                                            inspector::show(ui, &self.registry, transform)
+                                        })
+                                        .inner
+                                    {
+                                        pending = TransformEdit::new(world, entity, after);
                                     }
                                 }
                             });
                         });
-                    egui::CentralPanel::no_frame().frame(panel).show(ui, |ui| {
-                        ui.label(RichText::new("Inspector").strong());
-                        ui.separator();
-                        let Some(entity) = self.selected else {
-                            ui.label(
-                                RichText::new("Select an object to edit its transform.")
-                                    .small()
-                                    .color(MUTED),
-                            );
-                            return;
-                        };
-                        if let Some((_, name)) =
-                            objects.iter().find(|(object, _)| *object == entity)
-                        {
-                            ui.label(RichText::new(name).size(15.0).strong());
-                        }
-                        if let Some(&transform) = world.get::<Transform>(entity) {
-                            ui.add_space(8.0);
-                            ui.label(RichText::new("Local transform").small().color(MUTED));
-                            ScrollArea::vertical().show(ui, |ui| {
-                                if let Some(after) = ui
-                                    .push_id(entity, |ui| {
-                                        inspector::show(ui, &self.registry, transform)
-                                    })
-                                    .inner
-                                {
-                                    pending = TransformEdit::new(world, entity, after);
-                                }
-                            });
-                        }
                     });
                 });
             viewport = ui.available_rect_before_wrap();
@@ -197,6 +200,22 @@ impl EditorPanels {
             add_prop,
         }
     }
+}
+
+fn panel_heading(ui: &mut egui::Ui, label: &'static str) {
+    Panel::top(label)
+        .exact_size(28.0)
+        .show_separator_line(true)
+        .frame(
+            Frame::new()
+                .fill(BAR)
+                .inner_margin(Margin::symmetric(10, 5)),
+        )
+        .show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.label(RichText::new(label).size(12.0).strong());
+            });
+        });
 }
 
 fn paint_frame_status(ui: &egui::Ui, viewport: Rect, count: usize, fps: Option<f64>) {
@@ -217,7 +236,13 @@ fn paint_frame_status(ui: &egui::Ui, viewport: Rect, count: usize, fps: Option<f
     let label = viewport.right_bottom() - vec2(10.0, 10.0) - padding - galley.size();
     let background = Rect::from_min_size(label, galley.size()).expand2(padding);
     if viewport.contains_rect(background) {
-        painter.rect_filled(background, 2, CHROME);
+        painter.rect(
+            background,
+            2,
+            BAR,
+            Stroke::new(1.0, BORDER),
+            StrokeKind::Inside,
+        );
         painter.galley(label, galley, TEXT);
     }
 }
@@ -227,12 +252,12 @@ fn object_row(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response 
     row.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, label));
     let painter = ui.painter().with_clip_rect(rect);
     if selected {
-        painter.rect_filled(rect, 2, ui.visuals().selection.bg_fill);
+        painter.rect_filled(rect, 2, SELECTED);
         let marker = Rect::from_min_max(
             pos2(rect.left() + 1.0, rect.top() + 4.0),
             pos2(rect.left() + 3.0, rect.bottom() - 4.0),
         );
-        painter.rect_filled(marker, 1, ACCENT);
+        painter.rect_filled(marker, 1, TEXT);
     } else if row.hovered() {
         painter.rect_filled(rect, 2, ui.visuals().widgets.hovered.bg_fill);
     }
@@ -273,14 +298,16 @@ fn themed_context() -> egui::Context {
         style.visuals.extreme_bg_color = FIELD;
         style.visuals.panel_fill = PANEL;
         style.visuals.widgets.noninteractive.bg_stroke.color = BORDER;
-        style.visuals.selection.bg_fill = ACCENT.gamma_multiply(0.38);
+        style.visuals.selection.bg_fill = SELECTED;
         style.visuals.selection.stroke.color = ACCENT;
-        style.visuals.widgets.inactive.bg_fill = BUTTON;
+        style.visuals.widgets.inactive.bg_fill = HEADER;
         style.visuals.widgets.hovered.bg_fill = HOVER;
-        style.visuals.widgets.active.bg_fill = BUTTON;
-        style.visuals.widgets.inactive.weak_bg_fill = BUTTON;
+        style.visuals.widgets.active.bg_fill = HEADER;
+        style.visuals.widgets.inactive.weak_bg_fill = HEADER;
         style.visuals.widgets.hovered.weak_bg_fill = HOVER;
-        style.visuals.widgets.active.weak_bg_fill = BUTTON;
+        style.visuals.widgets.active.weak_bg_fill = HEADER;
+        style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+        style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, BORDER);
         style.visuals.widgets.active.bg_stroke.color = ACCENT;
         for widget in [
             &mut style.visuals.widgets.inactive,
@@ -380,11 +407,12 @@ mod tests {
                 [1440, 900],
             ),
             Some(mythraan_runtime::PixelRect {
-                origin: [0, 32],
-                size: [1080, 868],
+                origin: [0, 36],
+                size: [1100, 864],
             })
         );
         for text in [
+            "Studio",
             "View",
             "Add Cube",
             "Add Wall",
@@ -406,7 +434,7 @@ mod tests {
         let outliner = text_position("Scene Outliner");
         let inspector = text_position("Inspector");
         assert!(outliner.x > viewport.right() && inspector.x > viewport.right());
-        assert!(outliner.y < 322.0 && inspector.y > 322.0);
+        assert!(outliner.y < 324.0 && inspector.y > 324.0);
         for shape in &output.shapes {
             check(&shape.shape, shape.clip_rect, viewport);
         }
