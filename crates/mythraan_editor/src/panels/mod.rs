@@ -134,16 +134,21 @@ impl EditorPanels {
                 .exact_size(BOTTOM as f32)
                 .frame(chrome(3))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_centered(|ui| {
+                        let count = objects.len();
+                        let noun = if count == 1 { "object" } else { "objects" };
                         ui.label(
-                            RichText::new("Right mouse to look   ·   WASD to move")
-                                .small()
+                            RichText::new(format!("{count} {noun}"))
+                                .size(12.0)
                                 .color(MUTED),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let fps = fps
-                                .map_or_else(|| "FPS …".to_owned(), |fps| format!("{fps:.0} FPS"));
-                            ui.label(RichText::new(fps).small().color(MUTED));
+                            let sample = fps.filter(|value| value.is_finite() && *value > 0.0);
+                            let stats = sample.map_or_else(
+                                || "FPS —    Frame —".to_owned(),
+                                |fps| format!("FPS {fps:.0}    Frame {:.2} ms", 1000.0 / fps),
+                            );
+                            ui.label(RichText::new(stats).size(12.0).color(TEXT));
                         });
                     });
                 });
@@ -319,6 +324,87 @@ mod tests {
         shapes
             .iter()
             .find_map(|shape| visit(&shape.shape, &matches))
+    }
+
+    #[test]
+    fn reference_workspace_keeps_labels_inside_the_chrome_and_clears_the_viewport() {
+        fn check(shape: &egui::Shape, clip: Rect, viewport: Rect) {
+            match shape {
+                egui::Shape::Text(text) if !text.galley.is_empty() => {
+                    let bounds = text.visual_bounding_rect();
+                    assert!(!text.galley.elided, "elided label: {}", text.galley.text());
+                    assert!(
+                        clip.expand(0.5).contains_rect(bounds),
+                        "clipped label: {} at {bounds:?}, clip: {clip:?}",
+                        text.galley.text(),
+                    );
+                    assert!(
+                        !viewport.intersects(bounds),
+                        "label inside viewport: {}",
+                        text.galley.text()
+                    );
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        check(shape, clip, viewport);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut world = World::new();
+        let entity = world.spawn().unwrap();
+        world.insert(entity, Transform::IDENTITY).unwrap();
+        let mut editor = EditorPanels::new().unwrap();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
+            ..Default::default()
+        };
+        let frame = editor.show(
+            input,
+            &mut world,
+            &[(entity, "Platform".to_owned())],
+            Some(60.0),
+        );
+        let viewport = frame.viewport;
+        let mut output = frame.output;
+        // Keep the texture delta from panicking on drop if a layout assertion fails.
+        output.textures_delta.clear();
+        assert_eq!(
+            mythraan_runtime::PixelRect::from_points(
+                [viewport.left(), viewport.top()],
+                [viewport.right(), viewport.bottom()],
+                1.0,
+                [1440, 900],
+            ),
+            Some(mythraan_runtime::PixelRect {
+                origin: [240, 36],
+                size: [900, 840],
+            })
+        );
+        for text in [
+            "View",
+            "Add Cube",
+            "Add Wall",
+            "Add Pillar",
+            "Objects",
+            "Platform",
+            "Inspector",
+            "Position · m",
+            "Rotation · °",
+            "Scale",
+            "1 object",
+            "FPS 60    Frame 16.67 ms",
+        ] {
+            assert!(
+                find_text(&output.shapes, |label, _| label == text).is_some(),
+                "missing label: {text}"
+            );
+        }
+        for shape in &output.shapes {
+            check(&shape.shape, shape.clip_rect, viewport);
+        }
     }
 
     #[test]
