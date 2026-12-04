@@ -5,6 +5,8 @@
 mod commands;
 mod host;
 mod panels;
+mod preview;
 
 pub use commands::TransformEdit;
 pub use host::{EditorPlugin, run};
+pub use preview::run_layout_preview;

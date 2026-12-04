@@ -16,6 +16,7 @@ const STUDIO_TARGET: Vec3 = Vec3::new(0.0, 1.4, 0.0);
 pub(super) enum Mode {
     Courtyard,
     Studio(Daylight),
+    LayoutPreview,
 }
 
 impl Mode {
@@ -25,8 +26,12 @@ impl Mode {
                 let (world, resources) = build()?;
                 (world, resources, camera())
             }
-            Self::Studio(_) => {
-                let (world, resources) = studio()?;
+            Self::Studio(_) | Self::LayoutPreview => {
+                let srgb = match self {
+                    Self::LayoutPreview => [0x9a; 3],
+                    _ => [213, 206, 194],
+                };
+                let (world, resources) = studio(srgb)?;
                 let camera = Camera::looking_at(STUDIO_EYE, STUDIO_TARGET, 3.0)
                     .ok_or_else(|| io::Error::other("invalid studio camera"));
                 (world, resources, camera)
@@ -59,12 +64,12 @@ impl Daylight {
 /// Label of a prop in the example studio.
 pub(super) struct StudioName(pub(super) &'static str);
 
-fn studio() -> Result<(World, SceneResources), Box<dyn Error>> {
+fn studio(srgb: [u8; 3]) -> Result<(World, SceneResources), Box<dyn Error>> {
     let mut resources = SceneResources::default();
     let mesh = resources.insert_mesh(Mesh::unit_cube());
+    let [r, g, b] = srgb.map(|byte| f32::from(byte) / 255.0);
     let neutral = resources.insert_material(Material {
-        base: Color::from_srgba([213.0 / 255.0, 206.0 / 255.0, 194.0 / 255.0, 1.0])
-            .to_linear_rgba(),
+        base: Color::from_srgba([r, g, b, 1.0]).to_linear_rgba(),
     });
     let mut world = World::new();
     for (name, x, z, size) in [

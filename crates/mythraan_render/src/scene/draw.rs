@@ -301,6 +301,7 @@ impl SceneRenderer {
     ) -> Result<(), GpuError> {
         self.enable_viewport(gpu, false, ViewportPalette::Neutral)
             .await?;
+        self.lighting[0][3] = 0.27;
         self.lighting[1] = [1.0, 1.0, 1.0, 1.08];
         Ok(())
     }

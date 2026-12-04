@@ -98,7 +98,12 @@ impl Active {
         editor: bool,
     ) -> Result<Self, Box<dyn Error>> {
         let attributes = Window::default_attributes();
-        let attributes = if editor {
+        let attributes = if matches!(mode, Mode::LayoutPreview) {
+            attributes
+                .with_title("Mythraan Layout Preview")
+                .with_inner_size(PhysicalSize::new(1440, 900))
+                .with_min_inner_size(LogicalSize::new(320.0, 250.0))
+        } else if editor {
             attributes
                 .with_title("Mythraan Editor")
                 .with_inner_size(LogicalSize::new(960.0, 540.0))
@@ -108,6 +113,7 @@ impl Active {
                 .with_title(match mode {
                     Mode::Studio(_) => "Mythraan Viewport",
                     Mode::Courtyard => "Mythraan Walkthrough",
+                    Mode::LayoutPreview => "Mythraan Layout Preview",
                 })
                 .with_inner_size(PhysicalSize::new(960, 540))
         };
@@ -126,15 +132,21 @@ impl Active {
             renderer
                 .enable_scene_shadows(&mut scene, SHADOW_DISTANCE, true)
                 .await?;
-            if msaa4 {
+            match mode {
+                Mode::Studio(daylight) => scene.set_editor_daylight(daylight.direction())?,
+                Mode::LayoutPreview => {
+                    scene.set_editor_daylight(super::scene::Daylight::Side.direction())?;
+                }
+                Mode::Courtyard => {}
+            }
+            if matches!(mode, Mode::LayoutPreview) {
+                renderer.enable_scene_layout_preview(&mut scene).await?;
+            } else if msaa4 {
                 renderer
                     .enable_scene_editor_viewport_msaa4(&mut scene)
                     .await?;
             } else {
                 renderer.enable_scene_editor_viewport(&mut scene).await?;
-            }
-            if let Mode::Studio(daylight) = mode {
-                scene.set_editor_daylight(daylight.direction())?;
             }
             Ok::<_, mythraan_render::GpuError>((renderer, scene))
         })?;

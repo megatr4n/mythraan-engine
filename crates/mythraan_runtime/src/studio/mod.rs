@@ -15,12 +15,16 @@ pub fn run_walkthrough(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     window::run(mode, msaa4, None)
 }
 
-pub(crate) fn launch_editor(overlay: Box<dyn StudioOverlay>) -> Result<(), Box<dyn Error>> {
-    window::run(
-        scene::Mode::Studio(scene::Daylight::Side),
-        false,
-        Some(overlay),
-    )
+pub(crate) fn launch_editor(
+    overlay: Box<dyn StudioOverlay>,
+    layout_preview: bool,
+) -> Result<(), Box<dyn Error>> {
+    let mode = if layout_preview {
+        scene::Mode::LayoutPreview
+    } else {
+        scene::Mode::Studio(scene::Daylight::Side)
+    };
+    window::run(mode, false, Some(overlay))
 }
 
 fn options(args: &[std::ffi::OsString]) -> Result<(scene::Mode, bool), std::io::Error> {

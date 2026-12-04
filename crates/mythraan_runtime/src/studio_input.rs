@@ -122,12 +122,27 @@ pub trait StudioOverlay {
 
 /// Runs the studio scene with an editor overlay on a supported native platform.
 pub fn run_studio(overlay: impl StudioOverlay + 'static) -> Result<(), Box<dyn std::error::Error>> {
+    run_studio_window(overlay, false)
+}
+
+/// Opens the neutral studio viewport in a 1440 × 900 reference drawable.
+pub fn run_studio_layout_preview(
+    overlay: impl StudioOverlay + 'static,
+) -> Result<(), Box<dyn std::error::Error>> {
+    run_studio_window(overlay, true)
+}
+
+fn run_studio_window(
+    overlay: impl StudioOverlay + 'static,
+    layout_preview: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     {
-        crate::studio::launch_editor(Box::new(overlay))
+        crate::studio::launch_editor(Box::new(overlay), layout_preview)
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = layout_preview;
         drop(overlay);
         Err(std::io::Error::other("The studio requires macOS with a Metal adapter").into())
     }
