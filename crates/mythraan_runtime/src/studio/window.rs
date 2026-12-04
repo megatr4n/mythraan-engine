@@ -21,7 +21,7 @@ use winit::{
     window::{CursorGrabMode, Window, WindowId},
 };
 
-use crate::{StudioEvent, StudioInput, StudioOverlay};
+use crate::{StudioInput, StudioOverlay};
 
 use super::{
     events::{Events, Fps, cursor},
@@ -44,9 +44,15 @@ pub(super) fn run(
     msaa4: bool,
     overlay: Option<Box<dyn StudioOverlay>>,
 ) -> Result<(), Box<dyn Error>> {
-    eprintln!(
-        "Click to look around. WASD moves, Shift sprints, G toggles the grid, Esc releases the mouse."
-    );
+    if overlay.is_some() {
+        eprintln!(
+            "WASD moves over the viewport. Hold the right mouse button to look. G toggles the grid."
+        );
+    } else {
+        eprintln!(
+            "Click to look around. WASD moves, Shift sprints, G toggles the grid, Esc releases the mouse."
+        );
+    }
     let mut app = App {
         mode,
         msaa4,
@@ -202,15 +208,6 @@ impl Active {
         if let Some(motion) = &mut self.motion {
             super::scene::advance(&mut self.world, motion, elapsed)?;
         }
-        let [left, right, back, forward, _, _] = self.keys.map(i8::from);
-        let movement = Vec2::new(f32::from(right - left), f32::from(forward - back));
-        super::scene::walk(
-            &mut self.camera,
-            movement,
-            std::mem::take(&mut self.look),
-            elapsed,
-            self.keys[4] || self.keys[5],
-        );
         let outcome = if let (Some(editor), Some(overlay)) = (&mut self.editor, overlay) {
             let size = self.window.inner_size();
             self.world.advance_change_tick()?;
@@ -232,9 +229,13 @@ impl Active {
             editor.events.pending.clear();
             editor.events.viewport = Some(frame.viewport);
             editor.events.wants_keyboard = frame.wants_keyboard;
-            if !self.captured {
-                self.window.set_cursor(cursor(frame.cursor));
+            self.window.set_cursor(cursor(frame.cursor));
+            if !editor.events.camera_allowed() {
+                editor.events.set_looking(false);
+                self.keys = [false; 6];
+                self.look = Vec2::ZERO;
             }
+            walk_camera(&mut self.camera, self.keys, &mut self.look, elapsed);
             if frame.toggle_grid {
                 self.scene.toggle_editor_grid();
             }
@@ -262,6 +263,7 @@ impl Active {
             }
             outcome
         } else {
+            walk_camera(&mut self.camera, self.keys, &mut self.look, elapsed);
             self.window.pre_present_notify();
             block_on(self.renderer.draw_scene_timed(
                 &mut self.scene,
@@ -278,6 +280,38 @@ impl Active {
         Ok(())
     }
 
+    fn route_editor_event(&mut self, event: &WindowEvent) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let previous = editor.events.pointer();
+        editor.events.collect(event);
+        match event {
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } => {
+                editor.events.set_looking(state.is_pressed());
+            }
+            WindowEvent::CursorMoved { .. } => {
+                self.look += Vec2::from_array(editor.events.camera_delta(previous))
+                    * (-0.002 / self.window.scale_factor() as f32);
+            }
+            WindowEvent::Resized(_)
+            | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::Occluded(true) => {
+                editor.events.viewport = None;
+            }
+            _ => {}
+        }
+        if !editor.events.camera_allowed() {
+            editor.events.set_looking(false);
+            self.keys = [false; 6];
+            self.look = Vec2::ZERO;
+        }
+    }
+
     fn capture(&mut self, enabled: bool) {
         let result = if enabled {
             self.window
@@ -291,9 +325,6 @@ impl Active {
             if enabled {
                 return;
             }
-        }
-        if enabled && let Some(editor) = &mut self.editor {
-            editor.events.pending.push(StudioEvent::CameraCapture);
         }
         self.window.set_cursor_visible(!enabled);
         self.captured = enabled;
@@ -356,15 +387,8 @@ impl ApplicationHandler for App {
                 ..
             }
         ) && !active.captured
-            && active
-                .editor
-                .as_ref()
-                .is_none_or(|editor| editor.events.pointer_is_in_viewport());
-        if let Some(editor) = &mut active.editor
-            && !capture_click
-        {
-            editor.events.collect(&event, active.captured);
-        }
+            && active.editor.is_none();
+        active.route_editor_event(&event);
         let result = match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
@@ -405,15 +429,23 @@ impl ApplicationHandler for App {
                             .is_none_or(|editor| !editor.events.wants_keyboard))
                 {
                     active.scene.toggle_editor_grid();
-                } else if !active.captured {
-                    return;
                 } else if event.physical_key == PhysicalKey::Code(KeyCode::Escape) && pressed {
-                    active.capture(false);
+                    if let Some(editor) = &mut active.editor {
+                        editor.events.set_looking(false);
+                        active.keys = [false; 6];
+                        active.look = Vec2::ZERO;
+                    } else if active.captured {
+                        active.capture(false);
+                    }
                 } else if let Some(index) = WALK_KEYS
                     .iter()
                     .position(|key| event.physical_key == PhysicalKey::Code(*key))
                 {
-                    active.keys[index] = pressed;
+                    let camera_allowed = active
+                        .editor
+                        .as_ref()
+                        .map_or(active.captured, |editor| editor.events.camera_allowed());
+                    active.keys[index] = pressed && camera_allowed;
                 }
                 Ok(())
             }
@@ -441,6 +473,18 @@ impl ApplicationHandler for App {
             }
         }
     }
+}
+
+fn walk_camera(camera: &mut Camera, keys: [bool; 6], look: &mut Vec2, elapsed: f32) {
+    let [left, right, back, forward, _, _] = keys.map(i8::from);
+    let movement = Vec2::new(f32::from(right - left), f32::from(forward - back));
+    super::scene::walk(
+        camera,
+        movement,
+        std::mem::take(look),
+        elapsed,
+        keys[4] || keys[5],
+    );
 }
 
 fn block_on<F: Future>(future: F) -> F::Output {

@@ -1,4 +1,4 @@
-use egui::{Color32, DragValue, RichText};
+use egui::{Color32, DragValue, Rect, RichText, pos2};
 use mythraan_math::{
     glam::{EulerRot, Quat, Vec3},
     transform::Transform,
@@ -59,22 +59,37 @@ pub(super) fn show(
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
                 let axes = [
-                    ("X  ", Color32::from_rgb(218, 138, 127)),
-                    ("Y  ", Color32::from_rgb(153, 194, 139)),
-                    ("Z  ", Color32::from_rgb(131, 177, 211)),
+                    ("X  ", Color32::from_rgb(0xc4, 0x48, 0x4d)),
+                    ("Y  ", Color32::from_rgb(0x5e, 0x9e, 0x4a)),
+                    ("Z  ", Color32::from_rgb(0x3f, 0x73, 0xc9)),
                 ];
                 for ((axis, color), value) in axes.into_iter().zip(values) {
                     let mut input = DragValue::new(value)
-                        .prefix(RichText::new(axis).small().color(color))
+                        .prefix(RichText::new(axis).small())
                         .speed(speed)
                         .max_decimals(3)
-                        .update_while_editing(false);
+                        .update_while_editing(true);
                     if name == "scale" {
                         input = input.range(0.001..=1000.0);
                     }
-                    let edited = ui.add_sized([width, 22.0], input).changed();
-                    changed |= edited;
-                    rotated |= edited && name == "rotation";
+                    let response = ui
+                        .scope(|ui| {
+                            ui.visuals_mut().widgets.inactive.bg_fill = super::FIELD;
+                            ui.visuals_mut().widgets.inactive.weak_bg_fill = super::FIELD;
+                            ui.add_sized([width, 24.0], input)
+                        })
+                        .inner;
+                    let field = response.rect;
+                    ui.painter().rect_filled(
+                        Rect::from_min_max(
+                            pos2(field.left() + 2.0, field.top() + 4.0),
+                            pos2(field.left() + 4.0, field.bottom() - 4.0),
+                        ),
+                        1,
+                        color,
+                    );
+                    changed |= response.changed();
+                    rotated |= response.changed() && name == "rotation";
                 }
             });
         });

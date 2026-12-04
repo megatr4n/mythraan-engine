@@ -136,7 +136,7 @@ impl EditorPanels {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Click viewport to look   ·   Esc to release")
+                            RichText::new("Right mouse to look   ·   WASD to move")
                                 .small()
                                 .color(MUTED),
                         );
@@ -474,5 +474,11 @@ mod tests {
         assert_eq!(changed.translation.z, 0.0);
         assert_eq!(changed.rotation, Transform::IDENTITY.rotation);
         assert_eq!(changed.scale, Transform::IDENTITY.scale);
+        let expected = changed.to_matrix();
+        world.propagate_transforms().unwrap();
+        let global = world
+            .get::<mythraan_math::transform::GlobalTransform>(right)
+            .unwrap();
+        assert_eq!(global.0, expected);
     }
 }

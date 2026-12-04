@@ -16,6 +16,7 @@ pub(super) struct Events {
     pub(super) modifiers: StudioModifiers,
     pub(super) focused: bool,
     pointer: Option<[f32; 2]>,
+    looking: bool,
 }
 
 impl Default for Events {
@@ -27,6 +28,7 @@ impl Default for Events {
             modifiers: StudioModifiers::default(),
             focused: true,
             pointer: None,
+            looking: false,
         }
     }
 }
@@ -43,9 +45,32 @@ impl Events {
             })
     }
 
-    pub(super) fn collect(&mut self, event: &WindowEvent, captured: bool) {
+    pub(super) fn camera_allowed(&self) -> bool {
+        self.focused && !self.wants_keyboard && self.pointer_is_in_viewport()
+    }
+
+    pub(super) fn set_looking(&mut self, pressed: bool) {
+        self.looking = pressed && self.camera_allowed();
+    }
+
+    pub(super) fn camera_delta(&self, previous: Option<[f32; 2]>) -> [f32; 2] {
+        if self.looking
+            && self.camera_allowed()
+            && let Some(([x, y], [old_x, old_y])) = self.pointer.zip(previous)
+        {
+            [x - old_x, y - old_y]
+        } else {
+            [0.0; 2]
+        }
+    }
+
+    pub(super) const fn pointer(&self) -> Option<[f32; 2]> {
+        self.pointer
+    }
+
+    pub(super) fn collect(&mut self, event: &WindowEvent) {
         let next = match event {
-            WindowEvent::CursorMoved { position, .. } if !captured => {
+            WindowEvent::CursorMoved { position, .. } => {
                 let position = [position.x as f32, position.y as f32];
                 self.pointer = Some(position);
                 Some(StudioEvent::Pointer(position))
@@ -58,10 +83,10 @@ impl Events {
                 state,
                 button: MouseButton::Left,
                 ..
-            } if !captured => self
+            } => self
                 .pointer
                 .map(|position| StudioEvent::Primary(position, *state == ElementState::Pressed)),
-            WindowEvent::MouseWheel { delta, .. } if !captured => {
+            WindowEvent::MouseWheel { delta, .. } => {
                 let (delta, lines) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => ([*x, *y], true),
                     MouseScrollDelta::PixelDelta(point) => {
@@ -82,13 +107,16 @@ impl Events {
             }
             WindowEvent::Focused(focused) => {
                 self.focused = *focused;
+                if !focused {
+                    self.pointer = None;
+                }
                 Some(StudioEvent::Focus(*focused))
             }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
                 ..
-            } if !captured => {
+            } => {
                 let down = event.state == ElementState::Pressed;
                 if let Some(key) = key(&event.logical_key) {
                     self.pending.push(StudioEvent::Key(key, down, event.repeat));
@@ -175,6 +203,37 @@ mod tests {
         assert!(events.pointer_is_in_viewport());
         events.pointer = Some([600.0, 100.0]);
         assert!(!events.pointer_is_in_viewport());
+    }
+
+    #[test]
+    fn editor_camera_owns_input_only_during_viewport_hover_and_focus() {
+        let viewport = PixelRect {
+            origin: [240, 36],
+            size: [900, 840],
+        };
+        let mut events = Events {
+            viewport: Some(viewport),
+            pointer: Some([500.0, 100.0]),
+            ..Events::default()
+        };
+        assert!(events.camera_allowed());
+        events.set_looking(true);
+        assert_eq!(events.camera_delta(Some([495.0, 103.0])), [5.0, -3.0]);
+        events.pointer = Some([1140.0, 100.0]);
+        assert!(!events.camera_allowed());
+        assert_eq!(events.camera_delta(Some([1139.0, 100.0])), [0.0; 2]);
+        events.set_looking(false);
+        events.pointer = Some([500.0, 100.0]);
+        assert_eq!(events.camera_delta(Some([495.0, 103.0])), [0.0; 2]);
+        events.set_looking(true);
+        events.focused = false;
+        assert!(!events.camera_allowed());
+        events.focused = true;
+        events.wants_keyboard = true;
+        assert!(!events.camera_allowed());
+        events.wants_keyboard = false;
+        events.viewport = None;
+        assert!(!events.camera_allowed());
     }
 
     #[test]
