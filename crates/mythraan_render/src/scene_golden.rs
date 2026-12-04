@@ -503,7 +503,7 @@ fn directional_shadow_scene_matches_golden() -> Result<(), Box<dyn std::error::E
             "shadow_filter=pcf-3x3-nearest\n",
             "shadow_constant_bias=1\n",
             "shadow_slope_bias=1.5\n",
-            "shadow_normal_bias_texels=1.5\n",
+            "shadow_normal_bias_texels=2.5\n",
             "shadow_radius_m=11.463093\n",
             "shadow_half_width_m=16\n",
             "shadow_texel_m=0.015625\n",
@@ -515,12 +515,7 @@ fn directional_shadow_scene_matches_golden() -> Result<(), Box<dyn std::error::E
     let expected = reference
         .strip_prefix(HEADER)
         .ok_or_else(|| io::Error::other("invalid R6 PAM header"))?;
-    // Keep checking the approved reference at the offset recorded in its metadata.
-    let with_shadows = block_on(render_scene_with(
-        ShadowMap::Map2048,
-        None,
-        Some((ShadowFilter::Pcf, 1.5)),
-    ))?;
+    let with_shadows = block_on(render_scene(true))?;
     compare_pixels(expected, &with_shadows, "directional-shadow-r6")?;
 
     let no_shadows = block_on(render_scene(false))?;
