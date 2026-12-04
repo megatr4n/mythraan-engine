@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mythraan_ecs::World;
+use mythraan_ecs::{Schedule, World};
 use mythraan_math::camera::Camera;
 use mythraan_render::{
     FrameOutcome, PresentMode, Renderer,
@@ -40,6 +40,8 @@ struct Active {
     renderer: Renderer<Window>,
     scene: SceneRenderer,
     world: World,
+    motion: Schedule,
+    previous_frame: Instant,
     camera: Camera,
     occluded: bool,
     retry_at: Option<Instant>,
@@ -55,7 +57,8 @@ impl Active {
             )?,
         );
         let size = window.inner_size();
-        let (world, resources) = super::scene::build()?;
+        let (mut world, resources) = super::scene::build()?;
+        let motion = super::scene::motion(&mut world);
         let (renderer, scene) = block_on(async {
             let mut renderer = Renderer::new(
                 Arc::clone(&window),
@@ -74,6 +77,8 @@ impl Active {
             renderer,
             scene,
             world,
+            motion,
+            previous_frame: Instant::now(),
             camera: super::scene::camera()?,
             occluded: false,
             retry_at: None,
@@ -89,6 +94,12 @@ impl Active {
     }
 
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+        let now = Instant::now();
+        let elapsed = now
+            .saturating_duration_since(std::mem::replace(&mut self.previous_frame, now))
+            .as_secs_f32()
+            .min(0.1);
+        super::scene::advance(&mut self.world, &mut self.motion, elapsed)?;
         self.window.pre_present_notify();
         let (outcome, _, _) = block_on(self.renderer.draw_scene_timed(
             &mut self.scene,

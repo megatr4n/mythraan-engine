@@ -1,6 +1,6 @@
 use std::{error::Error, io};
 
-use mythraan_ecs::{Entity, World};
+use mythraan_ecs::{Entity, QueryMut, Res, Schedule, SystemAccess, World};
 use mythraan_math::{camera::Camera, glam::Vec3, transform::Transform};
 use mythraan_render::scene::{Material, MaterialRef, Mesh, MeshRef, SceneResources};
 
@@ -59,6 +59,21 @@ pub(super) fn build() -> Result<(World, SceneResources), Box<dyn Error>> {
             )?;
         }
     }
+    for (x, z, phase) in [
+        (-1.8, 2.5, 0.0),
+        (1.9, 0.1, 1.0),
+        (-1.8, -3.6, 2.0),
+        (3.3, -5.0, 3.0),
+    ] {
+        let entity = block(
+            &mut world,
+            &cube,
+            &teal,
+            Vec3::new(x + 0.65 * f32::sin(phase), 0.0, z),
+            Vec3::new(0.56, 0.70, 0.56),
+        )?;
+        world.insert(entity, Sweep { x, phase })?;
+    }
     for (x, height) in [(-4.5, 2.3), (0.0, 1.6), (4.5, 2.8)] {
         block(
             &mut world,
@@ -101,6 +116,49 @@ pub(super) fn build() -> Result<(World, SceneResources), Box<dyn Error>> {
     Ok((world, resources))
 }
 
+struct Sweep {
+    x: f32,
+    phase: f32,
+}
+
+struct Clock(f32);
+
+pub(super) fn motion(world: &mut World) -> Schedule {
+    world.resources_mut().insert(Clock(0.0));
+    let mut schedule = Schedule::new();
+    schedule.add_system(
+        SystemAccess::of::<(Res<'_, Clock>, QueryMut<'_, (&mut Transform, &Sweep)>)>(),
+        |mut scope, _| {
+            if let Some(clock) = scope.resources.get::<Clock>()? {
+                scope
+                    .components
+                    .query_mut::<(&mut Transform, &Sweep)>()?
+                    .for_each(|_, (transform, sweep)| {
+                        transform.translation.x = sweep.x + 0.65 * (clock.0 + sweep.phase).sin();
+                    });
+            }
+            Ok(())
+        },
+    );
+    schedule
+}
+
+pub(super) fn advance(
+    world: &mut World,
+    motion: &mut Schedule,
+    seconds: f32,
+) -> Result<(), Box<dyn Error>> {
+    let clock = world
+        .resources_mut()
+        .get_mut::<Clock>()
+        .ok_or_else(|| io::Error::other("missing walkthrough clock"))?;
+    clock.0 = (clock.0 + seconds).rem_euclid(std::f32::consts::TAU);
+    world.advance_change_tick()?;
+    motion.run(world)?;
+    world.propagate_transforms()?;
+    Ok(())
+}
+
 fn block(
     world: &mut World,
     mesh: &MeshRef,
@@ -125,6 +183,29 @@ fn block(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mythraan_math::transform::GlobalTransform;
+
+    #[test]
+    fn only_four_props_move_and_global_transforms_follow() {
+        let (mut world, _) = build().unwrap();
+        let mut schedule = motion(&mut world);
+        let before: Vec<_> = world
+            .query::<&GlobalTransform>()
+            .map(|(entity, transform)| (entity, *transform))
+            .collect();
+        advance(&mut world, &mut schedule, 0.1).unwrap();
+        let mut changed = 0;
+        for (entity, old) in before {
+            let local = world.get::<Transform>(entity).unwrap();
+            let new = world.get::<GlobalTransform>(entity).unwrap();
+            assert_eq!(new.0, local.to_matrix());
+            if old.0 != new.0 {
+                assert!(world.get::<Sweep>(entity).is_some());
+                changed += 1;
+            }
+        }
+        assert_eq!(changed, 4);
+    }
 
     #[test]
     fn courtyard_fixtures_are_grounded() {
