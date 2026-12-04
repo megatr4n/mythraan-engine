@@ -83,6 +83,7 @@ impl Active {
             renderer
                 .enable_scene_shadows(&mut scene, SHADOW_DISTANCE, true)
                 .await?;
+            renderer.enable_scene_editor_viewport(&mut scene).await?;
             Ok::<_, mythraan_render::GpuError>((renderer, scene))
         })?;
         Ok(Self {

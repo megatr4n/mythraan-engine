@@ -260,6 +260,14 @@ impl<W: WindowHandle> Renderer<W> {
         Ok(opened && map != ShadowMap::Off)
     }
 
+    /// Enables the walkthrough's procedural environment on a shadowed editor scene.
+    pub async fn enable_scene_editor_viewport(
+        &mut self,
+        scene: &mut SceneRenderer,
+    ) -> Result<(), GpuError> {
+        scene.enable_editor_viewport(&mut self.gpu).await
+    }
+
     /// Collects and presents an instanced scene with CPU and GPU timing.
     pub async fn draw_scene_timed(
         &mut self,

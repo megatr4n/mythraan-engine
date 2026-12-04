@@ -6,7 +6,8 @@ use std::{
 use mythraan_ecs::World;
 use mythraan_gpu::{
     BindGroupHandle, BufferHandle, BufferUpload, ColorFormat, FrameStatus, FrameTiming, Gpu,
-    GpuError, IndexedBatch, IndexedScene, ResourceScope, ScopedResource, Surface, TextureHandle,
+    GpuError, IndexedBatch, IndexedScene, RenderPipelineHandle, ResourceScope, ScopedResource,
+    Surface, TextureHandle,
 };
 use mythraan_math::{
     camera::{Camera, reversed_perspective},
@@ -234,12 +235,21 @@ impl SceneRenderer {
             .map(|active| active.resolution)
             != resolution
         {
-            let replacement = match resolution {
+            let mut replacement = match resolution {
                 Some(size) => {
                     Some(ShadowResources::new(gpu, &self.gpu_data, self.color, size).await?)
                 }
                 None => None,
             };
+            if self
+                .gpu_data
+                .shadow
+                .as_ref()
+                .is_some_and(|shadow| shadow.viewport.is_some())
+                && let Some(shadow) = &mut replacement
+            {
+                shadow.enable_viewport(gpu, self.color).await?;
+            }
             let graph = match (&self.graph, &self.table) {
                 (Some(graph), Some(table)) => Some(SceneGraph::new(
                     gpu,
@@ -259,6 +269,20 @@ impl SceneRenderer {
         }
         self.shadow_distance = distance;
         self.log_fit = true;
+        Ok(())
+    }
+
+    pub(crate) async fn enable_editor_viewport(&mut self, gpu: &mut Gpu) -> Result<(), GpuError> {
+        gpu.check_resource_scope(&self.gpu_data.ownership)?;
+        self.gpu_data
+            .shadow
+            .as_mut()
+            .ok_or(GpuError::InvalidDescriptor(
+                "editor viewport requires directional shadows",
+            ))?
+            .enable_viewport(gpu, self.color)
+            .await?;
+        self.created = true;
         Ok(())
     }
 
@@ -538,12 +562,17 @@ impl SceneRenderer {
         let upload_bytes = range.len();
         let packet = draw.packet(&globals, range, extraction.visible + extraction.casters)?;
         let mut snapshot_time = Duration::ZERO;
-        let (status, timing, encoding) =
-            gpu.draw_scene_passes_on_submit(surface, packet, options.measure_completion, || {
+        let (status, timing, encoding) = gpu.draw_scene_with_background(
+            surface,
+            packet,
+            draw.background(),
+            options.measure_completion,
+            || {
                 let start = Instant::now();
                 draw.remember_upload(options.partial_uploads, snapshot);
                 snapshot_time = start.elapsed();
-            })?;
+            },
+        )?;
         let shadow_completion = if replay
             && matches!(status, FrameStatus::Presented | FrameStatus::Suboptimal)
         {
@@ -590,7 +619,7 @@ impl SceneRenderer {
             stats.visible + stats.casters,
         )?;
         let pixels = gpu
-            .capture_scene_passes_rgba8_on_submit(target, packet, || {
+            .capture_scene_with_background(target, packet, draw.background(), || {
                 draw.remember_upload(options.partial_uploads, snapshot);
             })
             .await?;
@@ -611,6 +640,14 @@ struct SceneDraw<'a> {
 }
 
 impl SceneDraw<'_> {
+    fn background(&self) -> Option<&RenderPipelineHandle> {
+        self.gpu_data
+            .shadow
+            .as_ref()?
+            .viewport
+            .as_ref()
+            .map(|viewport| &viewport.plain)
+    }
     fn upload_range(&self, partial: bool, snapshot: &[u8]) -> Range<usize> {
         let bytes = self.extraction.bytes();
         if partial {

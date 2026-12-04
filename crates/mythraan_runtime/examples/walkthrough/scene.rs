@@ -54,7 +54,6 @@ pub(super) fn build() -> Result<(World, SceneResources), Box<dyn Error>> {
             Vec3::from(size),
         )
     };
-    place(&stone, [0.0, -0.30, 0.0], [40.0, 0.30, 40.0])?;
     place(&terracotta, [1.3, 0.0, 4.0], [0.45; 3])?;
     for side in [-1.0, 1.0] {
         for (z, height) in [(4.5, 2.1), (0.5, 2.7), (-3.5, 2.4), (-7.5, 3.1)] {
@@ -207,14 +206,10 @@ mod tests {
     fn courtyard_fixtures_are_grounded() {
         let (world, _) = build().unwrap();
         let transforms = world.query::<&Transform>();
-        assert_eq!(transforms.count(), 36);
+        assert_eq!(transforms.count(), 35);
         for (_, transform) in world.query::<&Transform>() {
-            if transform.scale.x == 40.0 {
-                assert!((transform.translation.y + transform.scale.y * 0.5).abs() < 1.0e-6);
-            } else {
-                assert!((transform.translation.y - transform.scale.y * 0.5).abs() < 1.0e-6);
-                assert!(transform.scale.min_element() >= 0.45);
-            }
+            assert!((transform.translation.y - transform.scale.y * 0.5).abs() < 1.0e-6);
+            assert!(transform.scale.min_element() >= 0.45);
         }
     }
 }

@@ -1,9 +1,9 @@
 use super::gpu_data::SceneGpu;
 use mythraan_gpu::{
-    BindGroupEntry, BindGroupHandle, Binding, BindingKind, BindingLayout, BufferHandle, BufferKind,
-    ColorFormat, DepthFormat, DepthTextureHandle, Gpu, GpuError, RenderPipelineDesc,
-    RenderPipelineHandle, ResourceScope, ScopedResource, ShadowPipelineDesc, VertexAttribute,
-    VertexFormat, VertexLayout, Visibility,
+    BindGroupEntry, BindGroupHandle, BindGroupLayoutHandle, Binding, BindingKind, BindingLayout,
+    BufferHandle, BufferKind, ColorFormat, DepthFormat, DepthTextureHandle, Gpu, GpuError,
+    RenderPipelineDesc, RenderPipelineHandle, ResourceScope, ScopedResource, ShadowPipelineDesc,
+    VertexAttribute, VertexFormat, VertexLayout, Visibility,
 };
 
 pub(super) const LIGHT_BYTES: usize = 80;
@@ -17,6 +17,13 @@ pub(super) struct ShadowResources {
     pub empty: BindGroupHandle,
     pub writer: RenderPipelineHandle,
     pub reader: RenderPipelineHandle,
+    reader_layout: BindGroupLayoutHandle,
+    pub viewport: Option<Viewport>,
+    _ownership: ResourceScope,
+}
+
+pub(super) struct Viewport {
+    pub plain: RenderPipelineHandle,
     _ownership: ResourceScope,
 }
 
@@ -125,7 +132,7 @@ impl ShadowResources {
                 RenderPipelineDesc {
                     shader,
                     groups: vec![
-                        layout,
+                        layout.clone(),
                         scene.material_layout.clone(),
                         scene.object_layout.clone(),
                     ],
@@ -147,7 +154,47 @@ impl ShadowResources {
             empty,
             writer,
             reader,
+            reader_layout: layout,
+            viewport: None,
             _ownership: ownership,
         })
+    }
+
+    pub async fn enable_viewport(
+        &mut self,
+        gpu: &mut Gpu,
+        target: ColorFormat,
+    ) -> Result<(), GpuError> {
+        if self.viewport.is_some() {
+            return Ok(());
+        }
+        let mut ownership = gpu.resource_scope()?;
+        let shader = gpu
+            .create_shader(concat!(
+                include_str!("../../shaders/scene_shadow.wgsl"),
+                "\n",
+                include_str!("../../shaders/editor_viewport.wgsl"),
+            ))
+            .await?;
+        ownership.track(ScopedResource::Shader(shader.clone()));
+        let plain = gpu
+            .create_render_pipeline_with_depth(
+                RenderPipelineDesc {
+                    shader,
+                    groups: vec![self.reader_layout.clone()],
+                    vertex_entry: "viewport_vertex".into(),
+                    fragment_entry: "viewport_plain".into(),
+                    vertex_buffers: Vec::new(),
+                    target,
+                },
+                DepthFormat::Depth32Float,
+            )
+            .await?;
+        ownership.track(ScopedResource::RenderPipeline(plain.clone()));
+        self.viewport = Some(Viewport {
+            plain,
+            _ownership: ownership,
+        });
+        Ok(())
     }
 }
