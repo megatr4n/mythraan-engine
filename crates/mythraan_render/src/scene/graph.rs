@@ -1,5 +1,6 @@
 use mythraan_gpu::{
     ColorFormat, DepthFormat, DepthTextureHandle, Gpu, GpuError, ResourceScope, ScopedResource,
+    TextureHandle,
 };
 
 use crate::graph::{
@@ -8,24 +9,26 @@ use crate::graph::{
 };
 
 use super::gpu_data::{GLOBAL_BYTES, SceneGpu};
+use super::shadow_resources::ShadowResources;
 
 pub(super) struct SceneGraph {
     pub(super) size: [u32; 2],
     pub(super) output: TextureUse,
     pub(super) depth: DepthTextureHandle,
+    pub(super) multisampled_color: Option<TextureHandle>,
     pub(super) plan: Plan,
     _ownership: ResourceScope,
 }
 
 impl SceneGraph {
-    pub(super) fn new(
+    pub(super) async fn new(
         gpu: &mut Gpu,
         catalog: &SceneGpu,
         object_bytes: u64,
         size: [u32; 2],
         color: ColorFormat,
         output: TextureUse,
-        shadow_resolution: Option<u32>,
+        shadow: Option<&ShadowResources>,
     ) -> Result<Self, GpuError> {
         let meshes = catalog
             .meshes
@@ -34,22 +37,35 @@ impl SceneGraph {
             .map(|mesh| (mesh.vertex_bytes, u64::from(mesh.index_count) * 2));
         let materials = catalog.materials.iter().flatten().count();
         let invalid = |_| GpuError::InvalidDescriptor("invalid instance graph");
+        let msaa4 = shadow.is_some_and(ShadowResources::msaa4);
         let (mut graph, mut operation) =
-            Self::declare(meshes, materials, object_bytes, color, output).map_err(invalid)?;
-        let writer =
-            shadow_resolution.map(|size| Self::add_shadow(&mut graph, &mut operation, size));
+            Self::declare(meshes, materials, object_bytes, color, output, msaa4)
+                .map_err(invalid)?;
+        let writer = shadow.map(|s| Self::add_shadow(&mut graph, &mut operation, s.resolution));
         graph.add_pass(operation.clone());
         if let Some(pass) = &writer {
             graph.add_pass(pass.clone());
         }
         let plan = Self::compile(&graph, &operation, writer.as_ref(), size).map_err(invalid)?;
         let mut ownership = gpu.resource_scope()?;
-        let depth = gpu.create_depth_texture(size, DepthFormat::Depth32Float)?;
+        let multisampled_color = if msaa4 {
+            let attachment = gpu.create_color_msaa4(size, color).await?;
+            ownership.track(ScopedResource::Texture(attachment.clone()));
+            Some(attachment)
+        } else {
+            None
+        };
+        let depth = if msaa4 {
+            gpu.create_depth_msaa4(size, DepthFormat::Depth32Float)?
+        } else {
+            gpu.create_depth_texture(size, DepthFormat::Depth32Float)?
+        };
         ownership.track(ScopedResource::DepthTexture(depth.clone()));
         Ok(Self {
             size,
             output,
             depth,
+            multisampled_color,
             plan,
             _ownership: ownership,
         })
@@ -150,16 +166,23 @@ impl SceneGraph {
         object_bytes: u64,
         color: ColorFormat,
         output: TextureUse,
+        msaa4: bool,
     ) -> Result<(Graph, Pass), GraphError> {
         let mut graph = Graph::new()?;
+        let output_write = if msaa4 {
+            TextureUse::RESOLVE
+        } else {
+            TextureUse::COLOR
+        };
+        let format = Format::Color(color);
         let target = graph.texture(
             "scene output",
             Origin::Output,
             TextureDesc {
                 extent: Extent::Drawable,
-                format: Format::Color(color),
+                format,
                 samples: 1,
-                usage: TextureUse::COLOR.also(output),
+                usage: output_write.also(output),
             },
         );
         let depths = graph.texture(
@@ -168,7 +191,7 @@ impl SceneGraph {
             TextureDesc {
                 extent: Extent::Drawable,
                 format: Format::Depth(DepthFormat::Depth32Float),
-                samples: 1,
+                samples: if msaa4 { 4 } else { 1 },
                 usage: TextureUse::DEPTH,
             },
         );
@@ -198,12 +221,12 @@ impl SceneGraph {
         for _ in 0..materials {
             reads.push(read("material", 16, BufferUse::UNIFORM));
         }
-        let operation = Pass {
+        let mut operation = Pass {
             name: "instanced opaque scene",
             reads,
             writes: vec![
                 Write {
-                    access: Access::Texture(target, TextureUse::COLOR),
+                    access: Access::Texture(target, output_write),
                     load: false,
                     store: Store::Keep,
                 },
@@ -214,6 +237,23 @@ impl SceneGraph {
                 },
             ],
         };
+        if msaa4 {
+            let multisampled = graph.texture(
+                "scene multisampled color",
+                Origin::Transient,
+                TextureDesc {
+                    extent: Extent::Drawable,
+                    format,
+                    samples: 4,
+                    usage: TextureUse::COLOR,
+                },
+            );
+            operation.writes.push(Write {
+                access: Access::Texture(multisampled, TextureUse::COLOR),
+                load: false,
+                store: Store::Discard,
+            });
+        }
         graph.export(Access::Texture(target, output));
         Ok((graph, operation))
     }
@@ -232,6 +272,7 @@ mod tests {
                 112,
                 ColorFormat::Rgba8Srgb,
                 TextureUse::COPY_SRC,
+                false,
             )
             .unwrap();
             let writer = SceneGraph::add_shadow(&mut graph, &mut main, size);
@@ -257,6 +298,7 @@ mod tests {
             112,
             ColorFormat::Rgba8Srgb,
             TextureUse::COPY_SRC,
+            false,
         )
         .unwrap();
         let mut writer = SceneGraph::add_shadow(&mut graph, &mut main, 2048);
@@ -277,6 +319,7 @@ mod tests {
             112,
             ColorFormat::Rgba8Srgb,
             TextureUse::COPY_SRC,
+            false,
         )
         .unwrap();
         let mut mismatched = operation.clone();

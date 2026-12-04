@@ -23,7 +23,7 @@ use super::{
     upload::upload_range,
 };
 use crate::{graph::TextureUse, shadow::ShadowFit};
-use mythraan_gpu::{ScenePasses, ShadowPass};
+use mythraan_gpu::{ScenePasses, SceneTarget, ShadowPass};
 
 const NORMAL_OFFSET_LIMIT_TEXELS: f32 = 2.5;
 
@@ -245,25 +245,30 @@ impl SceneRenderer {
                 }
                 None => None,
             };
-            if self
+            if let Some(viewport) = self
                 .gpu_data
                 .shadow
                 .as_ref()
-                .is_some_and(|shadow| shadow.viewport.is_some())
+                .and_then(|shadow| shadow.viewport.as_ref())
                 && let Some(shadow) = &mut replacement
             {
-                shadow.enable_viewport(gpu, self.color).await?;
+                shadow
+                    .enable_viewport(gpu, self.color, viewport.reader_msaa4.is_some())
+                    .await?;
             }
             let graph = match (&self.graph, &self.table) {
-                (Some(graph), Some(table)) => Some(SceneGraph::new(
-                    gpu,
-                    &self.gpu_data,
-                    table.bytes as u64,
-                    graph.size,
-                    self.color,
-                    graph.output,
-                    resolution,
-                )?),
+                (Some(graph), Some(table)) => Some(
+                    SceneGraph::new(
+                        gpu,
+                        &self.gpu_data,
+                        table.bytes as u64,
+                        graph.size,
+                        self.color,
+                        graph.output,
+                        replacement.as_ref(),
+                    )
+                    .await?,
+                ),
                 _ => None,
             };
             self.gpu_data.shadow = replacement;
@@ -276,15 +281,24 @@ impl SceneRenderer {
         Ok(())
     }
 
-    pub(crate) async fn enable_editor_viewport(&mut self, gpu: &mut Gpu) -> Result<(), GpuError> {
+    pub(crate) async fn enable_editor_viewport(
+        &mut self,
+        gpu: &mut Gpu,
+        msaa4: bool,
+    ) -> Result<(), GpuError> {
         gpu.check_resource_scope(&self.gpu_data.ownership)?;
+        if msaa4 && self.graph.is_some() {
+            return Err(GpuError::InvalidDescriptor(
+                "enable 4x MSAA before the first scene frame",
+            ));
+        }
         self.gpu_data
             .shadow
             .as_mut()
             .ok_or(GpuError::InvalidDescriptor(
                 "editor viewport requires directional shadows",
             ))?
-            .enable_viewport(gpu, self.color)
+            .enable_viewport(gpu, self.color, msaa4)
             .await?;
         self.created = true;
         Ok(())
@@ -434,11 +448,9 @@ impl SceneRenderer {
                 extent,
                 self.color,
                 output,
-                self.gpu_data
-                    .shadow
-                    .as_ref()
-                    .map(|shadow| shadow.resolution),
-            )?;
+                self.gpu_data.shadow.as_ref(),
+            )
+            .await?;
             if let Some(old) = &self.graph {
                 gpu.destroy_depth_texture(&old.depth)?;
             }
@@ -584,10 +596,10 @@ impl SceneRenderer {
         let upload_bytes = range.len();
         let packet = draw.packet(&globals, range, extraction.visible + extraction.casters)?;
         let mut snapshot_time = Duration::ZERO;
-        let (status, timing, encoding) = gpu.draw_scene_with_background(
+        let (status, timing, encoding) = gpu.draw_scene_to_target(
             surface,
             packet,
-            draw.background(),
+            draw.target(),
             options.measure_completion,
             || {
                 let start = Instant::now();
@@ -641,7 +653,7 @@ impl SceneRenderer {
             stats.visible + stats.casters,
         )?;
         let pixels = gpu
-            .capture_scene_with_background(target, packet, draw.background(), || {
+            .capture_scene_to_target(target, packet, draw.target(), || {
                 draw.remember_upload(options.partial_uploads, snapshot);
             })
             .await?;
@@ -663,6 +675,13 @@ struct SceneDraw<'a> {
 }
 
 impl SceneDraw<'_> {
+    fn target(&self) -> SceneTarget<'_> {
+        SceneTarget {
+            multisampled_color: self.graph.multisampled_color.as_ref(),
+            background: self.background(),
+        }
+    }
+
     fn background(&self) -> Option<&RenderPipelineHandle> {
         let viewport = self.gpu_data.shadow.as_ref()?.viewport.as_ref()?;
         Some(if self.editor_grid {
@@ -740,7 +759,7 @@ impl SceneDraw<'_> {
                     .gpu_data
                     .shadow
                     .as_ref()
-                    .map_or(&self.gpu_data.pipeline, |s| &s.reader),
+                    .map_or(&self.gpu_data.pipeline, ShadowResources::opaque_pipeline),
                 frame: self
                     .gpu_data
                     .shadow
@@ -791,6 +810,45 @@ mod tests {
 
     #[test]
     #[ignore = "requires a native Metal adapter"]
+    fn editor_resolve_survives_resize_and_retires_both_attachments() -> Result<(), GpuError> {
+        crate::golden::block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let world = World::new();
+            let camera = Camera::looking_at(Vec3::new(6., 5., 8.), Vec3::ZERO, 3.).unwrap();
+            let options = SceneOptions::default();
+            let format = ColorFormat::Rgba8Srgb;
+            let mut scene = SceneRenderer::new(&mut gpu, SceneResources::default(), format).await?;
+            scene.enable_shadows(&mut gpu, 16.).await?;
+            scene.enable_editor_viewport(&mut gpu, true).await?;
+            let mut live = None;
+            for size in [[96, 64], [120, 72], [96, 64]] {
+                let output = gpu.create_readback_target(size).await?;
+                let (first, _) = scene
+                    .capture(&mut gpu, &output, &world, size, camera, options)
+                    .await?;
+                let graph = scene.graph.as_ref().unwrap();
+                let color = graph.multisampled_color.clone().unwrap();
+                let depth = graph.depth.clone();
+                assert_eq!(first.len(), (size[0] * size[1] * 4) as usize);
+                assert!(first.chunks_exact(4).all(|pixel| pixel[3] == 255));
+                let (again, _) = scene
+                    .capture(&mut gpu, &output, &world, size, camera, options)
+                    .await?;
+                assert_eq!(first, again);
+                let active = scene.graph.as_ref().unwrap();
+                assert_eq!(active.multisampled_color.as_ref(), Some(&color));
+                assert_eq!(active.depth, depth);
+                gpu.destroy_texture(&output)?;
+                gpu.wait_idle()?;
+                let count = gpu.live_resource_count()?;
+                assert_eq!(*live.get_or_insert(count), count);
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
     fn editor_viewport_anchors_rotating_axes_and_centers_sun_on_light() -> Result<(), GpuError> {
         crate::golden::block_on(async {
             let mut gpu = Gpu::open_headless().await?;
@@ -801,7 +859,7 @@ mod tests {
                 SceneRenderer::new(&mut gpu, SceneResources::default(), ColorFormat::Rgba8Srgb)
                     .await?;
             scene.enable_shadows(&mut gpu, 16.0).await?;
-            scene.enable_editor_viewport(&mut gpu).await?;
+            scene.enable_editor_viewport(&mut gpu, false).await?;
             let camera =
                 Camera::looking_at(Vec3::new(6.0, 5.0, 8.0), Vec3::new(0.0, 0.75, 0.0), 3.0)
                     .unwrap();

@@ -265,7 +265,16 @@ impl<W: WindowHandle> Renderer<W> {
         &mut self,
         scene: &mut SceneRenderer,
     ) -> Result<(), GpuError> {
-        scene.enable_editor_viewport(&mut self.gpu).await
+        scene.enable_editor_viewport(&mut self.gpu, false).await
+    }
+
+    /// Enables the shadowed editor environment with four samples and a color
+    /// resolve. Call before the first scene frame, after configuring shadows.
+    pub async fn enable_scene_editor_viewport_msaa4(
+        &mut self,
+        scene: &mut SceneRenderer,
+    ) -> Result<(), GpuError> {
+        scene.enable_editor_viewport(&mut self.gpu, true).await
     }
 
     /// Collects and presents an instanced scene with CPU and GPU timing.

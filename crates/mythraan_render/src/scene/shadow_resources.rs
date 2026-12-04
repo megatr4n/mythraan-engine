@@ -1,9 +1,9 @@
 use super::gpu_data::SceneGpu;
 use mythraan_gpu::{
-    BindGroupEntry, BindGroupHandle, BindGroupLayoutHandle, Binding, BindingKind, BindingLayout,
-    BufferHandle, BufferKind, ColorFormat, DepthFormat, DepthTextureHandle, Gpu, GpuError,
-    RenderPipelineDesc, RenderPipelineHandle, ResourceScope, ScopedResource, ShadowPipelineDesc,
-    VertexAttribute, VertexFormat, VertexLayout, Visibility,
+    BindGroupEntry, BindGroupHandle, Binding, BindingKind, BindingLayout, BufferHandle, BufferKind,
+    ColorFormat, DepthFormat, DepthTextureHandle, Gpu, GpuError, RenderPipelineDesc,
+    RenderPipelineHandle, ResourceScope, ScopedResource, ShadowPipelineDesc, VertexAttribute,
+    VertexFormat, VertexLayout, Visibility,
 };
 
 pub(super) const LIGHT_BYTES: usize = 80;
@@ -17,7 +17,7 @@ pub(super) struct ShadowResources {
     pub empty: BindGroupHandle,
     pub writer: RenderPipelineHandle,
     pub reader: RenderPipelineHandle,
-    reader_layout: BindGroupLayoutHandle,
+    reader_desc: RenderPipelineDesc,
     pub viewport: Option<Viewport>,
     _ownership: ResourceScope,
 }
@@ -25,6 +25,7 @@ pub(super) struct ShadowResources {
 pub(super) struct Viewport {
     pub plain: RenderPipelineHandle,
     pub grid: RenderPipelineHandle,
+    pub reader_msaa4: Option<RenderPipelineHandle>,
     _ownership: ResourceScope,
 }
 
@@ -128,22 +129,20 @@ impl ShadowResources {
             })
             .await?;
         ownership.track(ScopedResource::RenderPipeline(writer.clone()));
+        let reader_desc = RenderPipelineDesc {
+            shader,
+            groups: vec![
+                layout,
+                scene.material_layout.clone(),
+                scene.object_layout.clone(),
+            ],
+            vertex_entry: "vertex_main".into(),
+            fragment_entry: "fragment_main".into(),
+            vertex_buffers: vec![vertices],
+            target: color,
+        };
         let reader = gpu
-            .create_render_pipeline_with_depth(
-                RenderPipelineDesc {
-                    shader,
-                    groups: vec![
-                        layout.clone(),
-                        scene.material_layout.clone(),
-                        scene.object_layout.clone(),
-                    ],
-                    vertex_entry: "vertex_main".into(),
-                    fragment_entry: "fragment_main".into(),
-                    vertex_buffers: vec![vertices],
-                    target: color,
-                },
-                DepthFormat::Depth32Float,
-            )
+            .create_render_pipeline_with_depth(reader_desc.clone(), DepthFormat::Depth32Float)
             .await?;
         ownership.track(ScopedResource::RenderPipeline(reader.clone()));
         Ok(Self {
@@ -155,7 +154,7 @@ impl ShadowResources {
             empty,
             writer,
             reader,
-            reader_layout: layout,
+            reader_desc,
             viewport: None,
             _ownership: ownership,
         })
@@ -165,9 +164,16 @@ impl ShadowResources {
         &mut self,
         gpu: &mut Gpu,
         target: ColorFormat,
+        msaa4: bool,
     ) -> Result<(), GpuError> {
-        if self.viewport.is_some() {
-            return Ok(());
+        if let Some(viewport) = &self.viewport {
+            return if viewport.reader_msaa4.is_some() == msaa4 {
+                Ok(())
+            } else {
+                Err(GpuError::InvalidDescriptor(
+                    "viewport sample count is fixed at setup",
+                ))
+            };
         }
         let mut ownership = gpu.resource_scope()?;
         let shader = gpu
@@ -180,31 +186,55 @@ impl ShadowResources {
         ownership.track(ScopedResource::Shader(shader.clone()));
         let descriptor = |fragment: &str| RenderPipelineDesc {
             shader: shader.clone(),
-            groups: vec![self.reader_layout.clone()],
+            groups: self.reader_desc.groups.iter().take(1).cloned().collect(),
             vertex_entry: "viewport_vertex".into(),
             fragment_entry: fragment.into(),
             vertex_buffers: Vec::new(),
             target,
         };
-        let plain = gpu
-            .create_render_pipeline_with_depth(
-                descriptor("viewport_plain"),
-                DepthFormat::Depth32Float,
-            )
-            .await?;
+        let plain = viewport_pipeline(gpu, descriptor("viewport_plain"), msaa4).await?;
         ownership.track(ScopedResource::RenderPipeline(plain.clone()));
-        let grid = gpu
-            .create_render_pipeline_with_depth(
-                descriptor("viewport_grid"),
-                DepthFormat::Depth32Float,
-            )
-            .await?;
+        let grid = viewport_pipeline(gpu, descriptor("viewport_grid"), msaa4).await?;
         ownership.track(ScopedResource::RenderPipeline(grid.clone()));
+        let reader_msaa4 = if msaa4 {
+            let reader = viewport_pipeline(gpu, self.reader_desc.clone(), true).await?;
+            ownership.track(ScopedResource::RenderPipeline(reader.clone()));
+            Some(reader)
+        } else {
+            None
+        };
         self.viewport = Some(Viewport {
             plain,
             grid,
+            reader_msaa4,
             _ownership: ownership,
         });
         Ok(())
+    }
+
+    pub fn msaa4(&self) -> bool {
+        self.viewport
+            .as_ref()
+            .is_some_and(|v| v.reader_msaa4.is_some())
+    }
+
+    pub fn opaque_pipeline(&self) -> &RenderPipelineHandle {
+        self.viewport
+            .as_ref()
+            .and_then(|v| v.reader_msaa4.as_ref())
+            .unwrap_or(&self.reader)
+    }
+}
+
+async fn viewport_pipeline(
+    gpu: &mut Gpu,
+    desc: RenderPipelineDesc,
+    msaa4: bool,
+) -> Result<RenderPipelineHandle, GpuError> {
+    let depth = DepthFormat::Depth32Float;
+    if msaa4 {
+        gpu.create_render_pipeline_msaa4(desc, depth).await
+    } else {
+        gpu.create_render_pipeline_with_depth(desc, depth).await
     }
 }
