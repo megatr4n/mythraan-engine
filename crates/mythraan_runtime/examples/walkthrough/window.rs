@@ -21,6 +21,8 @@ use winit::{
     window::{CursorGrabMode, Window, WindowId},
 };
 
+use super::scene::Mode;
+
 const SHADOW_DISTANCE: f64 = 16.0;
 const RETRY_DELAY: Duration = Duration::from_millis(16);
 const WALK_KEYS: [KeyCode; 6] = [
@@ -32,17 +34,21 @@ const WALK_KEYS: [KeyCode; 6] = [
     KeyCode::ShiftRight,
 ];
 
-pub(super) fn run() -> Result<(), Box<dyn Error>> {
+pub(super) fn run(mode: Mode) -> Result<(), Box<dyn Error>> {
     eprintln!(
         "Click to look around. WASD moves, Shift sprints, G toggles the grid, Esc releases the mouse."
     );
-    let mut app = App::default();
+    let mut app = App {
+        mode,
+        active: None,
+        error: None,
+    };
     EventLoop::new()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
 
-#[derive(Default)]
 struct App {
+    mode: Mode,
     active: Option<Active>,
     error: Option<Box<dyn Error>>,
 }
@@ -52,7 +58,7 @@ struct Active {
     renderer: Renderer<Window>,
     scene: SceneRenderer,
     world: World,
-    motion: Schedule,
+    motion: Option<Schedule>,
     previous_frame: Instant,
     camera: Camera,
     captured: bool,
@@ -63,17 +69,20 @@ struct Active {
 }
 
 impl Active {
-    fn open(event_loop: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
+    fn open(event_loop: &ActiveEventLoop, mode: Mode) -> Result<Self, Box<dyn Error>> {
         let window = Arc::new(
             event_loop.create_window(
                 Window::default_attributes()
-                    .with_title("Mythraan Walkthrough")
+                    .with_title(match mode {
+                        Mode::Studio(_) => "Mythraan Viewport",
+                        Mode::Courtyard => "Mythraan Walkthrough",
+                    })
                     .with_inner_size(PhysicalSize::new(960, 540)),
             )?,
         );
         let size = window.inner_size();
-        let (mut world, resources) = super::scene::build()?;
-        let motion = super::scene::motion(&mut world);
+        let (mut world, resources, camera) = mode.setup()?;
+        let motion = matches!(mode, Mode::Courtyard).then(|| super::scene::motion(&mut world));
         let (renderer, scene) = block_on(async {
             let mut renderer = Renderer::new(
                 Arc::clone(&window),
@@ -86,6 +95,9 @@ impl Active {
                 .enable_scene_shadows(&mut scene, SHADOW_DISTANCE, true)
                 .await?;
             renderer.enable_scene_editor_viewport(&mut scene).await?;
+            if let Mode::Studio(daylight) = mode {
+                scene.set_editor_daylight(daylight.direction())?;
+            }
             Ok::<_, mythraan_render::GpuError>((renderer, scene))
         })?;
         Ok(Self {
@@ -95,7 +107,7 @@ impl Active {
             world,
             motion,
             previous_frame: Instant::now(),
-            camera: super::scene::camera()?,
+            camera,
             captured: false,
             keys: [false; 6],
             look: Vec2::ZERO,
@@ -118,7 +130,9 @@ impl Active {
             .saturating_duration_since(std::mem::replace(&mut self.previous_frame, now))
             .as_secs_f32()
             .min(0.1);
-        super::scene::advance(&mut self.world, &mut self.motion, elapsed)?;
+        if let Some(motion) = &mut self.motion {
+            super::scene::advance(&mut self.world, motion, elapsed)?;
+        }
         let [left, right, back, forward, _, _] = self.keys.map(i8::from);
         let movement = Vec2::new(f32::from(right - left), f32::from(forward - back));
         super::scene::walk(
@@ -174,7 +188,7 @@ impl Drop for Active {
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.active.is_none() {
-            match Active::open(event_loop) {
+            match Active::open(event_loop, self.mode) {
                 Ok(window) => self.active = Some(window),
                 Err(error) => {
                     self.error = Some(error);

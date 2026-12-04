@@ -3,10 +3,88 @@ use std::{error::Error, io};
 use mythraan_ecs::{Entity, QueryMut, Res, Schedule, SystemAccess, World};
 use mythraan_math::{
     camera::Camera,
-    glam::{Vec2, Vec3},
+    color::Color,
+    glam::{Quat, Vec2, Vec3},
     transform::Transform,
 };
 use mythraan_render::scene::{Material, MaterialRef, Mesh, MeshRef, SceneResources};
+
+const STUDIO_EYE: Vec3 = Vec3::new(6.0, 4.8, 9.0);
+const STUDIO_TARGET: Vec3 = Vec3::new(0.0, 1.4, 0.0);
+
+#[derive(Clone, Copy)]
+pub(super) enum Mode {
+    Courtyard,
+    Studio(Daylight),
+}
+
+impl Mode {
+    pub(super) fn setup(self) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
+        let (world, resources, camera) = match self {
+            Self::Courtyard => {
+                let (world, resources) = build()?;
+                (world, resources, camera())
+            }
+            Self::Studio(_) => {
+                let (world, resources) = studio()?;
+                let camera = Camera::looking_at(STUDIO_EYE, STUDIO_TARGET, 3.0)
+                    .ok_or_else(|| io::Error::other("invalid studio camera"));
+                (world, resources, camera)
+            }
+        };
+        Ok((world, resources, camera?))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Daylight {
+    Low,
+    Side,
+}
+
+impl Daylight {
+    pub(super) fn direction(self) -> Vec3 {
+        let (azimuth, elevation) = match self {
+            Self::Low => (12.0_f32, 8.5_f32),
+            Self::Side => (117.0, 35.0),
+        };
+        let forward = (STUDIO_TARGET - STUDIO_EYE).with_y(0.0).normalize();
+        let right = forward.cross(Vec3::Y);
+        let (side, ahead) = azimuth.to_radians().sin_cos();
+        let (rise, spread) = elevation.to_radians().sin_cos();
+        (forward * ahead + right * side) * spread + Vec3::Y * rise
+    }
+}
+
+fn studio() -> Result<(World, SceneResources), Box<dyn Error>> {
+    let mut resources = SceneResources::default();
+    let mesh = resources.insert_mesh(Mesh::unit_cube());
+    let neutral = resources.insert_material(Material {
+        base: Color::from_srgba([181.0 / 255.0, 173.0 / 255.0, 159.0 / 255.0, 1.0])
+            .to_linear_rgba(),
+    });
+    let mut world = World::new();
+    for (x, z, size) in [
+        (-2.7, 1.8, Vec3::new(1.90, 0.24, 1.22)),
+        (-1.7, -2.1, Vec3::new(0.65, 2.05, 0.65)),
+        (1.75, -1.45, Vec3::new(1.86, 1.17, 0.44)),
+    ] {
+        block(&mut world, &mesh, &neutral, Vec3::new(x, 0.0, z), size)?;
+    }
+    let crate_entity = block(
+        &mut world,
+        &mesh,
+        &neutral,
+        Vec3::new(1.75, 0.0, 1.45),
+        Vec3::new(0.94, 0.82, 0.92),
+    )?;
+    world
+        .get_mut::<Transform>(crate_entity)
+        .ok_or_else(|| io::Error::other("missing studio crate transform"))?
+        .rotation = Quat::from_rotation_y((-24.0_f32).to_radians());
+    world.propagate_transforms()?;
+    Ok((world, resources))
+}
 
 pub(super) fn camera() -> Result<Camera, io::Error> {
     Camera::looking_at(Vec3::new(0.0, 1.65, 8.0), Vec3::new(0.0, 1.25, 0.0), 3.0)
@@ -165,6 +243,31 @@ fn block(
 mod tests {
     use super::*;
     use mythraan_math::transform::GlobalTransform;
+
+    #[test]
+    fn studio_lighting_presets_share_a_camera_and_have_the_expected_elevation() {
+        let (world, _, a) = Mode::Studio(Daylight::Low).setup().unwrap();
+        let (_, _, b) = Mode::Studio(Daylight::Side).setup().unwrap();
+        assert_eq!(a, b);
+        assert_eq!(world.query::<&Transform>().count(), 4);
+        for (_, transform) in world.query::<&Transform>() {
+            assert!((transform.translation.y - transform.scale.y * 0.5).abs() < 1e-6);
+        }
+        assert_eq!(world.query::<&Sweep>().count(), 0);
+        for (light, elevation) in [(Daylight::Low, 8.5), (Daylight::Side, 35.0)] {
+            let direction = light.direction();
+            assert!((direction.length() - 1.0).abs() < 1e-6);
+            assert!((direction.y.asin().to_degrees() - elevation).abs() < 1e-4);
+        }
+        let forward = (STUDIO_TARGET - STUDIO_EYE).with_y(0.0).normalize();
+        assert!(Daylight::Low.direction().dot(forward) > 0.0);
+        assert!(Daylight::Side.direction().dot(forward) < 0.0);
+        let low_in_view = a.view().transform_vector3(Daylight::Low.direction());
+        let tan_half_fov = 30.0_f32.to_radians().tan();
+        let ndc = low_in_view.truncate() / (-low_in_view.z * tan_half_fov);
+        assert!(ndc.y > 0.0 && ndc.y < 0.93);
+        assert!(ndc.x.abs() < 1.6);
+    }
 
     #[test]
     fn walking_stays_level_at_steep_pitch_and_shift_doubles_speed() {
