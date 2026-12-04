@@ -1,0 +1,134 @@
+use mythraan_ecs::{Entity, World};
+pub use mythraan_render::{PixelRect, UiFrame, UiMesh, UiTextureUpdate, UiVertex};
+
+/// Modifier state for editor keyboard and pointer events.
+#[derive(Clone, Copy, Default)]
+pub struct StudioModifiers {
+    /// Shift key.
+    pub shift: bool,
+    /// Control key.
+    pub control: bool,
+    /// Alt or Option key.
+    pub alt: bool,
+    /// macOS Command key.
+    pub command: bool,
+}
+
+/// Keys handled by the editor widgets.
+#[derive(Clone, Copy)]
+pub enum StudioKey {
+    /// Confirm editing.
+    Enter,
+    /// Cancel editing.
+    Escape,
+    /// Move keyboard focus.
+    Tab,
+    /// Delete the preceding character.
+    Backspace,
+    /// Delete the following character.
+    Delete,
+    /// Move to the start.
+    Home,
+    /// Move to the end.
+    End,
+    /// Move left.
+    Left,
+    /// Move right.
+    Right,
+    /// Move up.
+    Up,
+    /// Move down.
+    Down,
+    /// Select all with Command.
+    A,
+}
+
+/// Ordered input collected from the native editor window.
+pub enum StudioEvent {
+    /// Pointer moved in physical pixels.
+    Pointer([f32; 2]),
+    /// Left mouse button changed state at a physical pixel position.
+    Primary([f32; 2], bool),
+    /// Pointer no longer interacts with panels.
+    PointerGone,
+    /// Relative scroll deltas and whether they are in lines.
+    Scroll([f32; 2], bool),
+    /// Logical navigation key, down state, and repeat flag.
+    Key(StudioKey, bool, bool),
+    /// Printable input from the platform.
+    Text(String),
+    /// Current keyboard modifiers.
+    Modifiers(StudioModifiers),
+    /// Window focus changed.
+    Focus(bool),
+}
+
+/// Window state supplied to the editor for one frame.
+pub struct StudioInput<'a> {
+    /// Current drawable width and height.
+    pub extent: [u32; 2],
+    /// Physical pixels per point.
+    pub scale: f32,
+    /// Whether the window currently has keyboard focus.
+    pub focused: bool,
+    /// Current modifier state.
+    pub modifiers: StudioModifiers,
+    /// Time since editor startup in seconds.
+    pub time: f64,
+    /// Frames per second from recently presented frames.
+    pub fps: Option<f64>,
+    /// Ordered events since the last frame.
+    pub events: &'a [StudioEvent],
+    /// Named scene objects, in list order.
+    pub objects: &'a [(Entity, &'static str)],
+}
+
+/// Cursor shapes used by editor widgets.
+#[derive(Default)]
+pub enum StudioCursor {
+    /// Default arrow.
+    #[default]
+    Default,
+    /// Clickable control.
+    Hand,
+    /// Text input.
+    Text,
+    /// Horizontal numeric drag.
+    Resize,
+}
+
+/// Draw and input requests produced by the editor.
+pub struct StudioFrame {
+    /// Meshes and atlas changes for the whole native window.
+    pub ui: UiFrame,
+    /// Physical viewport for the scene.
+    pub viewport: PixelRect,
+    /// Toggles the grid when true.
+    pub toggle_grid: bool,
+    /// Whether keyboard shortcuts should be routed to the UI.
+    pub wants_keyboard: bool,
+    /// Pointer shape while camera capture is inactive.
+    pub cursor: StudioCursor,
+}
+
+/// Editor callback implemented above the native runtime layer.
+pub trait StudioOverlay {
+    /// Drops any retained graphics state after the native window is discarded.
+    fn replace_surface(&mut self);
+
+    /// Draws the editor and applies validated edits at the frame boundary.
+    fn frame(&mut self, input: StudioInput<'_>, world: &mut World) -> StudioFrame;
+}
+
+/// Runs the studio scene with an editor overlay on a supported native platform.
+pub fn run_studio(overlay: impl StudioOverlay + 'static) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::studio::launch_editor(Box::new(overlay))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        drop(overlay);
+        Err(std::io::Error::other("The studio requires macOS with a Metal adapter").into())
+    }
+}

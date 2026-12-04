@@ -6,22 +6,27 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mythraan_ecs::{Schedule, World};
+use mythraan_ecs::{Entity, Schedule, World};
 use mythraan_math::{camera::Camera, glam::Vec2};
 use mythraan_render::{
-    FrameOutcome, PresentMode, Renderer,
+    FrameOutcome, PresentMode, Renderer, UiPainter,
     scene::{SceneOptions, SceneRenderer},
 };
 use winit::{
     application::ApplicationHandler,
-    dpi::PhysicalSize,
+    dpi::{LogicalSize, PhysicalSize},
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Window, WindowId},
 };
 
-use super::scene::Mode;
+use crate::{StudioEvent, StudioInput, StudioOverlay};
+
+use super::{
+    events::{Events, Fps, cursor},
+    scene::{Mode, StudioName},
+};
 
 const SHADOW_DISTANCE: f64 = 16.0;
 const RETRY_DELAY: Duration = Duration::from_millis(16);
@@ -34,7 +39,11 @@ const WALK_KEYS: [KeyCode; 6] = [
     KeyCode::ShiftRight,
 ];
 
-pub(super) fn run(mode: Mode, msaa4: bool) -> Result<(), Box<dyn Error>> {
+pub(super) fn run(
+    mode: Mode,
+    msaa4: bool,
+    overlay: Option<Box<dyn StudioOverlay>>,
+) -> Result<(), Box<dyn Error>> {
     eprintln!(
         "Click to look around. WASD moves, Shift sprints, G toggles the grid, Esc releases the mouse."
     );
@@ -42,6 +51,7 @@ pub(super) fn run(mode: Mode, msaa4: bool) -> Result<(), Box<dyn Error>> {
         mode,
         msaa4,
         active: None,
+        overlay,
         error: None,
     };
     EventLoop::new()?.run_app(&mut app)?;
@@ -52,6 +62,7 @@ struct App {
     mode: Mode,
     msaa4: bool,
     active: Option<Active>,
+    overlay: Option<Box<dyn StudioOverlay>>,
     error: Option<Box<dyn Error>>,
 }
 
@@ -68,20 +79,39 @@ struct Active {
     look: Vec2,
     occluded: bool,
     retry_at: Option<Instant>,
+    editor: Option<EditorWindow>,
+}
+
+struct EditorWindow {
+    painter: UiPainter,
+    events: Events,
+    fps: Fps,
+    started: Instant,
+    objects: Vec<(Entity, &'static str)>,
 }
 
 impl Active {
-    fn open(event_loop: &ActiveEventLoop, mode: Mode, msaa4: bool) -> Result<Self, Box<dyn Error>> {
-        let window = Arc::new(
-            event_loop.create_window(
-                Window::default_attributes()
-                    .with_title(match mode {
-                        Mode::Studio(_) => "Mythraan Viewport",
-                        Mode::Courtyard => "Mythraan Walkthrough",
-                    })
-                    .with_inner_size(PhysicalSize::new(960, 540)),
-            )?,
-        );
+    fn open(
+        event_loop: &ActiveEventLoop,
+        mode: Mode,
+        msaa4: bool,
+        editor: bool,
+    ) -> Result<Self, Box<dyn Error>> {
+        let attributes = Window::default_attributes();
+        let attributes = if editor {
+            attributes
+                .with_title("Mythraan Editor")
+                .with_inner_size(LogicalSize::new(960.0, 540.0))
+                .with_min_inner_size(LogicalSize::new(640.0, 360.0))
+        } else {
+            attributes
+                .with_title(match mode {
+                    Mode::Studio(_) => "Mythraan Viewport",
+                    Mode::Courtyard => "Mythraan Walkthrough",
+                })
+                .with_inner_size(PhysicalSize::new(960, 540))
+        };
+        let window = Arc::new(event_loop.create_window(attributes)?);
         let size = window.inner_size();
         let (mut world, resources, camera) = mode.setup()?;
         let motion = matches!(mode, Mode::Courtyard).then(|| super::scene::motion(&mut world));
@@ -108,6 +138,22 @@ impl Active {
             }
             Ok::<_, mythraan_render::GpuError>((renderer, scene))
         })?;
+        let editor = if editor {
+            let mut objects: Vec<_> = world
+                .query::<&StudioName>()
+                .map(|(entity, name)| (entity, name.0))
+                .collect();
+            objects.sort_unstable_by_key(|(entity, _)| entity.index());
+            Some(EditorWindow {
+                painter: block_on(renderer.prepare_ui())?,
+                events: Events::default(),
+                fps: Fps::default(),
+                started: Instant::now(),
+                objects,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             window,
             renderer,
@@ -121,6 +167,7 @@ impl Active {
             look: Vec2::ZERO,
             occluded: false,
             retry_at: None,
+            editor,
         })
     }
 
@@ -132,7 +179,7 @@ impl Active {
             && size.height != 0
     }
 
-    fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+    fn draw(&mut self, overlay: Option<&mut Box<dyn StudioOverlay>>) -> Result<(), Box<dyn Error>> {
         let now = Instant::now();
         let elapsed = now
             .saturating_duration_since(std::mem::replace(&mut self.previous_frame, now))
@@ -150,13 +197,55 @@ impl Active {
             elapsed,
             self.keys[4] || self.keys[5],
         );
-        self.window.pre_present_notify();
-        let (outcome, _, _) = block_on(self.renderer.draw_scene_timed(
-            &mut self.scene,
-            &self.world,
-            self.camera,
-            SceneOptions::default(),
-        ))?;
+        let outcome = if let (Some(editor), Some(overlay)) = (&mut self.editor, overlay) {
+            let size = self.window.inner_size();
+            self.world.advance_change_tick()?;
+            let frame = overlay.frame(
+                StudioInput {
+                    extent: [size.width, size.height],
+                    scale: self.window.scale_factor() as f32,
+                    focused: editor.events.focused,
+                    modifiers: editor.events.modifiers,
+                    time: editor.started.elapsed().as_secs_f64(),
+                    fps: editor.fps.value,
+                    events: &editor.events.pending,
+                    objects: &editor.objects,
+                },
+                &mut self.world,
+            );
+            editor.events.pending.clear();
+            editor.events.viewport = Some(frame.viewport);
+            editor.events.wants_keyboard = frame.wants_keyboard;
+            if !self.captured {
+                self.window.set_cursor(cursor(frame.cursor));
+            }
+            if frame.toggle_grid {
+                self.scene.toggle_editor_grid();
+            }
+            self.world.propagate_transforms()?;
+            self.window.pre_present_notify();
+            let outcome = block_on(self.renderer.draw_studio(
+                &mut self.scene,
+                &self.world,
+                self.camera,
+                frame.viewport,
+                &mut editor.painter,
+                &frame.ui,
+            ))?;
+            if outcome == FrameOutcome::Presented {
+                editor.fps.presented(Instant::now());
+            }
+            outcome
+        } else {
+            self.window.pre_present_notify();
+            block_on(self.renderer.draw_scene_timed(
+                &mut self.scene,
+                &self.world,
+                self.camera,
+                SceneOptions::default(),
+            ))?
+            .0
+        };
         self.retry_at = match outcome {
             FrameOutcome::Presented => None,
             FrameOutcome::Deferred | FrameOutcome::Recreated => Some(Instant::now() + RETRY_DELAY),
@@ -178,6 +267,9 @@ impl Active {
                 return;
             }
         }
+        if enabled && let Some(editor) = &mut self.editor {
+            editor.events.pending.push(StudioEvent::PointerGone);
+        }
         self.window.set_cursor_visible(!enabled);
         self.captured = enabled;
         self.keys = [false; 6];
@@ -196,7 +288,7 @@ impl Drop for Active {
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.active.is_none() {
-            match Active::open(event_loop, self.mode, self.msaa4) {
+            match Active::open(event_loop, self.mode, self.msaa4, self.overlay.is_some()) {
                 Ok(window) => self.active = Some(window),
                 Err(error) => {
                     self.error = Some(error);
@@ -208,6 +300,9 @@ impl ApplicationHandler for App {
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.active = None;
+        if let Some(overlay) = &mut self.overlay {
+            overlay.replace_surface();
+        }
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
@@ -228,6 +323,23 @@ impl ApplicationHandler for App {
         else {
             return;
         };
+        let capture_click = matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            }
+        ) && !active.captured
+            && active
+                .editor
+                .as_ref()
+                .is_none_or(|editor| editor.events.pointer_is_in_viewport());
+        if let Some(editor) = &mut active.editor
+            && !capture_click
+        {
+            editor.events.collect(&event, active.captured);
+        }
         let result = match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
@@ -245,7 +357,7 @@ impl ApplicationHandler for App {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } if !active.captured => {
+            } if capture_click => {
                 active.capture(true);
                 Ok(())
             }
@@ -258,6 +370,11 @@ impl ApplicationHandler for App {
                 if event.physical_key == PhysicalKey::Code(KeyCode::KeyG)
                     && pressed
                     && !event.repeat
+                    && (active.captured
+                        || active
+                            .editor
+                            .as_ref()
+                            .is_none_or(|editor| !editor.events.wants_keyboard))
                 {
                     active.scene.toggle_editor_grid();
                 } else if !active.captured {
@@ -276,7 +393,7 @@ impl ApplicationHandler for App {
                 .renderer
                 .resize([size.width, size.height])
                 .map_err(Into::into),
-            WindowEvent::RedrawRequested if active.visible() => active.draw(),
+            WindowEvent::RedrawRequested if active.visible() => active.draw(self.overlay.as_mut()),
             _ => Ok(()),
         };
         if let Err(error) = result {

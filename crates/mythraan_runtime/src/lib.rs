@@ -3,6 +3,17 @@
 //! Application runtime for Mythraan programs.
 
 mod frame_stats;
+mod studio_input;
+
+pub use studio_input::{
+    PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey, StudioModifiers,
+    StudioOverlay, UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio,
+};
+
+#[cfg(target_os = "macos")]
+mod studio;
+#[cfg(target_os = "macos")]
+pub use studio::run_walkthrough;
 
 pub use frame_stats::{FrameStats, FrameSummary};
 

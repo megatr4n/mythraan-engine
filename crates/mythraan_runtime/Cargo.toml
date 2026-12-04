@@ -11,10 +11,12 @@ workspace = true
 [features]
 shader-hot-reload = ["mythraan_render/shader-hot-reload"]
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[dependencies]
 mythraan_ecs.workspace = true
-mythraan_math.workspace = true
 mythraan_render.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mythraan_math.workspace = true
 thiserror.workspace = true
 winit.workspace = true
 

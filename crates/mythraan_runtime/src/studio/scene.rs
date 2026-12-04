@@ -56,6 +56,9 @@ impl Daylight {
     }
 }
 
+/// Label of a prop in the example studio.
+pub(super) struct StudioName(pub(super) &'static str);
+
 fn studio() -> Result<(World, SceneResources), Box<dyn Error>> {
     let mut resources = SceneResources::default();
     let mesh = resources.insert_mesh(Mesh::unit_cube());
@@ -64,12 +67,13 @@ fn studio() -> Result<(World, SceneResources), Box<dyn Error>> {
             .to_linear_rgba(),
     });
     let mut world = World::new();
-    for (x, z, size) in [
-        (-2.7, 1.8, Vec3::new(1.90, 0.24, 1.22)),
-        (-1.7, -2.1, Vec3::new(0.65, 2.05, 0.65)),
-        (1.75, -1.45, Vec3::new(1.86, 1.17, 0.44)),
+    for (name, x, z, size) in [
+        ("Platform", -2.7, 1.8, Vec3::new(1.90, 0.24, 1.22)),
+        ("Pillar", -1.7, -2.1, Vec3::new(0.65, 2.05, 0.65)),
+        ("Wall", 1.75, -1.45, Vec3::new(1.86, 1.17, 0.44)),
     ] {
-        block(&mut world, &mesh, &neutral, Vec3::new(x, 0.0, z), size)?;
+        let entity = block(&mut world, &mesh, &neutral, Vec3::new(x, 0.0, z), size)?;
+        world.insert(entity, StudioName(name))?;
     }
     let crate_entity = block(
         &mut world,
@@ -78,6 +82,7 @@ fn studio() -> Result<(World, SceneResources), Box<dyn Error>> {
         Vec3::new(1.75, 0.0, 1.45),
         Vec3::new(0.94, 0.82, 0.92),
     )?;
+    world.insert(crate_entity, StudioName("Crate"))?;
     world
         .get_mut::<Transform>(crate_entity)
         .ok_or_else(|| io::Error::other("missing studio crate transform"))?
