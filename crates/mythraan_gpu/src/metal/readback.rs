@@ -64,11 +64,28 @@ impl Gpu {
         &mut self,
         target: &TextureHandle,
         scene: super::ScenePasses<'_>,
+        on_submit: impl FnMut(),
+    ) -> Result<Vec<u8>, GpuError> {
+        self.capture_scene_with_background(target, scene, None, on_submit)
+            .await
+    }
+
+    /// Captures the same fullscreen background and opaque scene as the window path.
+    pub async fn capture_scene_with_background(
+        &mut self,
+        target: &TextureHandle,
+        scene: super::ScenePasses<'_>,
+        background: Option<&super::RenderPipelineHandle>,
         mut on_submit: impl FnMut(),
     ) -> Result<Vec<u8>, GpuError> {
         self.capture_draw(
             target,
-            WindowDraw::Scene(&scene, &mut BatchEncoding::default(), &mut on_submit),
+            WindowDraw::Scene(
+                &scene,
+                background,
+                &mut BatchEncoding::default(),
+                &mut on_submit,
+            ),
         )
         .await
     }
@@ -126,9 +143,9 @@ impl Gpu {
             WindowDraw::Indexed(passes) => {
                 self.encode_indexed_frame(&mut encoder, view, passes, serial)?
             }
-            WindowDraw::Scene(scene, timing, callback) => {
+            WindowDraw::Scene(scene, background, timing, callback) => {
                 on_submit = Some(callback);
-                Some(self.encode_scene(&mut encoder, view, scene, serial, timing)?)
+                Some(self.encode_scene(&mut encoder, view, scene, serial, timing, background)?)
             }
             WindowDraw::Linear(_) => {
                 return Err(GpuError::InvalidDescriptor(

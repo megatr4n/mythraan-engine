@@ -89,6 +89,7 @@ enum WindowDraw<'a> {
     Indexed(&'a [IndexedPass<'a>]),
     Scene(
         &'a ScenePasses<'a>,
+        Option<&'a RenderPipelineHandle>,
         &'a mut BatchEncoding,
         &'a mut dyn FnMut(),
     ),
@@ -398,6 +399,19 @@ impl Gpu {
         surface: &mut Surface,
         scene: ScenePasses<'_>,
         measure_completion: bool,
+        on_submit: impl FnMut(),
+    ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
+        self.draw_scene_with_background(surface, scene, None, measure_completion, on_submit)
+    }
+
+    /// Draws an optional fullscreen triangle before the opaque batches.
+    /// Its pipeline takes the scene frame group and has no vertex buffers.
+    pub fn draw_scene_with_background(
+        &mut self,
+        surface: &mut Surface,
+        scene: ScenePasses<'_>,
+        background: Option<&RenderPipelineHandle>,
+        measure_completion: bool,
         mut on_submit: impl FnMut(),
     ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
         let mut encoding = BatchEncoding::default();
@@ -405,7 +419,12 @@ impl Gpu {
             surface,
             [0.0; 4],
             measure_completion,
-            Some(WindowDraw::Scene(&scene, &mut encoding, &mut on_submit)),
+            Some(WindowDraw::Scene(
+                &scene,
+                background,
+                &mut encoding,
+                &mut on_submit,
+            )),
         )?;
         Ok((status, timing, encoding))
     }
@@ -442,9 +461,9 @@ impl Gpu {
         let mut on_submit = None;
         let staging = if let Some(WindowDraw::Indexed(passes)) = draw {
             self.encode_indexed_frame(&mut encoder, &view, passes, serial)?
-        } else if let Some(WindowDraw::Scene(scene, encoding, callback)) = draw {
+        } else if let Some(WindowDraw::Scene(scene, background, encoding, callback)) = draw {
             on_submit = Some(callback);
-            Some(self.encode_scene(&mut encoder, &view, scene, serial, encoding)?)
+            Some(self.encode_scene(&mut encoder, &view, scene, serial, encoding, background)?)
         } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

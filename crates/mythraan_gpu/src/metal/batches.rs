@@ -95,6 +95,7 @@ impl Gpu {
         passes: &ScenePasses<'_>,
         serial: u64,
         timing: &mut BatchEncoding,
+        background: Option<&RenderPipelineHandle>,
     ) -> Result<&super::uploads::Staging, GpuError> {
         let start = Instant::now();
         let scene = &passes.main;
@@ -125,6 +126,17 @@ impl Gpu {
         let [r, g, b, a] = scene.clear;
         let mut pass =
             super::indexed::begin_indexed_pass(encoder, color, depth, wgpu::Color { r, g, b, a });
+        if let Some(pipeline) = background {
+            self.encode_surface_draw(
+                &mut pass,
+                super::SurfaceDraw {
+                    pipeline,
+                    groups: &[scene.frame],
+                    vertex_buffers: &[],
+                    vertices: 0..3,
+                },
+            )?;
+        }
         self.draw_batches(
             &mut pass,
             scene.pipeline,
