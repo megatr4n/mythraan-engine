@@ -105,8 +105,7 @@ impl EditorPanels {
             else {
                 return;
             };
-            let left = layout.viewport.origin[0] as f32;
-            let right = size.x.round() - left - layout.viewport.size[0] as f32;
+            let sidebar_width = size.x.round() - layout.viewport.size[0] as f32;
             Panel::top("toolbar")
                 .exact_size(TOP as f32)
                 .frame(chrome(5))
@@ -152,68 +151,63 @@ impl EditorPanels {
                         });
                     });
                 });
-            Panel::left("objects")
-                .exact_size(left)
+            Panel::right("sidebar")
+                .exact_size(sidebar_width)
                 .resizable(false)
-                .frame(panel)
+                .frame(Frame::new().fill(PANEL))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Objects").strong());
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    Panel::top("objects")
+                        .exact_size(layout.outliner_height as f32)
+                        .show_separator_line(true)
+                        .frame(panel)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Scene Outliner").strong());
+                            ui.separator();
+                            ScrollArea::vertical().show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                for (entity, label) in objects {
+                                    let entity = *entity;
+                                    let selected = self.selected == Some(entity);
+                                    let row = ui
+                                        .push_id(entity, |ui| object_row(ui, label, selected))
+                                        .inner;
+                                    if row.clicked() {
+                                        self.selected = Some(entity);
+                                    }
+                                }
+                            });
+                        });
+                    egui::CentralPanel::no_frame().frame(panel).show(ui, |ui| {
+                        ui.label(RichText::new("Inspector").strong());
+                        ui.separator();
+                        let Some(entity) = self.selected else {
                             ui.label(
-                                RichText::new(objects.len().to_string())
+                                RichText::new("Select an object to edit its transform.")
                                     .small()
                                     .color(MUTED),
                             );
-                        });
-                    });
-                    ui.separator();
-                    ScrollArea::vertical().show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        for (entity, label) in objects {
-                            let entity = *entity;
-                            let selected = self.selected == Some(entity);
-                            let row = ui
-                                .push_id(entity, |ui| object_row(ui, label, selected))
-                                .inner;
-                            if row.clicked() {
-                                self.selected = Some(entity);
-                            }
+                            return;
+                        };
+                        if let Some((_, name)) =
+                            objects.iter().find(|(object, _)| *object == entity)
+                        {
+                            ui.label(RichText::new(name).size(15.0).strong());
+                        }
+                        if let Some(&transform) = world.get::<Transform>(entity) {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Local transform").small().color(MUTED));
+                            ScrollArea::vertical().show(ui, |ui| {
+                                if let Some(after) = ui
+                                    .push_id(entity, |ui| {
+                                        inspector::show(ui, &self.registry, transform)
+                                    })
+                                    .inner
+                                {
+                                    pending = TransformEdit::new(world, entity, after);
+                                }
+                            });
                         }
                     });
-                });
-            Panel::right("inspector")
-                .exact_size(right)
-                .resizable(false)
-                .frame(panel)
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Inspector").strong());
-                    ui.separator();
-                    let Some(entity) = self.selected else {
-                        ui.label(
-                            RichText::new("Select an object to edit its transform.")
-                                .small()
-                                .color(MUTED),
-                        );
-                        return;
-                    };
-                    if let Some((_, name)) = objects.iter().find(|(object, _)| *object == entity) {
-                        ui.label(RichText::new(name).size(15.0).strong());
-                    }
-                    if let Some(&transform) = world.get::<Transform>(entity) {
-                        ui.add_space(8.0);
-                        ui.label(RichText::new("Local transform").small().color(MUTED));
-                        ScrollArea::vertical().show(ui, |ui| {
-                            if let Some(after) = ui
-                                .push_id(entity, |ui| {
-                                    inspector::show(ui, &self.registry, transform)
-                                })
-                                .inner
-                            {
-                                pending = TransformEdit::new(world, entity, after);
-                            }
-                        });
-                    }
                 });
             viewport = ui.available_rect_before_wrap();
         });
@@ -379,8 +373,8 @@ mod tests {
                 [1440, 900],
             ),
             Some(mythraan_runtime::PixelRect {
-                origin: [240, 36],
-                size: [900, 840],
+                origin: [0, 36],
+                size: [1080, 840],
             })
         );
         for text in [
@@ -388,7 +382,7 @@ mod tests {
             "Add Cube",
             "Add Wall",
             "Add Pillar",
-            "Objects",
+            "Scene Outliner",
             "Platform",
             "Inspector",
             "Position · m",
@@ -402,6 +396,11 @@ mod tests {
                 "missing label: {text}"
             );
         }
+        let text_position = |label| find_text(&output.shapes, |text, _| text == label).unwrap();
+        let outliner = text_position("Scene Outliner");
+        let inspector = text_position("Inspector");
+        assert!(outliner.x > viewport.right() && inspector.x > viewport.right());
+        assert!(outliner.y < 316.0 && inspector.y > 316.0);
         for shape in &output.shapes {
             check(&shape.shape, shape.clip_rect, viewport);
         }
@@ -536,7 +535,7 @@ mod tests {
             .drop_without_applying_deltas();
         let selected = editor.show(input(vec![button(row, false)]), &mut world, &objects, None);
         let x_number = find_text(&selected.output.shapes, |text, pos| {
-            pos.x > 750.0 && text.parse::<f32>() == Ok(0.0)
+            pos.x > selected.viewport.right() && text.parse::<f32>() == Ok(0.0)
         });
         selected.output.drop_without_applying_deltas();
         assert_eq!(editor.selected, Some(right));

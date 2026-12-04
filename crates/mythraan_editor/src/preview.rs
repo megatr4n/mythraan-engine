@@ -61,29 +61,32 @@ impl StudioOverlay for Preview {
 
 pub(crate) struct Layout {
     pub(crate) viewport: PixelRect,
+    pub(crate) outliner_height: u32,
     surfaces: [(PixelRect, [u8; 4]); 8],
 }
 
 impl Layout {
     pub(crate) fn new([width, height]: [u32; 2]) -> Option<Self> {
         let middle = height.checked_sub(TOP + BOTTOM)?;
-        let fractions = |value: u32| ((u64::from(width) * u64::from(value) + 12) / 24) as u32;
-        let left = fractions(4);
-        let right = fractions(19);
-        if middle == 0 || left == 0 || left >= right || right >= width {
+        let sidebar = width.div_ceil(4).max(228).min(width / 2);
+        if middle < 2 || sidebar == 0 {
             return None;
         }
+        let right = width - sidebar;
+        let outliner_height = middle.div_ceil(3);
+        let split = TOP + outliner_height;
         let lower = height - BOTTOM;
         Some(Self {
-            viewport: rect(left, TOP, right - left, middle),
+            viewport: rect(0, TOP, right, middle),
+            outliner_height,
             surfaces: [
                 (rect(0, 0, width, TOP), BAR),
                 (rect(0, lower, width, BOTTOM), BAR),
-                (rect(0, TOP, left, middle), PANEL),
-                (rect(right, TOP, width - right, middle), PANEL),
+                (rect(right, TOP, sidebar, outliner_height), PANEL),
+                (rect(right, split, sidebar, lower - split), PANEL),
                 (rect(0, TOP - 1, width, 1), LINE),
                 (rect(0, lower, width, 1), LINE),
-                (rect(left - 1, TOP, 1, middle), LINE),
+                (rect(right, split, sidebar, 1), LINE),
                 (rect(right, TOP, 1, middle), LINE),
             ],
         })
@@ -120,14 +123,14 @@ mod tests {
     #[test]
     fn reference_shell_has_exact_panel_bounds_and_grows_with_the_drawable() {
         let reference = Layout::new([1440, 900]).unwrap();
-        assert_eq!(reference.viewport, rect(240, 36, 900, 840));
-        let [top, bottom, left, right, ..] = reference.surfaces;
+        assert_eq!(reference.viewport, rect(0, 36, 1080, 840));
+        let [top, bottom, outliner, inspector, ..] = reference.surfaces;
         assert_eq!(top.0, rect(0, 0, 1440, 36));
         assert_eq!(bottom.0, rect(0, 876, 1440, 24));
-        assert_eq!(left.0, rect(0, 36, 240, 840));
-        assert_eq!(right.0, rect(1140, 36, 300, 840));
+        assert_eq!(outliner.0, rect(1080, 36, 360, 280));
+        assert_eq!(inspector.0, rect(1080, 316, 360, 560));
         let smaller = Layout::new([961, 540]).unwrap();
-        assert_eq!(smaller.viewport, rect(160, 36, 601, 480));
+        assert_eq!(smaller.viewport, rect(0, 36, 720, 480));
         assert!(
             smaller
                 .surfaces
