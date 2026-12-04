@@ -1,12 +1,32 @@
 use std::{error::Error, io};
 
 use mythraan_ecs::{Entity, QueryMut, Res, Schedule, SystemAccess, World};
-use mythraan_math::{camera::Camera, glam::Vec3, transform::Transform};
+use mythraan_math::{
+    camera::Camera,
+    glam::{Vec2, Vec3},
+    transform::Transform,
+};
 use mythraan_render::scene::{Material, MaterialRef, Mesh, MeshRef, SceneResources};
 
 pub(super) fn camera() -> Result<Camera, io::Error> {
     Camera::looking_at(Vec3::new(0.0, 1.65, 8.0), Vec3::new(0.0, 1.25, 0.0), 3.0)
         .ok_or_else(|| io::Error::other("invalid walkthrough camera"))
+}
+
+pub(super) fn walk(camera: &mut Camera, movement: Vec2, look: Vec2, seconds: f32, sprint: bool) {
+    camera.step(Vec2::ZERO, look, 0.0);
+    if movement == Vec2::ZERO {
+        return;
+    }
+    let view = camera.orientation() * Vec3::NEG_Z;
+    let forward = Vec3::new(view.x, 0.0, view.z).normalize();
+    let right = forward.cross(Vec3::Y);
+    let input = movement.clamp_length_max(1.0);
+    let speed = if sprint { 6.0 } else { 3.0 };
+    let eye = camera.position() + (right * input.x + forward * input.y) * (speed * seconds);
+    if let Some(walked) = Camera::looking_at(eye, eye + view, speed) {
+        *camera = walked;
+    }
 }
 
 pub(super) fn build() -> Result<(World, SceneResources), Box<dyn Error>> {
@@ -146,6 +166,20 @@ fn block(
 mod tests {
     use super::*;
     use mythraan_math::transform::GlobalTransform;
+
+    #[test]
+    fn walking_stays_level_at_steep_pitch_and_shift_doubles_speed() {
+        let start = camera().unwrap();
+        let (mut normal, mut sprint) = (start, start);
+        let look = Vec2::new(0.7, 1.3);
+        walk(&mut normal, Vec2::ONE, look, 0.1, false);
+        walk(&mut sprint, Vec2::ONE, look, 0.1, true);
+        let displacement = normal.position() - start.position();
+        assert!((displacement.length() - 0.3).abs() < 1.0e-6);
+        assert!(displacement.y.abs() < 1.0e-6);
+        assert!((sprint.position() - start.position()).abs_diff_eq(displacement * 2.0, 1.0e-6));
+        assert!((normal.orientation() * Vec3::NEG_Z).y > 0.9);
+    }
 
     #[test]
     fn only_four_props_move_and_global_transforms_follow() {
