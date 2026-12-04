@@ -157,6 +157,7 @@ pub struct SceneRenderer {
     shadow_distance: f64,
     shadow_fallback: ShadowFallback,
     light_bytes: [u8; LIGHT_BYTES],
+    editor_grid: bool,
     log_fit: bool,
     replay_shadow: bool,
     filter: ShadowFilter,
@@ -194,6 +195,7 @@ impl SceneRenderer {
             shadow_distance: 0.0,
             shadow_fallback: ShadowFallback::new(),
             light_bytes: [0; LIGHT_BYTES],
+            editor_grid: true,
             log_fit: false,
             replay_shadow: false,
             filter: ShadowFilter::Pcf,
@@ -284,6 +286,11 @@ impl SceneRenderer {
             .await?;
         self.created = true;
         Ok(())
+    }
+
+    /// Toggles meter markings in the optional editor viewport.
+    pub fn toggle_editor_grid(&mut self) {
+        self.editor_grid = !self.editor_grid;
     }
 
     pub(crate) fn handle_shadow_support(
@@ -537,6 +544,7 @@ impl SceneRenderer {
             batches: &self.batches[..self.camera_batches],
             casters: &self.batches[self.camera_batches..],
             light_bytes: &self.light_bytes,
+            editor_grid: self.editor_grid,
         };
         Ok((draw, &mut self.submitted))
     }
@@ -637,16 +645,17 @@ struct SceneDraw<'a> {
     batches: &'a [IndexedBatch],
     casters: &'a [IndexedBatch],
     light_bytes: &'a [u8],
+    editor_grid: bool,
 }
 
 impl SceneDraw<'_> {
     fn background(&self) -> Option<&RenderPipelineHandle> {
-        self.gpu_data
-            .shadow
-            .as_ref()?
-            .viewport
-            .as_ref()
-            .map(|viewport| &viewport.plain)
+        let viewport = self.gpu_data.shadow.as_ref()?.viewport.as_ref()?;
+        Some(if self.editor_grid {
+            &viewport.grid
+        } else {
+            &viewport.plain
+        })
     }
     fn upload_range(&self, partial: bool, snapshot: &[u8]) -> Range<usize> {
         let bytes = self.extraction.bytes();

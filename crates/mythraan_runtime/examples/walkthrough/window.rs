@@ -33,7 +33,9 @@ const WALK_KEYS: [KeyCode; 6] = [
 ];
 
 pub(super) fn run() -> Result<(), Box<dyn Error>> {
-    eprintln!("Click to look around. WASD moves, Shift sprints, Esc releases the mouse.");
+    eprintln!(
+        "Click to look around. WASD moves, Shift sprints, G toggles the grid, Esc releases the mouse."
+    );
     let mut app = App::default();
     EventLoop::new()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
@@ -229,9 +231,16 @@ impl ApplicationHandler for App {
                 event,
                 is_synthetic: false,
                 ..
-            } if active.captured => {
+            } => {
                 let pressed = event.state.is_pressed();
-                if event.physical_key == PhysicalKey::Code(KeyCode::Escape) && pressed {
+                if event.physical_key == PhysicalKey::Code(KeyCode::KeyG)
+                    && pressed
+                    && !event.repeat
+                {
+                    active.scene.toggle_editor_grid();
+                } else if !active.captured {
+                    return;
+                } else if event.physical_key == PhysicalKey::Code(KeyCode::Escape) && pressed {
                     active.capture(false);
                 } else if let Some(index) = WALK_KEYS
                     .iter()

@@ -24,6 +24,7 @@ pub(super) struct ShadowResources {
 
 pub(super) struct Viewport {
     pub plain: RenderPipelineHandle,
+    pub grid: RenderPipelineHandle,
     _ownership: ResourceScope,
 }
 
@@ -177,22 +178,31 @@ impl ShadowResources {
             ))
             .await?;
         ownership.track(ScopedResource::Shader(shader.clone()));
+        let descriptor = |fragment: &str| RenderPipelineDesc {
+            shader: shader.clone(),
+            groups: vec![self.reader_layout.clone()],
+            vertex_entry: "viewport_vertex".into(),
+            fragment_entry: fragment.into(),
+            vertex_buffers: Vec::new(),
+            target,
+        };
         let plain = gpu
             .create_render_pipeline_with_depth(
-                RenderPipelineDesc {
-                    shader,
-                    groups: vec![self.reader_layout.clone()],
-                    vertex_entry: "viewport_vertex".into(),
-                    fragment_entry: "viewport_plain".into(),
-                    vertex_buffers: Vec::new(),
-                    target,
-                },
+                descriptor("viewport_plain"),
                 DepthFormat::Depth32Float,
             )
             .await?;
         ownership.track(ScopedResource::RenderPipeline(plain.clone()));
+        let grid = gpu
+            .create_render_pipeline_with_depth(
+                descriptor("viewport_grid"),
+                DepthFormat::Depth32Float,
+            )
+            .await?;
+        ownership.track(ScopedResource::RenderPipeline(grid.clone()));
         self.viewport = Some(Viewport {
             plain,
+            grid,
             _ownership: ownership,
         });
         Ok(())
