@@ -4,8 +4,8 @@ use mythraan_runtime::{
     UiTextureUpdate, UiVertex, run_studio_layout_preview,
 };
 
-const TOP: u32 = 36;
-const BOTTOM: u32 = 24;
+pub(crate) const TOP: u32 = 36;
+pub(crate) const BOTTOM: u32 = 24;
 const BAR: [u8; 4] = [0x15, 0x15, 0x15, 255];
 const PANEL: [u8; 4] = [0x1a, 0x1a, 0x1a, 255];
 const LINE: [u8; 4] = [0x10, 0x10, 0x10, 255];
@@ -30,6 +30,7 @@ impl StudioOverlay for Preview {
             ui: UiFrame::default(),
             viewport: rect(0, 0, 0, 0),
             toggle_grid: false,
+            add_prop: None,
             wants_keyboard: false,
             cursor: StudioCursor::Default,
         };
@@ -58,13 +59,13 @@ impl StudioOverlay for Preview {
     }
 }
 
-struct Layout {
-    viewport: PixelRect,
+pub(crate) struct Layout {
+    pub(crate) viewport: PixelRect,
     surfaces: [(PixelRect, [u8; 4]); 8],
 }
 
 impl Layout {
-    fn new([width, height]: [u32; 2]) -> Option<Self> {
+    pub(crate) fn new([width, height]: [u32; 2]) -> Option<Self> {
         let middle = height.checked_sub(TOP + BOTTOM)?;
         let fractions = |value: u32| ((u64::from(width) * u64::from(value) + 12) / 24) as u32;
         let left = fractions(4);

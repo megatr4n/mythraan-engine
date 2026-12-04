@@ -80,7 +80,7 @@ pub struct StudioInput<'a> {
     /// Ordered events since the last frame.
     pub events: &'a [StudioEvent],
     /// Named scene objects, in list order.
-    pub objects: &'a [(Entity, &'static str)],
+    pub objects: &'a [(Entity, String)],
 }
 
 /// Cursor shapes used by editor widgets.
@@ -97,6 +97,17 @@ pub enum StudioCursor {
     Resize,
 }
 
+/// Props the studio can instantiate with its existing mesh and material.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StudioProp {
+    /// A one-metre cube.
+    Cube,
+    /// A low wall with a thin footprint.
+    Wall,
+    /// A narrow vertical pillar.
+    Pillar,
+}
+
 /// Draw and input requests produced by the editor.
 pub struct StudioFrame {
     /// Meshes and atlas changes for the whole native window.
@@ -105,6 +116,8 @@ pub struct StudioFrame {
     pub viewport: PixelRect,
     /// Toggles the grid when true.
     pub toggle_grid: bool,
+    /// Places a prop at the scene's frame boundary.
+    pub add_prop: Option<StudioProp>,
     /// Whether keyboard shortcuts should be routed to the UI.
     pub wants_keyboard: bool,
     /// Pointer shape while camera capture is inactive.
@@ -115,6 +128,9 @@ pub struct StudioFrame {
 pub trait StudioOverlay {
     /// Drops any retained graphics state after the native window is discarded.
     fn replace_surface(&mut self);
+
+    /// Notifies the editor of a successfully placed prop.
+    fn prop_added(&mut self, _entity: Entity) {}
 
     /// Draws the editor and applies validated edits at the frame boundary.
     fn frame(&mut self, input: StudioInput<'_>, world: &mut World) -> StudioFrame;

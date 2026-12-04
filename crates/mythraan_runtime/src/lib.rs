@@ -7,7 +7,7 @@ mod studio_input;
 
 pub use studio_input::{
     PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey, StudioModifiers,
-    StudioOverlay, UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio,
+    StudioOverlay, StudioProp, UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio,
     run_studio_layout_preview,
 };
 

@@ -25,7 +25,7 @@ use crate::{StudioEvent, StudioInput, StudioOverlay};
 
 use super::{
     events::{Events, Fps, cursor},
-    scene::{Mode, StudioName},
+    scene::{Mode, StudioName, StudioProps},
 };
 
 const SHADOW_DISTANCE: f64 = 16.0;
@@ -87,7 +87,8 @@ struct EditorWindow {
     events: Events,
     fps: Fps,
     started: Instant,
-    objects: Vec<(Entity, &'static str)>,
+    objects: Vec<(Entity, String)>,
+    props: StudioProps,
 }
 
 impl Active {
@@ -106,14 +107,14 @@ impl Active {
         } else if editor {
             attributes
                 .with_title("Mythraan Editor")
-                .with_inner_size(LogicalSize::new(960.0, 540.0))
-                .with_min_inner_size(LogicalSize::new(640.0, 360.0))
+                .with_inner_size(PhysicalSize::new(1440, 900))
+                .with_min_inner_size(LogicalSize::new(480.0, 270.0))
         } else {
             attributes
                 .with_title(match mode {
                     Mode::Studio(_) => "Mythraan Viewport",
                     Mode::Courtyard => "Mythraan Walkthrough",
-                    Mode::LayoutPreview => "Mythraan Layout Preview",
+                    Mode::Editor | Mode::LayoutPreview => "Mythraan Editor",
                 })
                 .with_inner_size(PhysicalSize::new(960, 540))
         };
@@ -134,12 +135,12 @@ impl Active {
                 .await?;
             match mode {
                 Mode::Studio(daylight) => scene.set_editor_daylight(daylight.direction())?,
-                Mode::LayoutPreview => {
+                Mode::Editor | Mode::LayoutPreview => {
                     scene.set_editor_daylight(super::scene::Daylight::Side.direction())?;
                 }
                 Mode::Courtyard => {}
             }
-            if matches!(mode, Mode::LayoutPreview) {
+            if matches!(mode, Mode::Editor | Mode::LayoutPreview) {
                 renderer.enable_scene_layout_preview(&mut scene).await?;
             } else if msaa4 {
                 renderer
@@ -153,7 +154,7 @@ impl Active {
         let editor = if editor {
             let mut objects: Vec<_> = world
                 .query::<&StudioName>()
-                .map(|(entity, name)| (entity, name.0))
+                .map(|(entity, name)| (entity, name.0.clone()))
                 .collect();
             objects.sort_unstable_by_key(|(entity, _)| entity.index());
             Some(EditorWindow {
@@ -162,6 +163,7 @@ impl Active {
                 fps: Fps::default(),
                 started: Instant::now(),
                 objects,
+                props: StudioProps::new(&world)?,
             })
         } else {
             None
@@ -212,6 +214,9 @@ impl Active {
         let outcome = if let (Some(editor), Some(overlay)) = (&mut self.editor, overlay) {
             let size = self.window.inner_size();
             self.world.advance_change_tick()?;
+            editor
+                .objects
+                .retain(|(entity, _)| self.world.is_alive(*entity));
             let frame = overlay.frame(
                 StudioInput {
                     extent: [size.width, size.height],
@@ -232,6 +237,15 @@ impl Active {
             }
             if frame.toggle_grid {
                 self.scene.toggle_editor_grid();
+            }
+            if let Some(prop) = frame.add_prop {
+                match editor.props.add(&mut self.world, prop) {
+                    Ok(object) => {
+                        overlay.prop_added(object.0);
+                        editor.objects.push(object);
+                    }
+                    Err(error) => eprintln!("could not add studio object: {error}"),
+                }
             }
             self.world.propagate_transforms()?;
             self.window.pre_present_notify();

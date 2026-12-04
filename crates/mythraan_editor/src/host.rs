@@ -1,5 +1,5 @@
 use mythraan_app::{App, Plugin};
-use mythraan_ecs::World;
+use mythraan_ecs::{Entity, World};
 use mythraan_reflect::RegisterTypeError;
 use mythraan_runtime::{
     PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey, StudioModifiers,
@@ -43,7 +43,13 @@ impl StudioOverlay for Host {
         self.modifiers = StudioModifiers::default();
     }
 
-    fn frame(&mut self, input: StudioInput<'_>, world: &mut World) -> StudioFrame {
+    fn prop_added(&mut self, entity: Entity) {
+        self.panels.select(entity);
+    }
+
+    fn frame(&mut self, mut input: StudioInput<'_>, world: &mut World) -> StudioFrame {
+        // Match the 1× reference shell at 1440px. Grow UI scale on larger HiDPI drawables.
+        input.scale = input.scale.min((input.extent[0] as f32 / 1440.0).max(1.0));
         if input
             .events
             .iter()
@@ -76,6 +82,7 @@ impl StudioOverlay for Host {
             ui,
             viewport,
             toggle_grid: frame.toggle_grid,
+            add_prop: frame.add_prop,
             wants_keyboard: context.egui_wants_keyboard_input(),
             cursor,
         }

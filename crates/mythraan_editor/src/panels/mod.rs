@@ -6,17 +6,24 @@ use egui::{
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
+use mythraan_runtime::StudioProp;
 
-use crate::TransformEdit;
+use crate::{
+    TransformEdit,
+    preview::{BOTTOM, Layout as WorkspaceLayout, TOP},
+};
 
 mod inspector;
 
-const CHROME: Color32 = Color32::from_rgb(24, 26, 28);
-const PANEL: Color32 = Color32::from_rgb(31, 34, 36);
-const BORDER: Color32 = Color32::from_rgb(55, 59, 61);
-const TEXT: Color32 = Color32::from_rgb(224, 227, 226);
-const MUTED: Color32 = Color32::from_rgb(155, 163, 162);
-const ACCENT: Color32 = Color32::from_rgb(116, 187, 169);
+const CHROME: Color32 = Color32::from_gray(0x15);
+const PANEL: Color32 = Color32::from_gray(0x1a);
+const BORDER: Color32 = Color32::from_gray(0x10);
+const FIELD: Color32 = Color32::from_gray(0x0d);
+const BUTTON: Color32 = Color32::from_gray(0x2a);
+const HOVER: Color32 = Color32::from_gray(0x35);
+const TEXT: Color32 = Color32::from_gray(0xd0);
+const MUTED: Color32 = Color32::from_gray(0x80);
+const ACCENT: Color32 = Color32::from_rgb(0x26, 0x80, 0xeb);
 
 /// The result of displaying the editor panels for one frame.
 pub(crate) struct PanelFrame {
@@ -26,6 +33,8 @@ pub(crate) struct PanelFrame {
     pub viewport: Rect,
     /// Whether the grid control was clicked.
     pub toggle_grid: bool,
+    /// Prop requested from the toolbar.
+    pub add_prop: Option<StudioProp>,
 }
 
 /// Scene panels, object selection, and transform inspector.
@@ -49,6 +58,10 @@ impl EditorPanels {
         })
     }
 
+    pub(crate) fn select(&mut self, entity: Entity) {
+        self.selected = Some(entity);
+    }
+
     pub(crate) fn reset_context(&mut self) {
         self.context = themed_context();
     }
@@ -63,7 +76,7 @@ impl EditorPanels {
         &mut self,
         input: egui::RawInput,
         world: &mut World,
-        objects: &[(Entity, &'static str)],
+        objects: &[(Entity, String)],
         fps: Option<f64>,
     ) -> PanelFrame {
         let editable = |entity| world.get::<Transform>(entity).is_some();
@@ -78,6 +91,7 @@ impl EditorPanels {
         }
         let mut viewport = Rect::NOTHING;
         let mut toggle_grid = false;
+        let mut add_prop = None;
         let mut pending = None;
         let chrome = |height| {
             Frame::new()
@@ -86,34 +100,55 @@ impl EditorPanels {
         };
         let panel = Frame::new().fill(PANEL).inner_margin(9);
         let output = self.context.run_ui(input, |ui| {
-            Panel::top("toolbar").frame(chrome(5)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Studio").size(14.0).strong());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        toggle_grid |= ui
-                            .add(Button::new(("Grid", RichText::new("G").color(MUTED))).small())
-                            .on_hover_text("Toggle the viewport grid")
-                            .clicked();
+            let size = ui.available_size();
+            let Some(layout) = WorkspaceLayout::new([size.x.round() as u32, size.y.round() as u32])
+            else {
+                return;
+            };
+            let left = layout.viewport.origin[0] as f32;
+            let right = size.x.round() - left - layout.viewport.size[0] as f32;
+            Panel::top("toolbar")
+                .exact_size(TOP as f32)
+                .frame(chrome(5))
+                .show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.menu_button("View", |ui| {
+                            if ui.button("Toggle Grid    G").clicked() {
+                                toggle_grid = true;
+                                ui.close();
+                            }
+                        });
+                        ui.separator();
+                        for (label, prop) in [
+                            ("Add Cube", StudioProp::Cube),
+                            ("Add Wall", StudioProp::Wall),
+                            ("Add Pillar", StudioProp::Pillar),
+                        ] {
+                            if ui.add_sized([80.0, 24.0], Button::new(label)).clicked() {
+                                add_prop = Some(prop);
+                            }
+                        }
                     });
                 });
-            });
-            Panel::bottom("status").frame(chrome(3)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Click viewport to look   ·   Esc to release")
-                            .small()
-                            .color(MUTED),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let fps =
-                            fps.map_or_else(|| "FPS …".to_owned(), |fps| format!("{fps:.0} FPS"));
-                        ui.label(RichText::new(fps).small().color(MUTED));
+            Panel::bottom("status")
+                .exact_size(BOTTOM as f32)
+                .frame(chrome(3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Click viewport to look   ·   Esc to release")
+                                .small()
+                                .color(MUTED),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let fps = fps
+                                .map_or_else(|| "FPS …".to_owned(), |fps| format!("{fps:.0} FPS"));
+                            ui.label(RichText::new(fps).small().color(MUTED));
+                        });
                     });
                 });
-            });
-            let width = ui.available_width();
             Panel::left("objects")
-                .exact_size((width * 0.18).clamp(120.0, 176.0))
+                .exact_size(left)
                 .resizable(false)
                 .frame(panel)
                 .show(ui, |ui| {
@@ -130,7 +165,8 @@ impl EditorPanels {
                     ui.separator();
                     ScrollArea::vertical().show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        for &(entity, label) in objects {
+                        for (entity, label) in objects {
+                            let entity = *entity;
                             let selected = self.selected == Some(entity);
                             let row = ui
                                 .push_id(entity, |ui| object_row(ui, label, selected))
@@ -142,7 +178,7 @@ impl EditorPanels {
                     });
                 });
             Panel::right("inspector")
-                .exact_size((width * 0.255).clamp(190.0, 248.0))
+                .exact_size(right)
                 .resizable(false)
                 .frame(panel)
                 .show(ui, |ui| {
@@ -157,7 +193,7 @@ impl EditorPanels {
                         return;
                     };
                     if let Some((_, name)) = objects.iter().find(|(object, _)| *object == entity) {
-                        ui.label(RichText::new(*name).size(15.0).strong());
+                        ui.label(RichText::new(name).size(15.0).strong());
                     }
                     if let Some(&transform) = world.get::<Transform>(entity) {
                         ui.add_space(8.0);
@@ -183,6 +219,7 @@ impl EditorPanels {
             output,
             viewport,
             toggle_grid,
+            add_prop,
         }
     }
 }
@@ -235,13 +272,17 @@ fn themed_context() -> egui::Context {
     context.style_mut_of(egui::Theme::Dark, |style| {
         style.spacing.item_spacing = vec2(5.0, 4.0);
         style.visuals.override_text_color = Some(TEXT);
-        style.visuals.extreme_bg_color = CHROME;
+        style.visuals.extreme_bg_color = FIELD;
+        style.visuals.panel_fill = PANEL;
         style.visuals.widgets.noninteractive.bg_stroke.color = BORDER;
-        style.visuals.selection.bg_fill = Color32::from_rgb(41, 65, 61);
+        style.visuals.selection.bg_fill = ACCENT.gamma_multiply(0.38);
         style.visuals.selection.stroke.color = ACCENT;
-        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(40, 44, 46);
-        style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(48, 56, 57);
-        style.visuals.widgets.active.bg_fill = Color32::from_rgb(46, 71, 65);
+        style.visuals.widgets.inactive.bg_fill = BUTTON;
+        style.visuals.widgets.hovered.bg_fill = HOVER;
+        style.visuals.widgets.active.bg_fill = BUTTON;
+        style.visuals.widgets.inactive.weak_bg_fill = BUTTON;
+        style.visuals.widgets.hovered.weak_bg_fill = HOVER;
+        style.visuals.widgets.active.weak_bg_fill = BUTTON;
         style.visuals.widgets.active.bg_stroke.color = ACCENT;
         for widget in [
             &mut style.visuals.widgets.inactive,
@@ -259,6 +300,67 @@ fn themed_context() -> egui::Context {
 mod tests {
     use super::*;
 
+    fn find_text(
+        shapes: &[egui::epaint::ClippedShape],
+        matches: impl Fn(&str, egui::Pos2) -> bool,
+    ) -> Option<egui::Pos2> {
+        fn visit(
+            shape: &egui::Shape,
+            matches: &impl Fn(&str, egui::Pos2) -> bool,
+        ) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if matches(text.galley.text(), text.pos) => {
+                    Some(text.pos + text.galley.rect.center().to_vec2())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| visit(shape, matches)),
+                _ => None,
+            }
+        }
+        shapes
+            .iter()
+            .find_map(|shape| visit(&shape.shape, &matches))
+    }
+
+    #[test]
+    fn toolbar_buttons_emit_each_prop_request() {
+        let mut world = World::new();
+        let mut editor = EditorPanels::new().unwrap();
+        let input = |events| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        for (label, expected) in [
+            ("Add Cube", StudioProp::Cube),
+            ("Add Wall", StudioProp::Wall),
+            ("Add Pillar", StudioProp::Pillar),
+        ] {
+            let frame = editor.show(input(vec![]), &mut world, &[], None);
+            let point = find_text(&frame.output.shapes, |text, _| text == label);
+            frame.output.drop_without_applying_deltas();
+            let point = point.unwrap();
+            let click = |pressed| egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            editor
+                .show(
+                    input(vec![egui::Event::PointerMoved(point), click(true)]),
+                    &mut world,
+                    &[],
+                    None,
+                )
+                .output
+                .drop_without_applying_deltas();
+            let result = editor.show(input(vec![click(false)]), &mut world, &[], None);
+            let prop = result.add_prop;
+            result.output.drop_without_applying_deltas();
+            assert_eq!(prop, Some(expected));
+        }
+    }
+
     #[test]
     fn panels_leave_a_viewport_and_clear_stale_selection() {
         let mut world = World::new();
@@ -272,7 +374,12 @@ mod tests {
             )),
             ..Default::default()
         };
-        let frame = editor.show(input.clone(), &mut world, &[(entity, "Block")], Some(60.0));
+        let frame = editor.show(
+            input.clone(),
+            &mut world,
+            &[(entity, "Block".to_owned())],
+            Some(60.0),
+        );
         assert!(frame.viewport.width() > 520.0 && frame.viewport.height() > 400.0);
         assert!(!frame.output.shapes.is_empty());
         frame.output.drop_without_applying_deltas();
@@ -284,7 +391,12 @@ mod tests {
             )),
             ..Default::default()
         };
-        let frame = editor.show(small, &mut world, &[(entity, "Block")], Some(60.0));
+        let frame = editor.show(
+            small,
+            &mut world,
+            &[(entity, "Block".to_owned())],
+            Some(60.0),
+        );
         assert!(frame.viewport.width() > 300.0 && frame.viewport.height() > 280.0);
         frame.output.drop_without_applying_deltas();
         assert!(world.despawn(entity));
@@ -304,7 +416,7 @@ mod tests {
             world.insert(entity, Transform::IDENTITY).unwrap();
         }
         let mut editor = EditorPanels::new().unwrap();
-        let objects = [(left, "Platform"), (right, "Pillar")];
+        let objects = [(left, "Platform".to_owned()), (right, "Pillar".to_owned())];
         let input = |events| egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -319,28 +431,6 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        fn find_text(
-            shapes: &[egui::epaint::ClippedShape],
-            matches: impl Fn(&str, egui::Pos2) -> bool,
-        ) -> Option<egui::Pos2> {
-            fn visit(
-                shape: &egui::Shape,
-                matches: &impl Fn(&str, egui::Pos2) -> bool,
-            ) -> Option<egui::Pos2> {
-                match shape {
-                    egui::Shape::Text(text) if matches(text.galley.text(), text.pos) => {
-                        Some(text.pos + text.galley.rect.center().to_vec2())
-                    }
-                    egui::Shape::Vec(shapes) => {
-                        shapes.iter().find_map(|shape| visit(shape, matches))
-                    }
-                    _ => None,
-                }
-            }
-            shapes
-                .iter()
-                .find_map(|shape| visit(&shape.shape, &matches))
-        }
         let initial = editor.show(input(vec![]), &mut world, &objects, None);
         let row = find_text(&initial.output.shapes, |text, _| text == "Pillar");
         initial.output.drop_without_applying_deltas();

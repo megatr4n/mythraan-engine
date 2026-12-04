@@ -22,7 +22,7 @@ pub(crate) fn launch_editor(
     let mode = if layout_preview {
         scene::Mode::LayoutPreview
     } else {
-        scene::Mode::Studio(scene::Daylight::Side)
+        scene::Mode::Editor
     };
     window::run(mode, false, Some(overlay))
 }

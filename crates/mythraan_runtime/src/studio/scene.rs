@@ -9,6 +9,8 @@ use mythraan_math::{
 };
 use mythraan_render::scene::{Material, MaterialRef, Mesh, MeshRef, SceneResources};
 
+use crate::StudioProp;
+
 const STUDIO_EYE: Vec3 = Vec3::new(6.0, 4.8, 9.0);
 const STUDIO_TARGET: Vec3 = Vec3::new(0.0, 1.4, 0.0);
 
@@ -16,6 +18,7 @@ const STUDIO_TARGET: Vec3 = Vec3::new(0.0, 1.4, 0.0);
 pub(super) enum Mode {
     Courtyard,
     Studio(Daylight),
+    Editor,
     LayoutPreview,
 }
 
@@ -26,9 +29,9 @@ impl Mode {
                 let (world, resources) = build()?;
                 (world, resources, camera())
             }
-            Self::Studio(_) | Self::LayoutPreview => {
+            Self::Studio(_) | Self::Editor | Self::LayoutPreview => {
                 let srgb = match self {
-                    Self::LayoutPreview => [0x9a; 3],
+                    Self::Editor | Self::LayoutPreview => [0x9a; 3],
                     _ => [213, 206, 194],
                 };
                 let (world, resources) = studio(srgb)?;
@@ -62,7 +65,62 @@ impl Daylight {
 }
 
 /// Label of a prop in the example studio.
-pub(super) struct StudioName(pub(super) &'static str);
+pub(super) struct StudioName(pub(super) String);
+
+pub(super) struct StudioProps {
+    mesh: MeshRef,
+    material: MaterialRef,
+    next: [u32; 3],
+    placed: u32,
+}
+
+impl StudioProps {
+    pub(super) fn new(world: &World) -> Result<Self, io::Error> {
+        let (_, (mesh, material)) = world
+            .query::<(&MeshRef, &MaterialRef)>()
+            .next()
+            .ok_or_else(|| io::Error::other("missing studio prop template"))?;
+        Ok(Self {
+            mesh: mesh.clone(),
+            material: material.clone(),
+            next: [1; 3],
+            placed: 0,
+        })
+    }
+
+    pub(super) fn add(
+        &mut self,
+        world: &mut World,
+        prop: StudioProp,
+    ) -> Result<(Entity, String), Box<dyn Error>> {
+        let (label, suffix, size) = match prop {
+            StudioProp::Cube => ("Cube", &mut self.next[0], Vec3::ONE),
+            StudioProp::Wall => ("Wall", &mut self.next[1], Vec3::new(1.8, 1.4, 0.3)),
+            StudioProp::Pillar => ("Pillar", &mut self.next[2], Vec3::new(0.55, 2.1, 0.55)),
+        };
+        let next = suffix
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("studio object names exhausted"))?;
+        let placed = self
+            .placed
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("studio object slots exhausted"))?;
+        let base = Vec3::new(
+            -3.3 + 2.2 * (self.placed % 4) as f32,
+            0.0,
+            3.3 + 2.2 * (self.placed / 4) as f32,
+        );
+        let name = format!("{label} {suffix}");
+        let entity = block(world, &self.mesh, &self.material, base, size)?;
+        if let Err(error) = world.insert(entity, StudioName(name.clone())) {
+            world.despawn(entity);
+            return Err(error.into());
+        }
+        *suffix = next;
+        self.placed = placed;
+        Ok((entity, name))
+    }
+}
 
 fn studio(srgb: [u8; 3]) -> Result<(World, SceneResources), Box<dyn Error>> {
     let mut resources = SceneResources::default();
@@ -78,7 +136,7 @@ fn studio(srgb: [u8; 3]) -> Result<(World, SceneResources), Box<dyn Error>> {
         ("Wall", 1.75, -1.45, Vec3::new(1.86, 1.17, 0.44)),
     ] {
         let entity = block(&mut world, &mesh, &neutral, Vec3::new(x, 0.0, z), size)?;
-        world.insert(entity, StudioName(name))?;
+        world.insert(entity, StudioName(name.to_owned()))?;
     }
     let crate_entity = block(
         &mut world,
@@ -87,7 +145,7 @@ fn studio(srgb: [u8; 3]) -> Result<(World, SceneResources), Box<dyn Error>> {
         Vec3::new(1.75, 0.0, 1.45),
         Vec3::new(0.94, 0.82, 0.92),
     )?;
-    world.insert(crate_entity, StudioName("Crate"))?;
+    world.insert(crate_entity, StudioName("Crate".to_owned()))?;
     world
         .get_mut::<Transform>(crate_entity)
         .ok_or_else(|| io::Error::other("missing studio crate transform"))?
@@ -236,23 +294,58 @@ fn block(
     size: Vec3,
 ) -> Result<Entity, Box<dyn Error>> {
     let entity = world.spawn()?;
-    world.insert(entity, mesh.clone())?;
-    world.insert(entity, material.clone())?;
-    world.insert(
-        entity,
-        Transform {
-            translation: base + Vec3::Y * (0.5 * size.y),
-            scale: size,
-            ..Transform::IDENTITY
-        },
-    )?;
-    Ok(entity)
+    let result = (|| -> Result<(), Box<dyn Error>> {
+        world.insert(entity, mesh.clone())?;
+        world.insert(entity, material.clone())?;
+        world.insert(
+            entity,
+            Transform {
+                translation: base + Vec3::Y * (0.5 * size.y),
+                scale: size,
+                ..Transform::IDENTITY
+            },
+        )?;
+        Ok(())
+    })();
+    if result.is_err() {
+        world.despawn(entity);
+    }
+    result.map(|()| entity)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use mythraan_math::transform::GlobalTransform;
+
+    #[test]
+    fn studio_commands_create_grounds_props_with_unique_live_names() {
+        let (mut world, resources, _) = Mode::Editor.setup().unwrap();
+        let mut props = StudioProps::new(&world).unwrap();
+        for (kind, name, scale) in [
+            (StudioProp::Cube, "Cube 1", Vec3::ONE),
+            (StudioProp::Wall, "Wall 1", Vec3::new(1.8, 1.4, 0.3)),
+            (StudioProp::Pillar, "Pillar 1", Vec3::new(0.55, 2.1, 0.55)),
+            (StudioProp::Cube, "Cube 2", Vec3::ONE),
+        ] {
+            let (entity, label) = props.add(&mut world, kind).unwrap();
+            assert_eq!(label, name);
+            assert_eq!(world.get::<StudioName>(entity).unwrap().0, name);
+            let transform = *world.get::<Transform>(entity).unwrap();
+            assert_eq!(transform.scale, scale);
+            assert_eq!(transform.translation.y, scale.y * 0.5);
+            let mesh = world.get::<MeshRef>(entity).unwrap();
+            let material = world.get::<MaterialRef>(entity).unwrap();
+            assert!(resources.mesh(mesh).is_some());
+            assert!(resources.material(material).is_some());
+            world.propagate_transforms().unwrap();
+            assert_eq!(
+                world.get::<GlobalTransform>(entity).unwrap().0,
+                transform.to_matrix()
+            );
+        }
+        assert_eq!(world.query::<&StudioName>().count(), 8);
+    }
 
     #[test]
     fn studio_lighting_presets_share_a_camera_and_have_the_expected_elevation() {
