@@ -178,10 +178,10 @@ impl EditorPanels {
                     Rect::from_min_size(pos2(x / scale, y / scale), vec2(width, height) / scale);
                 let response = ui.interact(rect, ui.scope_id().with("scene-pick"), Sense::CLICK);
                 if let Some(input) = interaction.take() {
-                    let (claimed, committed) =
-                        self.gizmo.update(ui, world, self.selected, input, rect);
-                    viewport_owns_input = claimed;
-                    self.scene_dirty |= committed;
+                    viewport_owns_input =
+                        self.gizmo
+                            .update(ui, world, self.selected, input, rect, &mut self.history);
+                    self.scene_dirty |= self.history.is_dirty();
                     if !viewport_owns_input
                         && input.click
                         && response.clicked_by(egui::PointerButton::Primary)

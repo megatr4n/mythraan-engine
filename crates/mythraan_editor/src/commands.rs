@@ -58,6 +58,29 @@ impl TransformEdit {
     }
 }
 
+pub(crate) fn record_transform(
+    history: &mut SceneHistory,
+    world: &mut World,
+    entity: Entity,
+    before: Transform,
+) {
+    let Some(&after) = world.get::<Transform>(entity) else {
+        return;
+    };
+    let Some(edit) = SceneEdit::transform(world, entity, before, after) else {
+        return;
+    };
+    if let Err(error) = history.record_applied(world, edit) {
+        TransformEdit {
+            entity,
+            before,
+            after,
+        }
+        .revert(world);
+        eprintln!("could not record transform: {error}");
+    }
+}
+
 /// Tracks the exact source and latest applied value of one flat studio prop.
 pub(crate) struct DragTransform {
     entity: Entity,

@@ -419,14 +419,12 @@ mod tests {
             view: None,
             primary_down: false,
         };
-        let mut world = World::new();
-        let entity = world.spawn().unwrap();
         let start = Transform {
             translation: Vec3::new(0.0, 1.0, -4.0),
             ..Transform::IDENTITY
         };
-        world.insert(entity, start).unwrap();
-        world.propagate_transforms().unwrap();
+        let (mut world, _resources) = studio_world_from_document(&studio_fixture(start)).unwrap();
+        let entity = world.query::<&Transform>().next().unwrap().0;
         let objects = [(entity, "Cube".to_owned())];
         let render = |host: &mut Host, world: &mut World, events: &[StudioEvent]| {
             host.frame(
@@ -517,6 +515,11 @@ mod tests {
                 StudioEvent::Key(StudioKey::Escape, true, false),
             ],
         );
+        assert_eq!(world.get::<Transform>(entity), Some(&committed));
+        assert!(host.panels.history.undo(&mut world).unwrap());
+        assert_eq!(world.get::<Transform>(entity), Some(&start));
+        assert!(!host.panels.history.can_undo());
+        assert!(host.panels.history.redo(&mut world).unwrap());
         assert_eq!(world.get::<Transform>(entity), Some(&committed));
     }
 

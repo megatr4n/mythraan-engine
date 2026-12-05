@@ -4,6 +4,8 @@ use mythraan_math::{glam::Vec2, transform::Transform};
 use mythraan_runtime::{StudioEvent, StudioKey, StudioView};
 
 use crate::{
+    SceneHistory,
+    commands::record_transform,
     rotation, scaling,
     translation::{self, Axis, HANDLE_LENGTH},
 };
@@ -90,15 +92,15 @@ impl Gizmo {
         selected: Option<Entity>,
         input: super::ViewportInput<'_>,
         rect: Rect,
-    ) -> (bool, bool) {
+        history: &mut SceneHistory,
+    ) -> bool {
         let mut claimed = self.drag.is_some();
-        let mut committed = false;
         if self
             .drag
             .as_ref()
             .is_some_and(|(drag, _)| !drag.matches(world, selected))
         {
-            self.drag = None;
+            self.cancel(world);
         }
         let scale = ui.ctx().pixels_per_point();
         let point = |pixel| Vec2::from_array(pixel) / scale;
@@ -145,11 +147,11 @@ impl Gizmo {
                     }
                 }
                 StudioEvent::Primary(pixel, false) => {
-                    if let Some((mut drag, before)) = self.drag.take() {
+                    if let Some((mut drag, before)) = self.drag.take()
+                        && let Some(entity) = selected
+                    {
                         drag.update(world, point(pixel));
-                        committed |= selected
-                            .and_then(|entity| world.get::<Transform>(entity))
-                            .is_some_and(|after| *after != before);
+                        record_transform(history, world, entity, before);
                     }
                 }
                 StudioEvent::Key(StudioKey::Escape, true, false)
@@ -159,7 +161,7 @@ impl Gizmo {
                 _ => {}
             }
         }
-        (claimed, committed)
+        claimed
     }
 
     pub(super) fn paint(
