@@ -269,6 +269,7 @@ fn egui_key(key: StudioKey) -> egui::Key {
         StudioKey::Up => Key::ArrowUp,
         StudioKey::Down => Key::ArrowDown,
         StudioKey::A => Key::A,
+        StudioKey::Z => Key::Z,
     }
 }
 

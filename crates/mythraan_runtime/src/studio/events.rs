@@ -156,6 +156,7 @@ fn key(key: &Key) -> Option<StudioKey> {
         Key::Named(NamedKey::ArrowUp) => StudioKey::Up,
         Key::Named(NamedKey::ArrowDown) => StudioKey::Down,
         Key::Character(letter) if letter.eq_ignore_ascii_case("a") => StudioKey::A,
+        Key::Character(letter) if letter.eq_ignore_ascii_case("z") => StudioKey::Z,
         _ => return None,
     })
 }
@@ -192,6 +193,16 @@ impl Fps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_letter_accepts_shifted_and_unshifted_input() {
+        for letter in ["z", "Z"] {
+            assert!(matches!(
+                key(&Key::Character(letter.into())),
+                Some(StudioKey::Z)
+            ));
+        }
+    }
 
     #[test]
     fn capture_respects_the_center_view_and_exclusive_edges() {

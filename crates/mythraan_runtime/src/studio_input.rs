@@ -44,6 +44,8 @@ pub enum StudioKey {
     Down,
     /// Select all with Command.
     A,
+    /// Undo with Command, or redo with Shift and Command.
+    Z,
 }
 
 /// Ordered input collected from the native editor window.
