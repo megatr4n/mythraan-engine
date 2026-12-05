@@ -83,11 +83,7 @@ impl SceneDocument {
     ///
     /// Returns the first unsupported version, invalid ID, or invalid transform.
     pub fn validate(&self) -> Result<(), SceneValidationError> {
-        if self.format_version != SCENE_FORMAT_VERSION {
-            return Err(SceneValidationError::UnsupportedVersion(
-                self.format_version,
-            ));
-        }
+        require_current_version(self.format_version)?;
         if self.next_local_id == 0 {
             return Err(SceneValidationError::ZeroNextId);
         }
@@ -111,6 +107,13 @@ impl SceneDocument {
         }
         Ok(())
     }
+}
+
+pub(super) fn require_current_version(version: u32) -> Result<(), SceneValidationError> {
+    if version != SCENE_FORMAT_VERSION {
+        return Err(SceneValidationError::UnsupportedVersion(version));
+    }
+    Ok(())
 }
 
 /// An invalid version or value in a source scene document.

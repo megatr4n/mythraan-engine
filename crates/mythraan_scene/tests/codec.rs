@@ -80,3 +80,36 @@ fn rejects_invalid_values_on_load_and_after_reflected_edits_on_save() {
         Err(SceneCodecError::Invalid(SceneValidationError::ZeroNextId))
     ));
 }
+
+#[test]
+fn reports_unsupported_versions_even_when_the_scene_body_changes() {
+    let old = b"(format_version: 0, next_local_id: 1, objects: [])";
+    let future = br#"(
+        nodes: [(stable_key: "future", props: [Position(5.0, 8.0, 11.0)])],
+        format_version: 2,
+    )"#;
+    for (bytes, expected) in [(old.as_slice(), 0), (future.as_slice(), 2)] {
+        assert!(
+            matches!(SceneDocument::from_ron(bytes), Err(SceneCodecError::Invalid(SceneValidationError::UnsupportedVersion(version))) if version == expected)
+        );
+    }
+}
+
+#[test]
+fn reports_parse_errors_for_missing_version_unknown_fields_and_damaged_ron() {
+    for source in [
+        "(next_local_id: 1, objects: [])",
+        "(format_version: 1, format_version: 2, next_local_id: 1, objects: [])",
+        "(format_version: 1, next_local_id: 1, objects: [], obects: [])",
+        "(format_version: 2, next_local_id: 1, objects: [",
+        "(format_version: 1, next_local_id: 1, objects: []) trailing",
+    ] {
+        assert!(
+            matches!(
+                SceneDocument::from_ron(source.as_bytes()),
+                Err(SceneCodecError::Parse(_))
+            ),
+            "{source}"
+        );
+    }
+}

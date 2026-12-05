@@ -2,7 +2,7 @@ use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{SCENE_FORMAT_VERSION, SceneDocument, SceneObject, SceneValidationError};
+use crate::{SceneDocument, SceneObject, SceneValidationError, document::require_current_version};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -10,6 +10,11 @@ struct SceneFile<Objects> {
     format_version: u32,
     next_local_id: u64,
     objects: Objects,
+}
+
+#[derive(Deserialize)]
+struct SceneHeader {
+    format_version: u32,
 }
 
 impl SceneDocument {
@@ -21,11 +26,14 @@ impl SceneDocument {
     ///
     /// Returns an error for malformed RON, an unsupported version, or invalid scene data.
     pub fn from_ron(bytes: &[u8]) -> Result<Self, SceneCodecError> {
-        let file: SceneFile<Vec<SceneObject>> = ron::de::from_bytes(bytes)
-            .map_err(|source| SceneCodecError::Parse(Box::new(source)))?;
-        if file.format_version != SCENE_FORMAT_VERSION {
-            return Err(SceneValidationError::UnsupportedVersion(file.format_version).into());
-        }
+        let file: SceneFile<Vec<SceneObject>> = ron::de::from_bytes(bytes).or_else(|source| {
+            // A different version may have a different body. Recover only its declared version.
+            if let Ok(header) = ron::de::from_bytes::<SceneHeader>(bytes) {
+                require_current_version(header.format_version)?;
+            }
+            Err(SceneCodecError::Parse(Box::new(source)))
+        })?;
+        require_current_version(file.format_version)?;
         Ok(Self::new(file.next_local_id, file.objects)?)
     }
 
