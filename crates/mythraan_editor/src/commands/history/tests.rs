@@ -102,3 +102,30 @@ fn history_replays_add_move_and_delete_after_another_entity_reuses_the_slot() {
     assert_eq!(world.get::<Transform>(*untouched), Some(&before));
     assert!(world.is_alive(unrelated));
 }
+
+#[test]
+fn history_truncates_redo_without_reusing_the_saved_revision() {
+    let (mut world, _resources) = studio_world_from_document(&document(&[1])).unwrap();
+    let entity = world.query::<&Transform>().next().unwrap().0;
+    let mut history = SceneHistory::default();
+    let before = Transform::IDENTITY;
+    let saved = Transform {
+        translation: Vec3::X,
+        ..before
+    };
+    let branch = Transform {
+        translation: Vec3::Z,
+        ..before
+    };
+    let first = SceneEdit::transform(&world, entity, before, saved).unwrap();
+    history.execute(&mut world, first).unwrap();
+    history.mark_saved();
+    assert!(history.undo(&mut world).unwrap());
+    assert!(history.can_redo());
+    let second = SceneEdit::transform(&world, entity, before, branch).unwrap();
+    history.execute(&mut world, second).unwrap();
+    assert!(history.is_dirty());
+    assert!(!history.can_redo());
+    assert!(!history.redo(&mut world).unwrap());
+    assert_eq!(world.get::<Transform>(entity), Some(&branch));
+}
