@@ -9,7 +9,7 @@ use mythraan_math::{
 };
 use mythraan_render::scene::{Material, MaterialRef, Mesh, MeshRef, SceneResources};
 
-use crate::StudioProp;
+use crate::{StudioProp, studio_edit::StudioName};
 
 const STUDIO_EYE: Vec3 = Vec3::new(6.0, 4.8, 9.0);
 const STUDIO_TARGET: Vec3 = Vec3::new(0.0, 1.4, 0.0);
@@ -63,9 +63,6 @@ impl Daylight {
         (forward * ahead + right * side) * spread + Vec3::Y * rise
     }
 }
-
-/// Label of a prop in the example studio.
-pub(super) struct StudioName(pub(super) String);
 
 pub(super) struct StudioProps {
     mesh: MeshRef,

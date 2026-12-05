@@ -3,7 +3,10 @@
 //! Application runtime for Mythraan programs.
 
 mod frame_stats;
+mod studio_edit;
 mod studio_input;
+
+pub use studio_edit::DeleteStudioProp;
 
 pub use studio_input::{
     PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey, StudioModifiers,

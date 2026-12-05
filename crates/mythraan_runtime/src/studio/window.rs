@@ -21,11 +21,11 @@ use winit::{
     window::{CursorGrabMode, Window, WindowId},
 };
 
-use crate::{StudioInput, StudioOverlay, StudioView};
+use crate::{StudioInput, StudioOverlay, StudioView, studio_edit::StudioName};
 
 use super::{
     events::{Events, Fps, cursor},
-    scene::{Mode, StudioName, StudioProps},
+    scene::{Mode, StudioProps},
 };
 
 const SHADOW_DISTANCE: f64 = 16.0;

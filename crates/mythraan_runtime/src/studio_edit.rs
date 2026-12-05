@@ -1,0 +1,171 @@
+use mythraan_ecs::{CommandBuffer, Entity, World};
+use mythraan_math::transform::Transform;
+use mythraan_render::scene::{MaterialRef, MeshRef};
+
+/// Label of a prop in the example studio.
+pub(crate) struct StudioName(pub(crate) String);
+
+/// A reversible deletion of one flat, named studio prop.
+///
+/// Apply or revert at a frame boundary on the world that issued the entity.
+/// Reverting restores the prop under a fresh entity generation.
+pub struct DeleteStudioProp {
+    live: Option<Entity>,
+    name: String,
+    transform: Transform,
+    mesh: MeshRef,
+    material: MaterialRef,
+}
+
+impl DeleteStudioProp {
+    /// Captures a live studio prop with no hierarchy links.
+    #[must_use]
+    pub fn new(world: &World, entity: Entity) -> Option<Self> {
+        if world.parent(entity).is_some() || world.children(entity).is_some() {
+            return None;
+        }
+        Some(Self {
+            live: Some(entity),
+            name: world.get::<StudioName>(entity)?.0.clone(),
+            transform: *world.get::<Transform>(entity)?,
+            mesh: world.get::<MeshRef>(entity)?.clone(),
+            material: world.get::<MaterialRef>(entity)?.clone(),
+        })
+    }
+
+    /// Deletes the captured entity generation after checking that it is still a flat prop.
+    pub fn apply(&mut self, world: &mut World) -> bool {
+        let Some(entity) = self.live else {
+            return false;
+        };
+        if world.get::<Transform>(entity) != Some(&self.transform)
+            || world.get::<StudioName>(entity).map(|name| name.0.as_str())
+                != Some(self.name.as_str())
+            || world.parent(entity).is_some()
+            || world.children(entity).is_some()
+        {
+            return false;
+        }
+        let Some(mesh) = world.get::<MeshRef>(entity).cloned() else {
+            return false;
+        };
+        let Some(material) = world.get::<MaterialRef>(entity).cloned() else {
+            return false;
+        };
+        let mut commands = CommandBuffer::new();
+        commands.despawn(entity);
+        let report = commands.flush(world);
+        if !report.failures().is_empty() || world.is_alive(entity) {
+            return false;
+        }
+        self.live = None;
+        self.mesh = mesh;
+        self.material = material;
+        true
+    }
+
+    /// Re-creates a deleted prop and returns the new live entity handle.
+    pub fn revert(&mut self, world: &mut World) -> Option<Entity> {
+        if self.live.is_some() {
+            return None;
+        }
+        let mut commands = CommandBuffer::new();
+        let prop = commands.spawn();
+        commands.insert(&prop, StudioName(self.name.clone()));
+        commands.insert(&prop, self.transform);
+        commands.insert(&prop, self.mesh.clone());
+        commands.insert(&prop, self.material.clone());
+        let report = commands.flush(world);
+        let entity = report.resolve(&prop)?;
+        if !report.failures().is_empty() {
+            world.despawn(entity);
+            return None;
+        }
+        self.live = Some(entity);
+        Some(entity)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mythraan_math::{glam::Vec3, transform::GlobalTransform};
+    use mythraan_render::scene::{Material, Mesh, SceneResources};
+
+    fn fixture() -> (World, Entity, SceneResources) {
+        let mut scene = SceneResources::default();
+        let mesh = scene.insert_mesh(Mesh::unit_cube());
+        let material = scene.insert_material(Material {
+            base: [0.4, 0.6, 0.9, 1.0],
+        });
+        let mut world = World::new();
+        let entity = world.spawn().unwrap();
+        world.insert(entity, StudioName("Wall".to_owned())).unwrap();
+        world.insert(entity, mesh).unwrap();
+        world.insert(entity, material).unwrap();
+        world
+            .insert(
+                entity,
+                Transform {
+                    translation: Vec3::Y,
+                    ..Transform::IDENTITY
+                },
+            )
+            .unwrap();
+        (world, entity, scene)
+    }
+
+    #[test]
+    fn delete_revert_and_redo_retain_the_prop_and_refresh_its_generation() {
+        let (mut world, entity, scene) = fixture();
+        let mut edit = DeleteStudioProp::new(&world, entity).unwrap();
+        assert!(edit.revert(&mut world).is_none());
+        assert!(edit.apply(&mut world));
+        assert!(!world.is_alive(entity));
+        assert!(!edit.apply(&mut world));
+        let restored = edit.revert(&mut world).unwrap();
+        assert_eq!(restored.index(), entity.index());
+        assert_ne!(restored.generation(), entity.generation());
+        assert_eq!(world.get::<StudioName>(restored).unwrap().0, "Wall");
+        assert!(
+            scene
+                .mesh(world.get::<MeshRef>(restored).unwrap())
+                .is_some()
+        );
+        assert_eq!(
+            scene
+                .material(world.get::<MaterialRef>(restored).unwrap())
+                .unwrap()
+                .base,
+            [0.4, 0.6, 0.9, 1.0]
+        );
+        world.propagate_transforms().unwrap();
+        assert_eq!(
+            world
+                .get::<GlobalTransform>(restored)
+                .unwrap()
+                .0
+                .transform_point3(Vec3::ZERO),
+            Vec3::Y
+        );
+        assert!(edit.apply(&mut world));
+        assert!(!world.is_alive(restored));
+    }
+
+    #[test]
+    fn stale_or_parented_target_cannot_delete_a_replacement_or_descendant() {
+        let (mut world, entity, _) = fixture();
+        let mut edit = DeleteStudioProp::new(&world, entity).unwrap();
+        let child = world.spawn().unwrap();
+        world.set_parent(child, Some(entity)).unwrap();
+        assert!(DeleteStudioProp::new(&world, entity).is_none());
+        assert!(!edit.apply(&mut world));
+        assert!(world.is_alive(child));
+        world.set_parent(child, None).unwrap();
+        assert!(world.despawn(entity));
+        let other = world.spawn().unwrap();
+        assert_eq!(other.index(), entity.index());
+        assert!(!edit.apply(&mut world));
+        assert!(world.is_alive(other));
+    }
+}
