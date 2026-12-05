@@ -146,6 +146,16 @@ pub trait StudioOverlay {
     /// Notifies the editor of a successfully placed prop.
     fn prop_added(&mut self, _entity: Entity) {}
 
+    /// Returns whether a native close request can exit immediately.
+    fn close_requested(&mut self) -> bool {
+        true
+    }
+
+    /// Returns whether a deferred close has been approved by the overlay.
+    fn should_close(&self) -> bool {
+        false
+    }
+
     /// Takes a pending document operation before the next frame's edits and draw.
     fn take_scene_request(&mut self) -> Option<StudioSceneRequest> {
         None

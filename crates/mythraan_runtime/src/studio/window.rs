@@ -411,6 +411,15 @@ impl ApplicationHandler for App {
         active.route_editor_event(&event);
         let result = match event {
             WindowEvent::CloseRequested => {
+                if let Some(overlay) = &mut self.overlay
+                    && !overlay.close_requested()
+                {
+                    if active.window.is_minimized() == Some(true) {
+                        active.window.set_minimized(false);
+                    }
+                    active.window.request_redraw();
+                    return;
+                }
                 event_loop.exit();
                 return;
             }
@@ -478,6 +487,12 @@ impl ApplicationHandler for App {
         };
         if let Err(error) = result {
             self.error = Some(error);
+            event_loop.exit();
+        } else if self
+            .overlay
+            .as_deref()
+            .is_some_and(StudioOverlay::should_close)
+        {
             event_loop.exit();
         }
     }
