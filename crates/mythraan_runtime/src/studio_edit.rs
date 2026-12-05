@@ -18,6 +18,10 @@ pub(crate) struct StudioId {
 /// Reverting restores the prop under a fresh entity generation.
 pub struct DeleteStudioProp {
     live: Option<Entity>,
+    prop: PropState,
+}
+
+struct PropState {
     name: String,
     id: Option<StudioId>,
     transform: Transform,
@@ -29,16 +33,9 @@ impl DeleteStudioProp {
     /// Captures a live studio prop with no hierarchy links.
     #[must_use]
     pub fn new(world: &World, entity: Entity) -> Option<Self> {
-        if world.parent(entity).is_some() || world.children(entity).is_some() {
-            return None;
-        }
         Some(Self {
             live: Some(entity),
-            name: world.get::<StudioName>(entity)?.0.clone(),
-            id: world.get::<StudioId>(entity).copied(),
-            transform: *world.get::<Transform>(entity)?,
-            mesh: world.get::<MeshRef>(entity)?.clone(),
-            material: world.get::<MaterialRef>(entity)?.clone(),
+            prop: PropState::capture(world, entity)?,
         })
     }
 
@@ -47,12 +44,48 @@ impl DeleteStudioProp {
         let Some(entity) = self.live else {
             return false;
         };
-        if world.get::<Transform>(entity) != Some(&self.transform)
-            || world.get::<StudioName>(entity).map(|name| name.0.as_str())
-                != Some(self.name.as_str())
-            || world.parent(entity).is_some()
-            || world.children(entity).is_some()
-        {
+        if !self.prop.remove(world, entity) {
+            return false;
+        }
+        self.live = None;
+        true
+    }
+
+    /// Re-creates a deleted prop and returns the new live entity handle.
+    pub fn revert(&mut self, world: &mut World) -> Option<Entity> {
+        if self.live.is_some() {
+            return None;
+        }
+        let entity = self.prop.spawn(world)?;
+        self.live = Some(entity);
+        Some(entity)
+    }
+}
+
+impl PropState {
+    fn capture(world: &World, entity: Entity) -> Option<Self> {
+        if world.parent(entity).is_some() || world.children(entity).is_some() {
+            return None;
+        }
+        Some(Self {
+            name: world.get::<StudioName>(entity)?.0.clone(),
+            id: world.get::<StudioId>(entity).copied(),
+            transform: *world.get::<Transform>(entity)?,
+            mesh: world.get::<MeshRef>(entity)?.clone(),
+            material: world.get::<MaterialRef>(entity)?.clone(),
+        })
+    }
+
+    fn matches(&self, world: &World, entity: Entity) -> bool {
+        world.get::<Transform>(entity) == Some(&self.transform)
+            && world.get::<StudioName>(entity).map(|name| name.0.as_str())
+                == Some(self.name.as_str())
+            && world.parent(entity).is_none()
+            && world.children(entity).is_none()
+    }
+
+    fn remove(&mut self, world: &mut World, entity: Entity) -> bool {
+        if !self.matches(world, entity) {
             return false;
         }
         let Some(mesh) = world.get::<MeshRef>(entity).cloned() else {
@@ -67,17 +100,12 @@ impl DeleteStudioProp {
         if !report.failures().is_empty() || world.is_alive(entity) {
             return false;
         }
-        self.live = None;
         self.mesh = mesh;
         self.material = material;
         true
     }
 
-    /// Re-creates a deleted prop and returns the new live entity handle.
-    pub fn revert(&mut self, world: &mut World) -> Option<Entity> {
-        if self.live.is_some() {
-            return None;
-        }
+    fn spawn(&self, world: &mut World) -> Option<Entity> {
         let mut commands = CommandBuffer::new();
         let prop = commands.spawn();
         commands.insert(&prop, StudioName(self.name.clone()));
@@ -93,7 +121,6 @@ impl DeleteStudioProp {
             world.despawn(entity);
             return None;
         }
-        self.live = Some(entity);
         Some(entity)
     }
 }
