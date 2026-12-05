@@ -1,7 +1,7 @@
 use mythraan_ecs::{Entity, World};
 use mythraan_math::{
     aabb::Aabb,
-    glam::{Vec2, Vec3},
+    glam::{Mat4, Vec2, Vec3, Vec4},
     ray::Ray,
     transform::{GlobalTransform, Transform},
 };
@@ -86,6 +86,53 @@ fn prop_hit(ray: Ray, model: GlobalTransform) -> Option<f32> {
     )
     .min_element();
     (exit.is_finite() && exit >= 0.0).then_some(exit)
+}
+
+/// Projects the box edges, clipping in homogeneous space before dividing by W.
+pub(super) fn outline(view: StudioView, model: Mat4) -> impl Iterator<Item = [Vec2; 2]> {
+    let transform = view.projection * view.camera.view() * model;
+    let corners: [Vec4; 8] = std::array::from_fn(|index| {
+        let side = |axis: usize| if index & (1 << axis) == 0 { -0.5 } else { 0.5 };
+        transform * Vec4::new(side(0), side(1), side(2), 1.0)
+    });
+    let size = Vec2::from_array(view.viewport.size.map(|value| value as f32));
+    let origin = Vec2::from_array(view.viewport.origin.map(|value| value as f32));
+    (0..8).flat_map(move |index| {
+        (0..3).filter_map(move |axis| {
+            let other = index ^ (1 << axis);
+            if index >= other {
+                return None;
+            }
+            let edge = clip([corners[index], corners[other]])?;
+            Some(edge.map(|point| {
+                let ndc = Vec2::new(point.x, -point.y) / point.w;
+                origin + (ndc + Vec2::ONE) * 0.5 * size
+            }))
+        })
+    })
+}
+
+fn clip(mut edge: [Vec4; 2]) -> Option<[Vec4; 2]> {
+    if edge.iter().any(|point| !point.is_finite()) {
+        return None;
+    }
+    for plane in [
+        (|p: Vec4| p.w - p.z) as fn(Vec4) -> f32,
+        |p| p.w + p.x,
+        |p| p.w - p.x,
+        |p| p.w + p.y,
+        |p| p.w - p.y,
+    ] {
+        let [a, b] = edge.map(plane);
+        match (a < 0.0, b < 0.0) {
+            (true, true) => return None,
+            (outside_a, outside_b) if outside_a != outside_b => {
+                edge[usize::from(outside_b)] = edge[0].lerp(edge[1], a / (a - b));
+            }
+            _ => {}
+        }
+    }
+    edge.iter().all(|point| point.w > 0.0).then_some(edge)
 }
 
 #[cfg(test)]
@@ -180,5 +227,22 @@ mod tests {
             pick(view, pixel, &world, &[(fresh, String::new())]),
             Some(fresh)
         );
+    }
+
+    #[test]
+    fn box_edges_are_clipped_before_projection() {
+        let view = view(Vec3::ZERO, Vec3::NEG_Z);
+        assert_eq!(
+            outline(view, Mat4::from_translation(Vec3::NEG_Z * 3.0)).count(),
+            12
+        );
+        assert_eq!(outline(view, Mat4::from_translation(Vec3::Z)).count(), 0);
+        let cut: Vec<_> =
+            outline(view, Mat4::from_translation(Vec3::new(0.35, 0.0, -0.4))).collect();
+        assert!(!cut.is_empty());
+        for point in cut.into_iter().flatten() {
+            assert!((100.999..=501.001).contains(&point.x), "{point:?}");
+            assert!((52.999..=253.001).contains(&point.y), "{point:?}");
+        }
     }
 }

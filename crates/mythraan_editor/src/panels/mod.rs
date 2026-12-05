@@ -3,7 +3,10 @@ use egui::{
     Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, WidgetInfo, pos2, vec2,
 };
 use mythraan_ecs::{Entity, World};
-use mythraan_math::{glam::Vec2, transform::Transform};
+use mythraan_math::{
+    glam::Vec2,
+    transform::{GlobalTransform, Transform},
+};
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
 use mythraan_runtime::{StudioProp, StudioView};
 
@@ -210,6 +213,20 @@ impl EditorPanels {
                     });
                 });
             viewport = ui.available_rect_before_wrap();
+            if let Some((view, _)) = presented
+                && let Some(model) = self
+                    .selected
+                    .and_then(|entity| world.get::<GlobalTransform>(entity))
+            {
+                let painter = ui.painter().with_clip_rect(viewport);
+                let scale = ui.ctx().pixels_per_point();
+                for edge in picking::outline(view, model.0) {
+                    painter.line_segment(
+                        edge.map(|point| pos2(point.x / scale, point.y / scale)),
+                        Stroke::new(1.25, ACCENT),
+                    );
+                }
+            }
             paint_viewport_badge(ui, viewport, Align2::LEFT_TOP, VIEWPORT_HINT.to_owned());
             paint_frame_status(ui, viewport, objects.len(), fps);
         });
@@ -801,6 +818,14 @@ mod tests {
         let inspector = find_text(&picked.output.shapes, |text, point| {
             text == "Pillar" && point.y > heading.y
         });
+        let outlined = |frame: &PanelFrame| {
+            frame.output.shapes.iter().any(|clipped| {
+                clipped.clip_rect == frame.viewport
+                    && matches!(&clipped.shape,
+                    egui::Shape::LineSegment { stroke, .. } if stroke.color == ACCENT)
+            })
+        };
+        assert!(outlined(&picked));
         picked.output.drop_without_applying_deltas();
         assert_eq!(editor.selected, Some(pillar));
         assert!(inspector.is_some());
@@ -813,9 +838,9 @@ mod tests {
         run(&mut editor, &mut world, vec![], Some((view, false)))
             .output
             .drop_without_applying_deltas();
-        click(&mut editor, &mut world, empty, Some(view))
-            .output
-            .drop_without_applying_deltas();
+        let cleared = click(&mut editor, &mut world, empty, Some(view));
+        assert!(!outlined(&cleared));
+        cleared.output.drop_without_applying_deltas();
         assert_eq!(editor.selected, None);
     }
 
