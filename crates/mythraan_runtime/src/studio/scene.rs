@@ -3,13 +3,15 @@ use std::{error::Error, io};
 use mythraan_ecs::{Entity, QueryMut, Res, Schedule, SystemAccess, World};
 use mythraan_math::{
     camera::Camera,
-    color::Color,
     glam::{Quat, Vec2, Vec3},
     transform::Transform,
 };
 use mythraan_render::scene::{Material, MaterialRef, Mesh, MeshRef, SceneResources};
 
-use crate::studio_edit::StudioName;
+use crate::{
+    studio_edit::StudioName,
+    studio_scene::{EDITOR_STUDIO_SRGB, studio_catalog},
+};
 
 const STUDIO_EYE: Vec3 = Vec3::new(6.0, 4.8, 9.0);
 const STUDIO_TARGET: Vec3 = Vec3::new(0.0, 1.4, 0.0);
@@ -31,7 +33,7 @@ impl Mode {
             }
             Self::Studio(_) | Self::Editor | Self::LayoutPreview => {
                 let srgb = match self {
-                    Self::Editor | Self::LayoutPreview => [0x9a; 3],
+                    Self::Editor | Self::LayoutPreview => EDITOR_STUDIO_SRGB,
                     _ => [213, 206, 194],
                 };
                 let (world, resources) = studio(srgb)?;
@@ -65,12 +67,7 @@ impl Daylight {
 }
 
 fn studio(srgb: [u8; 3]) -> Result<(World, SceneResources), Box<dyn Error>> {
-    let mut resources = SceneResources::default();
-    let mesh = resources.insert_mesh(Mesh::unit_cube());
-    let [r, g, b] = srgb.map(|byte| f32::from(byte) / 255.0);
-    let neutral = resources.insert_material(Material {
-        base: Color::from_srgba([r, g, b, 1.0]).to_linear_rgba(),
-    });
+    let (resources, mesh, neutral) = studio_catalog(srgb);
     let mut world = World::new();
     for (name, x, z, size) in [
         ("Platform", -2.7, 1.8, Vec3::new(1.90, 0.24, 1.22)),

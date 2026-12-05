@@ -1,7 +1,14 @@
 use mythraan_core::asset_id::AssetId;
-use mythraan_ecs::{EntityAllocError, WorldInsertError};
+use mythraan_ecs::{EntityAllocError, World, WorldInsertError};
+use mythraan_math::{color::Color, transform::Transform};
+use mythraan_render::scene::{Material, MaterialRef, Mesh, MeshRef, SceneResources};
 use mythraan_scene::{SceneDocument, SceneValidationError};
 use thiserror::Error;
+
+use crate::{
+    studio_edit::{StudioId, StudioName},
+    studio_target::identify_scene,
+};
 
 /// Asset identifier for the built-in studio cube, including its scaled prop templates.
 pub const STUDIO_CUBE_MESH_ID: AssetId = AssetId::from_bytes([
@@ -70,4 +77,117 @@ pub enum StudioSceneError {
     /// A component could not be installed or its transform propagated.
     #[error(transparent)]
     Insert(#[from] WorldInsertError),
+}
+
+pub(crate) const EDITOR_STUDIO_SRGB: [u8; 3] = [0x9a; 3];
+
+/// Builds the authored studio scene and its CPU asset catalog without opening a window.
+///
+/// Keep the returned catalog alive while using the world. Its handles belong to
+/// this catalog and the world's studio targets belong to this scene.
+///
+/// # Errors
+///
+/// Returns an error if the document is invalid, an asset is unknown, or an
+/// entity, component, or derived transform cannot be created.
+pub fn studio_world_from_document(
+    document: &SceneDocument,
+) -> Result<(World, SceneResources), StudioSceneError> {
+    let (resources, mesh, material) = studio_catalog(EDITOR_STUDIO_SRGB);
+    let world = build_studio_world(document, &mesh, &material)?;
+    Ok((world, resources))
+}
+
+pub(crate) fn studio_catalog(srgb: [u8; 3]) -> (SceneResources, MeshRef, MaterialRef) {
+    let mut resources = SceneResources::default();
+    let mesh = resources.insert_mesh(Mesh::unit_cube());
+    let [r, g, b] = srgb.map(|byte| f32::from(byte) / 255.0);
+    let material = resources.insert_material(Material {
+        base: Color::from_srgba([r, g, b, 1.0]).to_linear_rgba(),
+    });
+    (resources, mesh, material)
+}
+
+pub(crate) fn build_studio_world(
+    document: &SceneDocument,
+    mesh: &MeshRef,
+    material: &MaterialRef,
+) -> Result<World, StudioSceneError> {
+    document.validate()?;
+    for object in document.objects() {
+        if object.mesh != STUDIO_CUBE_MESH_ID {
+            return Err(StudioSceneError::UnknownMesh {
+                id: object.id,
+                asset: object.mesh,
+            });
+        }
+        if object.material != STUDIO_NEUTRAL_MATERIAL_ID {
+            return Err(StudioSceneError::UnknownMaterial {
+                id: object.id,
+                asset: object.material,
+            });
+        }
+    }
+    let mut world = World::new();
+    for (order, object) in document.objects().iter().enumerate() {
+        let transform = Transform::try_from(object.transform).map_err(|source| {
+            SceneValidationError::InvalidTransform {
+                id: object.id,
+                source,
+            }
+        })?;
+        let entity = world.spawn()?;
+        world.insert(
+            entity,
+            StudioId {
+                local: object.id,
+                order: order as u64,
+            },
+        )?;
+        world.insert(entity, StudioName(object.name.clone()))?;
+        world.insert(entity, transform)?;
+        world.insert(entity, mesh.clone())?;
+        world.insert(entity, material.clone())?;
+    }
+    world.propagate_transforms()?;
+    identify_scene(&mut world);
+    Ok(world)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::StudioTarget;
+    use mythraan_math::transform::GlobalTransform;
+    use mythraan_scene::SceneObject;
+
+    #[test]
+    fn history_headless_world_resolves_studio_props_with_assets() {
+        let document = SceneDocument::new(
+            9,
+            vec![SceneObject {
+                id: 8,
+                name: "Cube".to_owned(),
+                transform: Transform::IDENTITY.into(),
+                mesh: STUDIO_CUBE_MESH_ID,
+                material: STUDIO_NEUTRAL_MATERIAL_ID,
+            }],
+        )
+        .unwrap();
+        let (world, resources) = studio_world_from_document(&document).unwrap();
+        let (entity, transform) = world.query::<&GlobalTransform>().next().unwrap();
+        assert_eq!(transform.0, Transform::IDENTITY.to_matrix());
+        let target = StudioTarget::capture(&world, entity).unwrap();
+        assert_eq!(target.resolve(&world), Some(entity));
+        assert!(
+            resources
+                .mesh(world.get::<MeshRef>(entity).unwrap())
+                .is_some()
+        );
+        assert!(
+            resources
+                .material(world.get::<MaterialRef>(entity).unwrap())
+                .is_some()
+        );
+    }
 }
