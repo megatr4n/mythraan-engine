@@ -10,7 +10,10 @@ use mythraan_runtime::{
     UiMesh, UiTextureUpdate, UiVertex, run_studio,
 };
 
-use crate::panels::{EditorPanels, ViewportInput};
+use crate::{
+    SceneEdit,
+    panels::{EditorPanels, ViewportInput},
+};
 
 /// Registers the studio editor and its reflected inspector.
 pub struct EditorPlugin;
@@ -62,7 +65,12 @@ impl StudioOverlay for Host {
         self.presented_view(None);
     }
 
-    fn prop_added(&mut self, entity: Entity) {
+    fn prop_placed(&mut self, world: &World, entity: Entity) {
+        if let Some(edit) = SceneEdit::added(world, entity)
+            && let Err(error) = self.panels.history.record_applied(world, edit)
+        {
+            eprintln!("could not record added prop: {error}");
+        }
         self.panels.select(entity);
         self.panels.scene_dirty = true;
     }
@@ -340,6 +348,47 @@ fn paint(context: &egui::Context, mut output: egui::FullOutput, extent: [u32; 2]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mythraan_math::transform::Transform;
+    use mythraan_runtime::{
+        STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, studio_world_from_document,
+    };
+    use mythraan_scene::{SceneDocument, SceneObject};
+
+    fn studio_fixture(transform: Transform) -> SceneDocument {
+        SceneDocument::new(
+            2,
+            vec![SceneObject {
+                id: 1,
+                name: "Cube".to_owned(),
+                transform: transform.into(),
+                mesh: STUDIO_CUBE_MESH_ID,
+                material: STUDIO_NEUTRAL_MATERIAL_ID,
+            }],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn live_history_records_placement_and_resets_on_scene_replacement() {
+        let mut host = Host {
+            panels: EditorPanels::new().unwrap(),
+            modifiers: StudioModifiers::default(),
+            view: None,
+            primary_down: false,
+        };
+        let (mut world, _resources) =
+            studio_world_from_document(&studio_fixture(Transform::IDENTITY)).unwrap();
+        let entity = world.query::<&Transform>().next().unwrap().0;
+        host.prop_placed(&world, entity);
+        assert!(host.panels.history.undo(&mut world).unwrap());
+        assert!(!world.is_alive(entity));
+        assert!(host.panels.history.redo(&mut world).unwrap());
+        host.scene_request_finished(Err(StudioSceneError::Hierarchy(7)));
+        assert!(host.panels.history.can_undo());
+        host.scene_request_finished(Ok(StudioSceneResponse::Replaced));
+        assert!(!host.panels.history.can_undo());
+        assert!(!host.panels.history.is_dirty());
+    }
 
     #[test]
     fn scene_notification_discards_pending_click_only_on_replacement() {

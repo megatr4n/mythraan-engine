@@ -8,10 +8,10 @@ use mythraan_math::{
     transform::{GlobalTransform, Transform},
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
-use mythraan_runtime::{DeleteStudioProp, StudioEvent, StudioKey, StudioProp, StudioView};
+use mythraan_runtime::{StudioEvent, StudioKey, StudioProp, StudioView};
 
 use crate::{
-    TransformEdit, picking,
+    SceneEdit, SceneHistory, TransformEdit, picking,
     preview::{BAR, BORDER, Layout as WorkspaceLayout, PANEL, TOP},
     scene_files::SceneFiles,
 };
@@ -56,6 +56,7 @@ pub(crate) struct EditorPanels {
     selected: Option<Entity>,
     select_on_open: bool,
     pub(crate) scene_dirty: bool,
+    pub(crate) history: SceneHistory,
     pub(crate) files: SceneFiles,
     object_filter: String,
     gizmo: gizmo::Gizmo,
@@ -73,6 +74,7 @@ impl EditorPanels {
             selected: None,
             select_on_open: true,
             scene_dirty: false,
+            history: SceneHistory::default(),
             files: SceneFiles::default(),
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
@@ -87,6 +89,7 @@ impl EditorPanels {
     pub(crate) fn scene_replaced(&mut self) {
         self.selected = None;
         self.scene_dirty = false;
+        self.history = SceneHistory::default();
         self.select_on_open = false;
         self.gizmo = gizmo::Gizmo::default();
         self.viewport_focused = false;
@@ -357,7 +360,8 @@ impl EditorPanels {
             return None;
         }
         let entity = self.selected?;
-        if DeleteStudioProp::new(world, entity)?.apply(world) {
+        let edit = SceneEdit::delete(world, entity)?;
+        if self.history.execute(world, edit).is_ok() {
             self.selected = None;
             return Some(entity);
         }
