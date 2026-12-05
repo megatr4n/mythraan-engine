@@ -1,5 +1,5 @@
 use mythraan_ecs::{Entity, World};
-use mythraan_math::glam::{Vec2, Vec3};
+use mythraan_math::glam::{Quat, Vec2, Vec3};
 use mythraan_runtime::StudioView;
 
 use crate::commands::DragTransform;
@@ -15,6 +15,8 @@ pub(super) enum Axis {
 }
 
 impl Axis {
+    pub(super) const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+
     pub(super) const fn vector(self) -> Vec3 {
         match self {
             Self::X => Vec3::X,
@@ -50,6 +52,16 @@ impl Handle {
 
 /// Projects the world axes at a flat studio prop's pivot.
 pub(super) fn handles(view: StudioView, pivot: Vec3, scale: f32) -> [Option<Handle>; 3] {
+    handles_in_basis(view, pivot, scale, Quat::IDENTITY)
+}
+
+/// Projects three oriented axes while retaining their local labels.
+pub(super) fn handles_in_basis(
+    view: StudioView,
+    pivot: Vec3,
+    scale: f32,
+    basis: Quat,
+) -> [Option<Handle>; 3] {
     let matrix = view.projection * view.camera.view();
     let clip = matrix * pivot.extend(1.0);
     if !clip.is_finite() || clip.w <= 0.0 || clip.z > clip.w || scale <= 0.0 {
@@ -63,8 +75,8 @@ pub(super) fn handles(view: StudioView, pivot: Vec3, scale: f32) -> [Option<Hand
     let projected = project(clip.x, clip.y) / clip.w;
     let origin = offset / scale + half_size * (projected + Vec2::ONE);
     let facing_speed = half_size.y * view.projection.y_axis.y / clip.w;
-    [Axis::X, Axis::Y, Axis::Z].map(|axis| {
-        let step = matrix * axis.vector().extend(0.0);
+    Axis::ALL.map(|axis| {
+        let step = matrix * (basis * axis.vector()).extend(0.0);
         let derivative = half_size * (project(step.x, step.y) - projected * step.w) / clip.w;
         let speed = derivative.length();
         let direction = derivative.try_normalize()?;
@@ -152,7 +164,6 @@ mod tests {
     use super::*;
     use mythraan_math::{
         camera::{Camera, reversed_perspective},
-        glam::Quat,
         transform::Transform,
     };
     use mythraan_runtime::PixelRect;
@@ -180,6 +191,23 @@ mod tests {
             let point = pixel / scale + handle.direction.perp() * 9.0;
             assert!((handle.distance(point).unwrap() - 0.8).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn local_handle_keeps_its_label_when_rotation_aligns_it_with_another_world_axis() {
+        let pivot = Vec3::new(1.0, 1.0, -5.0);
+        let view = view(Vec3::new(5.0, 4.0, 1.0), pivot);
+        let scale = 1.5;
+        let world_y = handles(view, pivot, scale)[1].unwrap();
+        let basis = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let local_x = handles_in_basis(view, pivot, scale, basis)[0].unwrap();
+        assert!(local_x.axis == Axis::X);
+        assert!((local_x.origin - world_y.origin).length() < 1e-5);
+        assert!((local_x.direction - world_y.direction).length() < 1e-5);
+        let pointer = local_x.origin + local_x.direction * 33.0;
+        assert!(
+            (local_x.distance(pointer).unwrap() - world_y.distance(pointer).unwrap()).abs() < 1e-5
+        );
     }
 
     #[test]
