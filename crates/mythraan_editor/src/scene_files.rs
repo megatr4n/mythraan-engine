@@ -209,18 +209,18 @@ impl SceneFiles {
         self.pending.as_mut()?.0.take()
     }
 
+    /// Returns true after a save or a scene replacement succeeds.
     pub(crate) fn complete(
         &mut self,
         response: Result<StudioSceneResponse, StudioSceneError>,
-        dirty: &mut bool,
-    ) {
+    ) -> bool {
         let Some((_, operation)) = self.pending.take() else {
-            return;
+            return false;
         };
         match (response, operation) {
             (Ok(StudioSceneResponse::Replaced), Operation::Open(path)) => {
                 self.path = Some(path);
-                *dirty = false;
+                return true;
             }
             (Ok(StudioSceneResponse::Snapshot(document)), Operation::Save(path, then)) => {
                 match self.mounted().and_then(|mount| {
@@ -230,10 +230,10 @@ impl SceneFiles {
                 }) {
                     Ok(()) => {
                         self.path = Some(path);
-                        *dirty = false;
                         if let Some(leave) = then {
                             self.proceed(leave);
                         }
+                        return true;
                     }
                     Err(error) => self.dialog = Some(Dialog::Error(error)),
                 }
@@ -243,6 +243,7 @@ impl SceneFiles {
             }
             _ => self.dialog = Some(Dialog::Error("Unexpected scene response".to_owned())),
         }
+        false
     }
 
     fn mounted(&self) -> Result<&DirVfs, String> {

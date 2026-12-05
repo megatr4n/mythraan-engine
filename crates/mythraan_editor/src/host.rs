@@ -72,7 +72,6 @@ impl StudioOverlay for Host {
             eprintln!("could not record added prop: {error}");
         }
         self.panels.select(entity);
-        self.panels.scene_dirty = true;
     }
 
     fn close_requested(&mut self) -> bool {
@@ -93,9 +92,9 @@ impl StudioOverlay for Host {
             self.panels.scene_replaced();
             self.presented_view(None);
         }
-        self.panels
-            .files
-            .complete(result, &mut self.panels.scene_dirty);
+        if self.panels.files.complete(result) {
+            self.panels.history.mark_saved();
+        }
     }
 
     fn presented_view(&mut self, view: Option<StudioView>) {
@@ -471,7 +470,7 @@ mod tests {
         assert!(render(&mut host, &mut world, &[StudioEvent::Pointer(motion)]).wants_keyboard);
         let moved = *world.get::<Transform>(entity).unwrap();
         assert!(moved.translation.x > start.translation.x);
-        assert!(!host.panels.scene_dirty);
+        assert!(!host.panels.history.is_dirty());
         assert_eq!(moved.translation.y, start.translation.y);
         assert_eq!(moved.translation.z, start.translation.z);
         render(
@@ -483,7 +482,7 @@ mod tests {
             ],
         );
         assert_eq!(world.get::<Transform>(entity), Some(&start));
-        assert!(!host.panels.scene_dirty);
+        assert!(!host.panels.history.is_dirty());
         render(
             &mut host,
             &mut world,
@@ -505,7 +504,7 @@ mod tests {
         );
         let committed = *world.get::<Transform>(entity).unwrap();
         assert!(committed.translation.x > moved.translation.x);
-        assert!(host.panels.scene_dirty);
+        assert!(host.panels.history.is_dirty());
         assert!(!render(&mut host, &mut world, &[]).wants_keyboard);
         render(
             &mut host,

@@ -65,16 +65,14 @@ fn decision_failed_save_stops_a_confirmed_close() {
         path: Some("active.scene.ron".to_owned()),
         ..Default::default()
     };
-    let mut dirty = true;
-    files.handle_close(dirty);
-    decide(&mut files, Choice::Save, dirty);
+    files.handle_close(true);
+    decide(&mut files, Choice::Save, true);
     assert!(matches!(
         files.take_request(),
         Some(StudioSceneRequest::Snapshot)
     ));
     let snapshot = SceneDocument::new(1, vec![]).unwrap();
-    files.complete(Ok(StudioSceneResponse::Snapshot(snapshot)), &mut dirty);
-    assert!(dirty);
+    assert!(!files.complete(Ok(StudioSceneResponse::Snapshot(snapshot))));
     assert!(!files.close);
     assert!(matches!(files.dialog, Some(Dialog::Error(_))));
     assert_eq!(files.path.as_deref(), Some("active.scene.ron"));
@@ -87,9 +85,7 @@ fn decision_rejected_world_replacement_keeps_the_old_path_and_dirty_status() {
         pending: Some((None, Operation::Open("other.scene.ron".to_owned()))),
         ..Default::default()
     };
-    let mut dirty = true;
-    files.complete(Err(StudioSceneError::Hierarchy(1)), &mut dirty);
-    assert!(dirty);
+    assert!(!files.complete(Err(StudioSceneError::Hierarchy(1))));
     assert!(matches!(files.dialog, Some(Dialog::Error(_))));
     assert_eq!(files.path.as_deref(), Some("active.scene.ron"));
 }
@@ -122,7 +118,7 @@ fn save_open_and_close_on_a_mounted_directory() {
         mount: Some(DirVfs::new(&output.0).unwrap()),
         ..Default::default()
     };
-    let mut dirty = true;
+    let dirty = true;
     let doc = SceneDocument::new(71, vec![]).unwrap();
     let other = SceneDocument::new(83, vec![]).unwrap();
     other
@@ -136,11 +132,9 @@ fn save_open_and_close_on_a_mounted_directory() {
         files.take_request(),
         Some(StudioSceneRequest::Snapshot)
     ));
-    files.complete(Ok(StudioSceneResponse::Snapshot(doc.clone())), &mut dirty);
-    assert!(!dirty);
+    assert!(files.complete(Ok(StudioSceneResponse::Snapshot(doc.clone()))));
     assert_eq!(files.path.as_deref(), Some("studio.scene.ron"));
 
-    dirty = true;
     let edited = SceneDocument::new(72, vec![]).unwrap();
     files.leave(Leave::Open("other.scene.ron".to_owned()), dirty);
     decide(&mut files, Choice::Save, dirty);
@@ -148,11 +142,7 @@ fn save_open_and_close_on_a_mounted_directory() {
         files.take_request(),
         Some(StudioSceneRequest::Snapshot)
     ));
-    files.complete(
-        Ok(StudioSceneResponse::Snapshot(edited.clone())),
-        &mut dirty,
-    );
-    assert!(!dirty);
+    assert!(files.complete(Ok(StudioSceneResponse::Snapshot(edited.clone()))));
     let Some(StudioSceneRequest::Replace(opened)) = files.take_request() else {
         panic!("expected open request")
     };
@@ -161,21 +151,18 @@ fn save_open_and_close_on_a_mounted_directory() {
         SceneDocument::load(files.mount.as_ref().unwrap(), "studio.scene.ron").unwrap(),
         edited
     );
-    files.complete(Ok(StudioSceneResponse::Replaced), &mut dirty);
+    assert!(files.complete(Ok(StudioSceneResponse::Replaced)));
     assert_eq!(files.path.as_deref(), Some("other.scene.ron"));
 
-    dirty = true;
     files.leave(Leave::Open("studio.scene.ron".to_owned()), dirty);
     decide(&mut files, Choice::Discard, dirty);
     let Some(StudioSceneRequest::Replace(reopened)) = files.take_request() else {
         panic!("expected open request")
     };
     assert_eq!(reopened, edited);
-    assert!(dirty);
-    files.complete(Ok(StudioSceneResponse::Replaced), &mut dirty);
-    assert!(!dirty);
+    assert_eq!(files.path.as_deref(), Some("other.scene.ron"));
+    assert!(files.complete(Ok(StudioSceneResponse::Replaced)));
 
-    dirty = true;
     files.handle_close(dirty);
     decide(&mut files, Choice::Save, dirty);
     assert!(matches!(
@@ -183,7 +170,6 @@ fn save_open_and_close_on_a_mounted_directory() {
         Some(StudioSceneRequest::Snapshot)
     ));
     assert!(!files.close);
-    files.complete(Ok(StudioSceneResponse::Snapshot(doc)), &mut dirty);
-    assert!(!dirty);
+    assert!(files.complete(Ok(StudioSceneResponse::Snapshot(doc))));
     assert!(files.close);
 }

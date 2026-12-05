@@ -55,7 +55,6 @@ pub(crate) struct EditorPanels {
     registry: TypeRegistry,
     selected: Option<Entity>,
     select_on_open: bool,
-    pub(crate) scene_dirty: bool,
     pub(crate) history: SceneHistory,
     pub(crate) files: SceneFiles,
     object_filter: String,
@@ -74,7 +73,6 @@ impl EditorPanels {
             registry,
             selected: None,
             select_on_open: true,
-            scene_dirty: false,
             history: SceneHistory::default(),
             files: SceneFiles::default(),
             object_filter: String::new(),
@@ -90,7 +88,6 @@ impl EditorPanels {
 
     pub(crate) fn scene_replaced(&mut self) {
         self.selected = None;
-        self.scene_dirty = false;
         self.history = SceneHistory::default();
         self.select_on_open = false;
         self.gizmo = gizmo::Gizmo::default();
@@ -105,6 +102,7 @@ impl EditorPanels {
 
     pub(crate) fn reset_context(&mut self) {
         self.context = themed_context();
+        self.history = SceneHistory::default();
         self.gizmo = gizmo::Gizmo::default();
         self.inspector_draft = None;
         self.viewport_focused = false;
@@ -145,11 +143,10 @@ impl EditorPanels {
                 &mut self.history,
                 cancel_inspector,
             );
-            self.scene_dirty |= self.history.is_dirty();
         }
         if std::mem::take(&mut self.files.close_requested) {
             self.gizmo.cancel(world);
-            self.files.handle_close(self.scene_dirty);
+            self.files.handle_close(self.history.is_dirty());
         }
         let file_modal = self.files.busy();
         let presented = presented.filter(|_| !file_modal);
@@ -160,7 +157,6 @@ impl EditorPanels {
         // Structural edits run once at the frame boundary, before egui visits the scene.
         let remaining;
         let objects = if let Some(removed) = self.delete_selected(&input, presented, world) {
-            self.scene_dirty = true;
             remaining = objects
                 .iter()
                 .filter(|(entity, _)| *entity != removed)
@@ -191,7 +187,7 @@ impl EditorPanels {
         let panel = Frame::new().fill(PANEL);
         let body = Frame::new().inner_margin(8);
         let output = self.context.run_ui(input, |ui| {
-            self.files.show_dialog(ui.ctx(), self.scene_dirty);
+            self.files.show_dialog(ui.ctx(), self.history.is_dirty());
             let size = ui.available_size();
             let Some(layout) = WorkspaceLayout::new([size.x.round() as u32, size.y.round() as u32])
             else {
@@ -208,7 +204,6 @@ impl EditorPanels {
                     viewport_owns_input =
                         self.gizmo
                             .update(ui, world, self.selected, input, rect, &mut self.history);
-                    self.scene_dirty |= self.history.is_dirty();
                     if !viewport_owns_input
                         && input.click
                         && response.clicked_by(egui::PointerButton::Primary)
@@ -239,7 +234,7 @@ impl EditorPanels {
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.label(RichText::new("Studio").strong());
-                        if self.scene_dirty {
+                        if self.history.is_dirty() {
                             ui.label(RichText::new("Modified").small().color(MUTED));
                         }
                         ui.separator();
@@ -361,7 +356,6 @@ impl EditorPanels {
         if self.files.busy() {
             inspector::finish(&mut self.inspector_draft, world, &mut self.history, false);
         }
-        self.scene_dirty |= self.history.is_dirty();
         PanelFrame {
             output,
             viewport,
