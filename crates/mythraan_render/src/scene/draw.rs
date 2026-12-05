@@ -10,7 +10,7 @@ use mythraan_gpu::{
     Surface, TextureHandle,
 };
 use mythraan_math::{
-    camera::{Camera, reversed_perspective},
+    camera::Camera,
     frustum::Frustum,
     glam::{Mat4, Vec3},
 };
@@ -20,6 +20,7 @@ use super::{
     ExtractionStats, INSTANCE_BYTES, SceneExtraction, SceneResources,
     gpu_data::{GLOBAL_BYTES, SceneGpu, make_group},
     graph::SceneGraph,
+    scene_projection,
     upload::upload_range,
 };
 use crate::{graph::TextureUse, shadow::ShadowFit};
@@ -444,9 +445,8 @@ impl SceneRenderer {
     ) -> Result<([u8; GLOBAL_BYTES], ExtractionStats), GpuError> {
         gpu.check_resource_scope(&self.gpu_data.ownership)?;
         let [width, height] = view_size;
-        let projection =
-            reversed_perspective(60.0_f32.to_radians(), width as f32 / height as f32, 0.1)
-                .ok_or(GpuError::InvalidDescriptor("invalid scene projection"))?;
+        let projection = scene_projection(view_size)
+            .ok_or(GpuError::InvalidDescriptor("invalid scene projection"))?;
         let view = camera.view();
         let frustum = if options.cull {
             Some(

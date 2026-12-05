@@ -10,7 +10,7 @@ use mythraan_ecs::{Entity, Schedule, World};
 use mythraan_math::{camera::Camera, glam::Vec2};
 use mythraan_render::{
     FrameOutcome, PresentMode, Renderer, UiPainter,
-    scene::{SceneOptions, SceneRenderer},
+    scene::{SceneOptions, SceneRenderer, scene_projection},
 };
 use winit::{
     application::ApplicationHandler,
@@ -21,7 +21,7 @@ use winit::{
     window::{CursorGrabMode, Window, WindowId},
 };
 
-use crate::{StudioInput, StudioOverlay};
+use crate::{StudioInput, StudioOverlay, StudioView};
 
 use super::{
     events::{Events, Fps, cursor},
@@ -95,6 +95,7 @@ struct EditorWindow {
     started: Instant,
     objects: Vec<(Entity, String)>,
     props: StudioProps,
+    presented: Option<StudioView>,
 }
 
 impl Active {
@@ -170,6 +171,7 @@ impl Active {
                 started: Instant::now(),
                 objects,
                 props: StudioProps::new(&world)?,
+                presented: None,
             })
         } else {
             None
@@ -214,6 +216,7 @@ impl Active {
             editor
                 .objects
                 .retain(|(entity, _)| self.world.is_alive(*entity));
+            overlay.presented_view(editor.presented.take());
             let frame = overlay.frame(
                 StudioInput {
                     extent: [size.width, size.height],
@@ -260,6 +263,14 @@ impl Active {
             ))?;
             if outcome == FrameOutcome::Presented {
                 editor.fps.presented(Instant::now());
+                if editor.events.focused {
+                    editor.presented =
+                        scene_projection(frame.viewport.size).map(|projection| StudioView {
+                            camera: self.camera,
+                            projection,
+                            viewport: frame.viewport,
+                        });
+                }
             }
             outcome
         } else {
@@ -300,8 +311,10 @@ impl Active {
             }
             WindowEvent::Resized(_)
             | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::Focused(false)
             | WindowEvent::Occluded(true) => {
                 editor.events.viewport = None;
+                editor.presented = None;
             }
             _ => {}
         }

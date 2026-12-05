@@ -1,4 +1,5 @@
 use mythraan_ecs::{Entity, World};
+use mythraan_math::{camera::Camera, glam::Mat4};
 pub use mythraan_render::{PixelRect, UiFrame, UiMesh, UiTextureUpdate, UiVertex};
 
 /// Modifier state for editor keyboard and pointer events.
@@ -124,6 +125,17 @@ pub struct StudioFrame {
     pub cursor: StudioCursor,
 }
 
+/// Camera and physical viewport from the last successfully presented studio frame.
+#[derive(Clone, Copy)]
+pub struct StudioView {
+    /// Camera used to draw the scene.
+    pub camera: Camera,
+    /// Reversed-Z projection used with this camera.
+    pub projection: Mat4,
+    /// Scene rectangle in drawable pixels.
+    pub viewport: PixelRect,
+}
+
 /// Editor callback implemented above the native runtime layer.
 pub trait StudioOverlay {
     /// Drops any retained graphics state after the native window is discarded.
@@ -131,6 +143,10 @@ pub trait StudioOverlay {
 
     /// Notifies the editor of a successfully placed prop.
     fn prop_added(&mut self, _entity: Entity) {}
+
+    /// Supplies the view that matches the world's transforms at the start of `frame`.
+    /// `None` means clicks must wait for a new presentation.
+    fn presented_view(&mut self, _view: Option<StudioView>) {}
 
     /// Draws the editor and applies validated edits at the frame boundary.
     fn frame(&mut self, input: StudioInput<'_>, world: &mut World) -> StudioFrame;
