@@ -3,7 +3,8 @@ use mythraan_ecs::{Entity, World};
 use mythraan_reflect::RegisterTypeError;
 use mythraan_runtime::{
     PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey, StudioModifiers,
-    StudioOverlay, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio,
+    StudioOverlay, StudioSceneError, StudioSceneResponse, StudioView, UiFrame, UiMesh,
+    UiTextureUpdate, UiVertex, run_studio,
 };
 
 use crate::panels::{EditorPanels, ViewportInput};
@@ -50,6 +51,13 @@ impl StudioOverlay for Host {
 
     fn prop_added(&mut self, entity: Entity) {
         self.panels.select(entity);
+    }
+
+    fn scene_request_finished(&mut self, result: Result<StudioSceneResponse, StudioSceneError>) {
+        if matches!(result, Ok(StudioSceneResponse::Replaced)) {
+            self.panels.scene_replaced();
+            self.presented_view(None);
+        }
     }
 
     fn presented_view(&mut self, view: Option<StudioView>) {
@@ -302,6 +310,20 @@ fn paint(context: &egui::Context, mut output: egui::FullOutput, extent: [u32; 2]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_notification_discards_pending_click_only_on_replacement() {
+        let mut host = Host {
+            panels: EditorPanels::new().unwrap(),
+            modifiers: StudioModifiers::default(),
+            view: None,
+            primary_down: true,
+        };
+        host.scene_request_finished(Err(StudioSceneError::Hierarchy(7)));
+        assert!(host.primary_down);
+        host.scene_request_finished(Ok(StudioSceneResponse::Replaced));
+        assert!(!host.primary_down);
+    }
 
     #[test]
     fn viewport_drag_moves_only_the_grabbed_axis_and_handles_escape_and_release() {

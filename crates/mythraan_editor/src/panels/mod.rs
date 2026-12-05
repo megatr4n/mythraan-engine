@@ -79,6 +79,18 @@ impl EditorPanels {
         self.selected = Some(entity);
     }
 
+    pub(crate) fn scene_replaced(&mut self) {
+        self.selected = None;
+        self.select_on_open = false;
+        self.gizmo = gizmo::Gizmo::default();
+        self.viewport_focused = false;
+        self.context.memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+    }
+
     pub(crate) fn reset_context(&mut self) {
         self.context = themed_context();
         self.gizmo = gizmo::Gizmo::default();
@@ -540,6 +552,40 @@ fn themed_context() -> egui::Context {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_replacement_clears_selection_even_if_the_new_world_reuses_the_handle() {
+        let old = World::new().spawn().unwrap();
+        let mut world = World::new();
+        let replacement = world.spawn().unwrap();
+        assert_eq!(old, replacement);
+        world.insert(replacement, Transform::IDENTITY).unwrap();
+
+        let mut editor = EditorPanels::new().unwrap();
+        editor.select(old);
+        editor.viewport_focused = true;
+        editor.scene_replaced();
+        let frame = editor.show(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960.0, 540.0),
+                )),
+                ..Default::default()
+            },
+            &mut world,
+            &[(replacement, "New prop".to_owned())],
+            None,
+            None,
+        );
+        frame.output.drop_without_applying_deltas();
+        assert_eq!(editor.selected, None);
+        assert!(!editor.viewport_focused);
+        assert_eq!(
+            world.get::<Transform>(replacement),
+            Some(&Transform::IDENTITY)
+        );
+    }
 
     #[test]
     fn delete_shortcut_matches_only_unmodified_first_presses() {
