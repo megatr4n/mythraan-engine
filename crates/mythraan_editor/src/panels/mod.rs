@@ -8,14 +8,14 @@ use mythraan_math::{
     transform::{GlobalTransform, Transform},
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
-use mythraan_runtime::{StudioProp, StudioView};
+use mythraan_runtime::{StudioEvent, StudioProp, StudioView};
 
 use crate::{
     TransformEdit, picking,
     preview::{BAR, BORDER, Layout as WorkspaceLayout, PANEL, TOP},
-    translation::{self, Axis, HANDLE_LENGTH},
 };
 
+mod gizmo;
 mod inspector;
 
 const FIELD: Color32 = Color32::from_rgb(0x0d, 0x0e, 0x11);
@@ -36,6 +36,16 @@ pub(crate) struct PanelFrame {
     pub toggle_grid: bool,
     /// Prop requested from the toolbar.
     pub add_prop: Option<StudioProp>,
+    /// Whether a viewport drag claimed the camera input this frame.
+    pub viewport_owns_input: bool,
+}
+
+/// Ordered native input and the camera from the last presented viewport.
+#[derive(Clone, Copy)]
+pub(crate) struct ViewportInput<'a> {
+    pub view: StudioView,
+    pub click: bool,
+    pub events: &'a [StudioEvent],
 }
 
 /// Scene panels, object selection, and transform inspector.
@@ -45,6 +55,7 @@ pub(crate) struct EditorPanels {
     selected: Option<Entity>,
     select_on_open: bool,
     object_filter: String,
+    gizmo: gizmo::Gizmo,
 }
 
 impl EditorPanels {
@@ -58,6 +69,7 @@ impl EditorPanels {
             selected: None,
             select_on_open: true,
             object_filter: String::new(),
+            gizmo: gizmo::Gizmo::default(),
         })
     }
 
@@ -67,6 +79,7 @@ impl EditorPanels {
 
     pub(crate) fn reset_context(&mut self) {
         self.context = themed_context();
+        self.gizmo = gizmo::Gizmo::default();
     }
 
     /// Borrows the retained context for tessellation and focus queries.
@@ -81,7 +94,7 @@ impl EditorPanels {
         world: &mut World,
         objects: &[(Entity, String)],
         fps: Option<f64>,
-        presented: Option<(StudioView, bool)>,
+        presented: Option<ViewportInput<'_>>,
     ) -> PanelFrame {
         let editable = |entity| world.get::<Transform>(entity).is_some();
         self.selected = self.selected.filter(|&entity| {
@@ -97,6 +110,11 @@ impl EditorPanels {
         let mut toggle_grid = false;
         let mut add_prop = None;
         let mut pending = None;
+        if presented.is_none() {
+            self.gizmo.cancel(world);
+        }
+        let mut viewport_owns_input = false;
+        let mut interaction = presented;
         let chrome = Frame::new()
             .fill(BAR)
             .inner_margin(Margin::symmetric(10, 5));
@@ -108,22 +126,30 @@ impl EditorPanels {
             else {
                 return;
             };
-            if let Some((view, click)) = presented {
+            if let Some(ViewportInput { view, .. }) = presented {
                 let [x, y] = view.viewport.origin.map(|px| px as f32);
                 let [width, height] = view.viewport.size.map(|px| px as f32);
                 let scale = ui.ctx().pixels_per_point();
                 let rect =
                     Rect::from_min_size(pos2(x / scale, y / scale), vec2(width, height) / scale);
-                let response = ui.interact(rect, ui.scope_id().with("scene-pick"), Sense::click());
-                if click
-                    && response.clicked_by(egui::PointerButton::Primary)
-                    && let Some(point) = response.interact_pointer_pos()
-                    && rect.contains(point)
-                    && point.x < rect.right()
-                    && point.y < rect.bottom()
-                {
-                    self.selected =
-                        picking::pick(view, Vec2::new(point.x, point.y) * scale, world, objects);
+                let response = ui.interact(rect, ui.scope_id().with("scene-pick"), Sense::CLICK);
+                if let Some(input) = interaction.take() {
+                    viewport_owns_input = self.gizmo.update(ui, world, self.selected, input, rect);
+                    if !viewport_owns_input
+                        && input.click
+                        && response.clicked_by(egui::PointerButton::Primary)
+                        && let Some(point) = response.interact_pointer_pos()
+                        && rect.contains(point)
+                        && point.x < rect.right()
+                        && point.y < rect.bottom()
+                    {
+                        self.selected = picking::pick(
+                            view,
+                            Vec2::new(point.x, point.y) * scale,
+                            world,
+                            objects,
+                        );
+                    }
                 }
             }
             let sidebar_width = size.x.round() - layout.viewport.size[0] as f32;
@@ -214,29 +240,32 @@ impl EditorPanels {
                     });
                 });
             viewport = ui.available_rect_before_wrap();
-            if let Some((view, _)) = presented
-                && let Some(model) = self
-                    .selected
-                    .and_then(|entity| world.get::<GlobalTransform>(entity))
-            {
+            if let Some(ViewportInput { view, .. }) = presented {
                 let painter = ui.painter().with_clip_rect(viewport);
                 let scale = ui.ctx().pixels_per_point();
-                for edge in picking::outline(view, model.0) {
-                    painter.line_segment(
-                        edge.map(|point| pos2(point.x / scale, point.y / scale)),
-                        Stroke::new(1.25, ACCENT),
-                    );
+                if let Some(model) = self.selected.and_then(|entity| {
+                    if world.parent(entity).is_none() {
+                        world
+                            .get::<Transform>(entity)
+                            .map(|transform| transform.to_matrix())
+                    } else {
+                        world
+                            .get::<GlobalTransform>(entity)
+                            .map(|transform| transform.0)
+                    }
+                }) {
+                    for edge in picking::outline(view, model) {
+                        painter.line_segment(
+                            edge.map(|point| pos2(point.x / scale, point.y / scale)),
+                            Stroke::new(1.25, ACCENT),
+                        );
+                    }
                 }
             }
             paint_viewport_badge(ui, viewport, Align2::LEFT_TOP, VIEWPORT_HINT.to_owned());
             paint_frame_status(ui, viewport, objects.len(), fps);
-            if let Some((view, _)) = presented
-                && let Some(entity) = self
-                    .selected
-                    .filter(|&entity| world.parent(entity).is_none())
-                && let Some(transform) = world.get::<Transform>(entity)
-            {
-                paint_translation_handles(ui, viewport, view, transform.translation);
+            if let Some(ViewportInput { view, .. }) = presented {
+                self.gizmo.paint(ui, viewport, view, world, self.selected);
             }
         });
         if let Some(edit) = pending {
@@ -247,36 +276,8 @@ impl EditorPanels {
             viewport,
             toggle_grid,
             add_prop,
+            viewport_owns_input,
         }
-    }
-}
-
-fn paint_translation_handles(
-    ui: &egui::Ui,
-    viewport: Rect,
-    view: StudioView,
-    pivot: mythraan_math::glam::Vec3,
-) {
-    let painter = ui.painter().with_clip_rect(viewport);
-    for handle in translation::handles(view, pivot, ui.ctx().pixels_per_point())
-        .into_iter()
-        .flatten()
-    {
-        let (label, color) = match handle.axis {
-            Axis::X => ("X", Color32::from_rgb(0xc8, 0x50, 0x4a)),
-            Axis::Y => ("Y", Color32::from_rgb(0x6f, 0xa3, 0x52)),
-            Axis::Z => ("Z", Color32::from_rgb(0x4a, 0x7f, 0xc1)),
-        };
-        let origin = pos2(handle.origin.x, handle.origin.y);
-        let direction = vec2(handle.direction.x, handle.direction.y);
-        painter.arrow(origin, direction * HANDLE_LENGTH, Stroke::new(2.0, color));
-        painter.text(
-            origin + direction * (HANDLE_LENGTH + 9.0),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(12.0),
-            color,
-        );
     }
 }
 
@@ -824,9 +825,19 @@ mod tests {
             camera,
             projection,
         };
-        run(&mut editor, &mut world, vec![], Some((view, false)))
-            .output
-            .drop_without_applying_deltas();
+        let input_for = |view, click| ViewportInput {
+            view,
+            click,
+            events: &[],
+        };
+        run(
+            &mut editor,
+            &mut world,
+            vec![],
+            Some(input_for(view, false)),
+        )
+        .output
+        .drop_without_applying_deltas();
 
         let click =
             |editor: &mut EditorPanels, world: &mut World, point, presented: Option<StudioView>| {
@@ -840,7 +851,7 @@ mod tests {
                     editor,
                     world,
                     vec![egui::Event::PointerMoved(point), button(true)],
-                    presented.map(|view| (view, false)),
+                    presented.map(|view| input_for(view, false)),
                 )
                 .output
                 .drop_without_applying_deltas();
@@ -848,7 +859,7 @@ mod tests {
                     editor,
                     world,
                     vec![button(false)],
-                    presented.map(|view| (view, true)),
+                    presented.map(|view| input_for(view, true)),
                 )
             };
         let picked = click(&mut editor, &mut world, rect.center(), Some(view));
@@ -873,9 +884,14 @@ mod tests {
             .output
             .drop_without_applying_deltas();
         assert_eq!(editor.selected, Some(pillar));
-        run(&mut editor, &mut world, vec![], Some((view, false)))
-            .output
-            .drop_without_applying_deltas();
+        run(
+            &mut editor,
+            &mut world,
+            vec![],
+            Some(input_for(view, false)),
+        )
+        .output
+        .drop_without_applying_deltas();
         let cleared = click(&mut editor, &mut world, empty, Some(view));
         assert!(!outlined(&cleared));
         cleared.output.drop_without_applying_deltas();

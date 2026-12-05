@@ -1,5 +1,8 @@
 use mythraan_ecs::{Entity, World};
-use mythraan_math::{glam::Quat, transform::Transform};
+use mythraan_math::{
+    glam::{Quat, Vec3},
+    transform::Transform,
+};
 
 /// A validated local transform edit bound to an exact entity generation.
 #[derive(Clone, Copy)]
@@ -10,6 +13,19 @@ pub struct TransformEdit {
 }
 
 impl TransformEdit {
+    /// Changes the position while preserving the exact rotation and scale.
+    pub(crate) fn translated(world: &World, entity: Entity, translation: Vec3) -> Option<Self> {
+        let before = *world.get::<Transform>(entity)?;
+        (translation.is_finite() && translation != before.translation).then_some(Self {
+            entity,
+            before,
+            after: Transform {
+                translation,
+                ..before
+            },
+        })
+    }
+
     /// Builds an edit for the current entity value.
     /// Returns none for stale entities, invalid transforms or unchanged values.
     pub fn new(world: &World, entity: Entity, mut after: Transform) -> Option<Self> {

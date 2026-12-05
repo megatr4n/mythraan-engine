@@ -1,7 +1,14 @@
-use mythraan_math::glam::{Vec2, Vec3};
+use mythraan_ecs::{Entity, World};
+use mythraan_math::{
+    glam::{Vec2, Vec3},
+    transform::Transform,
+};
 use mythraan_runtime::StudioView;
 
+use crate::TransformEdit;
+
 pub(super) const HANDLE_LENGTH: f32 = 56.0;
+const HANDLE_RADIUS: f32 = 6.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Axis {
@@ -79,12 +86,96 @@ pub(super) fn handles(view: StudioView, pivot: Vec3, scale: f32) -> [Option<Hand
     })
 }
 
+pub(super) fn hit(handles: [Option<Handle>; 3], pointer: Vec2) -> Option<Handle> {
+    handles
+        .into_iter()
+        .flatten()
+        .filter_map(|handle| {
+            let delta = pointer - handle.origin;
+            let along = delta.dot(handle.direction);
+            // Leave the common pivot free and include the arrowhead in the hit region.
+            if along < 10.0 {
+                return None;
+            }
+            let distance = (delta - along.min(HANDLE_LENGTH) * handle.direction).length_squared();
+            (distance <= HANDLE_RADIUS * HANDLE_RADIUS).then_some((distance, handle))
+        })
+        .min_by(|(a, _), (b, _)| a.total_cmp(b))
+        .map(|(_, handle)| handle)
+}
+
+/// One drag of one entity generation, measured against the original camera and pivot.
+pub(super) struct Drag {
+    entity: Entity,
+    start: Transform,
+    expected: Transform,
+    handle: Handle,
+    pointer_start: f32,
+}
+
+impl Drag {
+    pub(super) fn begin(
+        world: &World,
+        entity: Entity,
+        view: StudioView,
+        scale: f32,
+        point: Vec2,
+    ) -> Option<Self> {
+        if world.parent(entity).is_some() {
+            return None;
+        }
+        let start = *world.get::<Transform>(entity)?;
+        let handle = hit(handles(view, start.translation, scale), point)?;
+        Some(Self {
+            entity,
+            start,
+            expected: start,
+            handle,
+            pointer_start: handle.distance(point)?,
+        })
+    }
+
+    pub(super) const fn axis(&self) -> Axis {
+        self.handle.axis
+    }
+
+    pub(super) fn matches(&self, world: &World, selected: Option<Entity>) -> bool {
+        selected == Some(self.entity)
+            && world.parent(self.entity).is_none()
+            && world.get::<Transform>(self.entity) == Some(&self.expected)
+    }
+
+    pub(super) fn update(&mut self, world: &mut World, point: Vec2) {
+        if !self.matches(world, Some(self.entity)) {
+            return;
+        }
+        if let Some(position) = self.handle.distance(point) {
+            let delta = position - self.pointer_start;
+            let translation = self.start.translation + self.axis().vector() * delta;
+            if let Some(edit) = TransformEdit::translated(world, self.entity, translation)
+                && edit.apply(world)
+            {
+                self.expected.translation = translation;
+            }
+        }
+    }
+
+    pub(super) fn cancel(self, world: &mut World) {
+        if self.matches(world, Some(self.entity))
+            && let Some(edit) =
+                TransformEdit::translated(world, self.entity, self.start.translation)
+        {
+            edit.apply(world);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use mythraan_math::{
         camera::{Camera, reversed_perspective},
-        glam::Vec3,
+        glam::Quat,
     };
     use mythraan_runtime::PixelRect;
 
@@ -123,5 +214,67 @@ mod tests {
                 .iter()
                 .all(Option::is_none)
         );
+    }
+
+    #[test]
+    fn drag_applies_an_absolute_axis_offset_and_cancels_exactly() {
+        let mut world = World::new();
+        let entity = world.spawn().unwrap();
+        let start = Transform {
+            translation: Vec3::new(1.0, 0.0, -5.0),
+            rotation: Quat::from_rotation_x(0.35),
+            scale: Vec3::new(0.4, 1.3, 2.4),
+        };
+        world.insert(entity, start).unwrap();
+        let view = view(Vec3::new(5.0, 4.0, 1.0), start.translation);
+        let axis = handles(view, start.translation, 1.0)[0].unwrap();
+        let press = axis.origin + axis.direction * 38.0;
+        assert!(hit([Some(axis), None, None], axis.origin).is_none());
+        let mut drag = Drag::begin(&world, entity, view, 1.0, press).unwrap();
+        let target = press + axis.direction * 42.0 + axis.direction.perp() * 80.0;
+        drag.update(&mut world, target);
+        let moved = *world.get::<Transform>(entity).unwrap();
+        assert!(moved.translation.x > start.translation.x);
+        let expected = axis.distance(target).unwrap() - axis.distance(press).unwrap();
+        assert!((moved.translation.x - start.translation.x - expected).abs() < 1e-5);
+        assert_eq!(moved.translation.y, start.translation.y);
+        assert_eq!(moved.translation.z, start.translation.z);
+        assert_eq!(moved.rotation, start.rotation);
+        assert_eq!(moved.scale, start.scale);
+        drag.update(&mut world, target);
+        assert_eq!(world.get::<Transform>(entity), Some(&moved));
+        drag.cancel(&mut world);
+        assert_eq!(world.get::<Transform>(entity), Some(&start));
+    }
+
+    #[test]
+    fn obsolete_drag_never_writes_over_an_external_edit_or_reused_slot() {
+        let mut world = World::new();
+        let entity = world.spawn().unwrap();
+        let start = Transform {
+            translation: Vec3::NEG_Z * 4.0,
+            ..Transform::IDENTITY
+        };
+        world.insert(entity, start).unwrap();
+        let view = view(Vec3::new(3.0, 2.0, 0.0), start.translation);
+        let axis = handles(view, start.translation, 1.0)[0].unwrap();
+        let press = axis.origin + axis.direction * 38.0;
+        let mut external = Drag::begin(&world, entity, view, 1.0, press).unwrap();
+        let mut stale = Drag::begin(&world, entity, view, 1.0, press).unwrap();
+        let replacement = Transform {
+            translation: start.translation + Vec3::Y,
+            ..start
+        };
+        world.insert(entity, replacement).unwrap();
+        external.update(&mut world, press + axis.direction * 20.0);
+        external.cancel(&mut world);
+        assert_eq!(world.get::<Transform>(entity), Some(&replacement));
+        assert!(world.despawn(entity));
+        let reused = world.spawn().unwrap();
+        assert_eq!(entity.index(), reused.index());
+        world.insert(reused, start).unwrap();
+        stale.update(&mut world, press + axis.direction * 40.0);
+        stale.cancel(&mut world);
+        assert_eq!(world.get::<Transform>(reused), Some(&start));
     }
 }

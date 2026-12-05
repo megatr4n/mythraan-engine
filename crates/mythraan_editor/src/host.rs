@@ -6,7 +6,7 @@ use mythraan_runtime::{
     StudioOverlay, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio,
 };
 
-use crate::panels::EditorPanels;
+use crate::panels::{EditorPanels, ViewportInput};
 
 /// Registers the studio editor and its reflected inspector.
 pub struct EditorPlugin;
@@ -82,11 +82,18 @@ impl StudioOverlay for Host {
         }
         let viewport = view.map(|view| {
             let click = completed_click(&mut self.primary_down, input.events);
-            (view, click)
+            ViewportInput {
+                view,
+                click,
+                events: input.events,
+            }
         });
         let frame = self
             .panels
             .show(raw, world, input.objects, input.fps, viewport);
+        if frame.viewport_owns_input {
+            self.primary_down = false;
+        }
         let context = self.panels.context();
         let scale = frame.output.pixels_per_point;
         let viewport = rect(frame.viewport, scale, input.extent).unwrap_or(PixelRect {
@@ -94,7 +101,9 @@ impl StudioOverlay for Host {
             size: [0, 0],
         });
         let cursor = match frame.output.platform_output.cursor_icon {
-            egui::CursorIcon::PointingHand => StudioCursor::Hand,
+            egui::CursorIcon::PointingHand
+            | egui::CursorIcon::Grab
+            | egui::CursorIcon::Grabbing => StudioCursor::Hand,
             egui::CursorIcon::Text => StudioCursor::Text,
             egui::CursorIcon::ResizeHorizontal
             | egui::CursorIcon::ResizeEast
@@ -107,7 +116,7 @@ impl StudioOverlay for Host {
             viewport,
             toggle_grid: frame.toggle_grid,
             add_prop: frame.add_prop,
-            wants_keyboard: context.egui_wants_keyboard_input(),
+            wants_keyboard: frame.viewport_owns_input || context.egui_wants_keyboard_input(),
             cursor,
         }
     }
@@ -293,6 +302,119 @@ fn paint(context: &egui::Context, mut output: egui::FullOutput, extent: [u32; 2]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewport_drag_moves_only_the_grabbed_axis_and_handles_escape_and_release() {
+        use mythraan_math::{
+            camera::{Camera, reversed_perspective},
+            glam::Vec3,
+            transform::Transform,
+        };
+
+        const SCALE: f32 = 1.25;
+        let mut host = Host {
+            panels: EditorPanels::new().unwrap(),
+            modifiers: StudioModifiers::default(),
+            view: None,
+            primary_down: false,
+        };
+        let mut world = World::new();
+        let entity = world.spawn().unwrap();
+        let start = Transform {
+            translation: Vec3::new(0.0, 1.0, -4.0),
+            ..Transform::IDENTITY
+        };
+        world.insert(entity, start).unwrap();
+        world.propagate_transforms().unwrap();
+        let objects = [(entity, "Cube".to_owned())];
+        let render = |host: &mut Host, world: &mut World, events: &[StudioEvent]| {
+            host.frame(
+                StudioInput {
+                    extent: [1800, 1080],
+                    scale: SCALE,
+                    focused: true,
+                    time: 0.0,
+                    fps: None,
+                    events,
+                    objects: &objects,
+                },
+                world,
+            )
+        };
+        let viewport = render(&mut host, &mut world, &[]).viewport;
+        let [width, height] = viewport.size;
+        let view = StudioView {
+            camera: Camera::looking_at(Vec3::new(4.0, 4.0, 2.0), start.translation, 3.0).unwrap(),
+            projection: reversed_perspective(
+                60.0_f32.to_radians(),
+                width as f32 / height as f32,
+                0.1,
+            )
+            .unwrap(),
+            viewport,
+        };
+        host.presented_view(Some(view));
+        let axis = crate::translation::handles(view, start.translation, SCALE)[0].unwrap();
+        let pixel = |offset: f32| ((axis.origin + axis.direction * offset) * SCALE).to_array();
+        let [press, motion, release] = [39.0, 72.0, 94.0].map(pixel);
+        render(&mut host, &mut world, &[]);
+        assert!(
+            render(
+                &mut host,
+                &mut world,
+                &[
+                    StudioEvent::Pointer(press),
+                    StudioEvent::Primary(press, true)
+                ]
+            )
+            .wants_keyboard
+        );
+        assert!(render(&mut host, &mut world, &[StudioEvent::Pointer(motion)]).wants_keyboard);
+        let moved = *world.get::<Transform>(entity).unwrap();
+        assert!(moved.translation.x > start.translation.x);
+        assert_eq!(moved.translation.y, start.translation.y);
+        assert_eq!(moved.translation.z, start.translation.z);
+        render(
+            &mut host,
+            &mut world,
+            &[
+                StudioEvent::Key(StudioKey::Escape, true, false),
+                StudioEvent::Pointer(release),
+            ],
+        );
+        assert_eq!(world.get::<Transform>(entity), Some(&start));
+        render(
+            &mut host,
+            &mut world,
+            &[StudioEvent::Primary(release, false)],
+        );
+
+        render(
+            &mut host,
+            &mut world,
+            &[
+                StudioEvent::Pointer(press),
+                StudioEvent::Primary(press, true),
+            ],
+        );
+        render(
+            &mut host,
+            &mut world,
+            &[StudioEvent::Primary(release, false)],
+        );
+        let committed = *world.get::<Transform>(entity).unwrap();
+        assert!(committed.translation.x > moved.translation.x);
+        assert!(!render(&mut host, &mut world, &[]).wants_keyboard);
+        render(
+            &mut host,
+            &mut world,
+            &[
+                StudioEvent::Pointer(press),
+                StudioEvent::Key(StudioKey::Escape, true, false),
+            ],
+        );
+        assert_eq!(world.get::<Transform>(entity), Some(&committed));
+    }
 
     #[test]
     fn camera_capture_and_focus_loss_cancel_an_unfinished_click() {
