@@ -176,6 +176,8 @@ impl EditorPanels {
                                 add_prop = Some(prop);
                             }
                         }
+                        ui.separator();
+                        self.gizmo.tools(ui, world);
                     });
                 });
             Panel::right("sidebar")
@@ -755,6 +757,137 @@ mod tests {
             .output
             .drop_without_applying_deltas();
         assert_eq!(editor.selected, None);
+    }
+
+    #[test]
+    fn rotate_toolbar_and_ring_update_the_inspector_and_respect_escape() {
+        use mythraan_math::{
+            camera::{Camera, reversed_perspective},
+            glam::{Quat, Vec3},
+        };
+        use mythraan_runtime::{PixelRect, StudioKey};
+
+        let mut world = World::new();
+        let entity = world.spawn().unwrap();
+        world.insert(entity, Transform::IDENTITY).unwrap();
+        world.propagate_transforms().unwrap();
+        let objects = [(entity, "Cube".to_owned())];
+        let mut editor = EditorPanels::new().unwrap();
+        let show = |editor: &mut EditorPanels,
+                    world: &mut World,
+                    events,
+                    viewport: Option<ViewportInput<'_>>| {
+            editor.show(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                world,
+                &objects,
+                None,
+                viewport,
+            )
+        };
+        let initial = show(&mut editor, &mut world, vec![], None);
+        let rect = initial.viewport;
+        let rotate = find_text(&initial.output.shapes, |text, _| text == "Rotate").unwrap();
+        initial.output.drop_without_applying_deltas();
+        let viewport = PixelRect::from_points(
+            [rect.min.x, rect.min.y],
+            [rect.max.x, rect.max.y],
+            1.0,
+            [1440, 900],
+        )
+        .unwrap();
+        let [width, height] = viewport.size;
+        let view = StudioView {
+            viewport,
+            camera: Camera::looking_at(Vec3::Z * 5.0, Vec3::ZERO, 3.0).unwrap(),
+            projection: reversed_perspective(
+                60.0_f32.to_radians(),
+                width as f32 / height as f32,
+                0.1,
+            )
+            .unwrap(),
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for pressed in [true, false] {
+            show(
+                &mut editor,
+                &mut world,
+                vec![egui::Event::PointerMoved(rotate), button(rotate, pressed)],
+                Some(ViewportInput {
+                    view,
+                    click: !pressed,
+                    events: &[],
+                }),
+            )
+            .output
+            .drop_without_applying_deltas();
+        }
+        let samples = crate::rotation::rings(view, Vec3::ZERO, 1.0)[2]
+            .unwrap()
+            .points();
+        let [from, to, farther] =
+            [samples[23], samples[25], samples[31]].map(|point| point.to_array());
+        let press = |point: [f32; 2]| [StudioEvent::Primary(point, true)];
+        let [pressed, moved, released, pressed_again, cancelled] = [
+            press(from),
+            [StudioEvent::Pointer(to)],
+            [StudioEvent::Primary(to, false)],
+            press(to),
+            [StudioEvent::Key(StudioKey::Escape, true, false)],
+        ];
+        let mut drag_frame = |events: &[StudioEvent], click| {
+            show(
+                &mut editor,
+                &mut world,
+                vec![],
+                Some(ViewportInput {
+                    view,
+                    click,
+                    events,
+                }),
+            )
+        };
+        let before = drag_frame(&pressed, false);
+        assert!(before.viewport_owns_input);
+        before.output.drop_without_applying_deltas();
+        let during = drag_frame(&moved, false);
+        assert!(
+            find_text(&during.output.shapes, |text, point| text.contains("15.000")
+                && point.x > rect.right())
+            .is_some()
+        );
+        during.output.drop_without_applying_deltas();
+        let release = drag_frame(&released, true);
+        assert!(release.viewport_owns_input);
+        release.output.drop_without_applying_deltas();
+        drag_frame(&pressed_again, false)
+            .output
+            .drop_without_applying_deltas();
+        let further_move = [StudioEvent::Pointer(farther)];
+        drag_frame(&further_move, false)
+            .output
+            .drop_without_applying_deltas();
+        drag_frame(&cancelled, false)
+            .output
+            .drop_without_applying_deltas();
+        let result = world.get::<Transform>(entity).unwrap();
+        assert!(
+            result
+                .rotation
+                .dot(Quat::from_rotation_z(15_f32.to_radians()))
+                .abs()
+                > 0.99999
+        );
+        assert_eq!(editor.selected, Some(entity));
     }
 
     #[test]

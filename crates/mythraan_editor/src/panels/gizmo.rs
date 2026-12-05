@@ -3,14 +3,69 @@ use mythraan_ecs::{Entity, World};
 use mythraan_math::{glam::Vec2, transform::Transform};
 use mythraan_runtime::{StudioEvent, StudioKey, StudioView};
 
-use crate::translation::{self, Axis, Drag, HANDLE_LENGTH};
+use crate::{
+    rotation,
+    translation::{self, Axis, HANDLE_LENGTH},
+};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    Move,
+    Rotate,
+}
+
+enum Drag {
+    Move(translation::Drag),
+    Rotate(rotation::Drag),
+}
+
+impl Drag {
+    fn axis(&self) -> Axis {
+        match self {
+            Self::Move(drag) => drag.axis(),
+            Self::Rotate(drag) => drag.axis(),
+        }
+    }
+
+    fn matches(&self, world: &World, selected: Option<Entity>) -> bool {
+        match self {
+            Self::Move(drag) => drag.matches(world, selected),
+            Self::Rotate(drag) => drag.matches(world, selected),
+        }
+    }
+
+    fn update(&mut self, world: &mut World, point: Vec2) {
+        match self {
+            Self::Move(drag) => drag.update(world, point),
+            Self::Rotate(drag) => drag.update(world, point),
+        }
+    }
+
+    fn cancel(self, world: &mut World) {
+        match self {
+            Self::Move(drag) => drag.cancel(world),
+            Self::Rotate(drag) => drag.cancel(world),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Gizmo {
+    mode: Mode,
     drag: Option<Drag>,
 }
 
 impl Gizmo {
+    pub(super) fn tools(&mut self, ui: &mut Ui, world: &mut World) {
+        let before = self.mode;
+        ui.selectable_value(&mut self.mode, Mode::Move, "Move");
+        ui.selectable_value(&mut self.mode, Mode::Rotate, "Rotate");
+        if self.mode != before {
+            self.cancel(world);
+        }
+    }
+
     pub(super) fn cancel(&mut self, world: &mut World) {
         if let Some(drag) = self.drag.take() {
             drag.cancel(world);
@@ -47,7 +102,16 @@ impl Gizmo {
                             .layer_id_at(pos)
                             .is_none_or(|layer| layer == ui.layer_id())
                         && let Some(entity) = selected
-                        && let Some(drag) = Drag::begin(world, entity, input.view, scale, pointer)
+                        && let Some(drag) = match self.mode {
+                            Mode::Move => {
+                                translation::Drag::begin(world, entity, input.view, scale, pointer)
+                                    .map(Drag::Move)
+                            }
+                            Mode::Rotate => {
+                                rotation::Drag::begin(world, entity, input.view, scale, pointer)
+                                    .map(Drag::Rotate)
+                            }
+                        }
                     {
                         self.drag = Some(drag);
                         claimed = true;
@@ -93,39 +157,88 @@ impl Gizmo {
         else {
             return;
         };
-        let handles = translation::handles(view, pivot, ui.ctx().pixels_per_point());
-        let hovered = ui
+        let scale = ui.ctx().pixels_per_point();
+        let pointer = ui
             .ctx()
             .pointer_hover_pos()
             .filter(|&pos| {
                 viewport.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
             })
-            .and_then(|pos| translation::hit(handles, Vec2::new(pos.x, pos.y)));
+            .map(|pos| Vec2::new(pos.x, pos.y));
         let active = self.drag.as_ref().map(Drag::axis);
-        if active.is_some() || hovered.is_some() {
+        let painter = ui.painter().with_clip_rect(viewport);
+        let hovered = match self.mode {
+            Mode::Move => paint_move(
+                &painter,
+                translation::handles(view, pivot, scale),
+                pointer,
+                active,
+            ),
+            Mode::Rotate => paint_rotation(
+                &painter,
+                rotation::rings(view, pivot, scale),
+                pointer,
+                active,
+            ),
+        };
+        if hovered || active.is_some() {
             ui.ctx().set_cursor_icon(if active.is_some() {
                 CursorIcon::Grabbing
             } else {
                 CursorIcon::Grab
             });
         }
-        let painter = ui.painter().with_clip_rect(viewport);
-        for handle in handles.into_iter().flatten() {
-            let (label, color) = axis_style(handle.axis);
-            let origin = pos2(handle.origin.x, handle.origin.y);
-            let direction = vec2(handle.direction.x, handle.direction.y);
-            let highlight = active.or(hovered.map(|handle| handle.axis)) == Some(handle.axis);
-            let width = if highlight { 3.0 } else { 2.0 };
-            painter.arrow(origin, direction * HANDLE_LENGTH, Stroke::new(width, color));
-            painter.text(
-                origin + direction * (HANDLE_LENGTH + 9.0),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::proportional(12.0),
-                color,
-            );
-        }
     }
+}
+
+fn paint_move(
+    painter: &egui::Painter,
+    handles: [Option<translation::Handle>; 3],
+    pointer: Option<Vec2>,
+    active: Option<Axis>,
+) -> bool {
+    let hovered = pointer.and_then(|pos| translation::hit(handles, pos));
+    for handle in handles.into_iter().flatten() {
+        let (label, color) = axis_style(handle.axis);
+        let origin = pos2(handle.origin.x, handle.origin.y);
+        let direction = vec2(handle.direction.x, handle.direction.y);
+        let highlight = active.or(hovered.map(|handle| handle.axis)) == Some(handle.axis);
+        let width = if highlight { 3.0 } else { 2.0 };
+        painter.arrow(origin, direction * HANDLE_LENGTH, Stroke::new(width, color));
+        painter.text(
+            origin + direction * (HANDLE_LENGTH + 9.0),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(12.0),
+            color,
+        );
+    }
+    hovered.is_some()
+}
+
+fn paint_rotation(
+    painter: &egui::Painter,
+    rings: [Option<rotation::Ring>; 3],
+    pointer: Option<Vec2>,
+    active: Option<Axis>,
+) -> bool {
+    let hovered = pointer.and_then(|pos| rotation::hit(rings, pos));
+    let highlight = active.or(hovered.map(|ring| ring.axis));
+    for ring in rings.into_iter().flatten() {
+        let (_, color) = axis_style(ring.axis);
+        let width = if highlight == Some(ring.axis) {
+            3.0
+        } else {
+            2.0
+        };
+        let points = ring
+            .points()
+            .into_iter()
+            .map(|point| pos2(point.x, point.y))
+            .collect();
+        painter.add(egui::Shape::line(points, Stroke::new(width, color)));
+    }
+    hovered.is_some()
 }
 
 fn axis_style(axis: Axis) -> (&'static str, Color32) {

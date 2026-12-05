@@ -7,6 +7,7 @@ mod host;
 mod panels;
 mod picking;
 mod preview;
+mod rotation;
 mod translation;
 
 pub use commands::TransformEdit;
