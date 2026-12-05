@@ -13,6 +13,7 @@ cap-std = "3.4.6"
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 egui = { version = "=0.37.0", default-features = false }
 glam = "0.29.3"
+gltf = { version = "=1.4.1", default-features = false, features = ["utils"] }
 mythraan_app = { path = "crates/mythraan_app" }
 mythraan_core = { path = "crates/mythraan_core" }
 mythraan_ecs = { path = "crates/mythraan_ecs" }
