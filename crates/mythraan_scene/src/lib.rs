@@ -1,0 +1,22 @@
+//! Versioned source data for Mythraan scenes.
+
+#![forbid(unsafe_code)]
+
+mod document;
+mod transform;
+
+pub use document::{SCENE_FORMAT_VERSION, SceneDocument, SceneObject, SceneValidationError};
+pub use transform::{LocalTransformRecord, TransformRecordError};
+
+use mythraan_reflect::{RegisterTypeError, TypeRegistry};
+
+/// Registers the field metadata for the scene document and its records.
+///
+/// # Errors
+///
+/// Returns a registration error if a record's type name collides.
+pub fn register_scene_types(registry: &mut TypeRegistry) -> Result<(), RegisterTypeError> {
+    registry.register::<SceneDocument>()?;
+    registry.register::<SceneObject>()?;
+    registry.register::<LocalTransformRecord>()
+}

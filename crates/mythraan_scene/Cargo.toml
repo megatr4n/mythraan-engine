@@ -1,0 +1,15 @@
+[package]
+name = "mythraan_scene"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mythraan_core.workspace = true
+mythraan_math.workspace = true
+mythraan_reflect.workspace = true
+thiserror.workspace = true
