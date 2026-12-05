@@ -15,6 +15,24 @@ pub(crate) struct StudioId {
     pub(crate) order: u64,
 }
 
+/// Collects the live studio objects in authored outliner order.
+#[must_use]
+pub fn studio_outliner(world: &World) -> Vec<(Entity, String)> {
+    ordered_props(world)
+        .into_iter()
+        .filter_map(|(entity, _)| Some((entity, world.get::<StudioName>(entity)?.0.clone())))
+        .collect()
+}
+
+pub(crate) fn ordered_props(world: &World) -> Vec<(Entity, StudioId)> {
+    let mut objects: Vec<_> = world
+        .query::<&StudioId>()
+        .map(|(entity, id)| (entity, *id))
+        .collect();
+    objects.sort_unstable_by_key(|(_, id)| id.order);
+    objects
+}
+
 /// A reversible deletion of one flat, named studio prop.
 ///
 /// Apply or revert at a frame boundary on the world that issued the entity.
@@ -293,6 +311,7 @@ mod tests {
         let restored = snapshot.restore(&mut world).unwrap();
         assert_ne!(restored, original);
         assert!(world.is_alive(unrelated));
+        assert_eq!(studio_outliner(&world), [(restored, "Wall".to_owned())]);
         assert!(snapshot.is_present(&world));
         assert_eq!(world.get::<StudioName>(restored).unwrap().0, "Wall");
         assert_eq!(world.get::<StudioId>(restored).unwrap().order, 2);

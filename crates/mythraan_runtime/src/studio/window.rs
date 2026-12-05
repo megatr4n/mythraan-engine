@@ -21,7 +21,7 @@ use winit::{
     window::{CursorGrabMode, Window, WindowId},
 };
 
-use crate::{StudioInput, StudioOverlay, StudioSceneResponse, StudioView};
+use crate::{StudioInput, StudioOverlay, StudioSceneResponse, StudioView, studio_outliner};
 
 use super::{
     events::{Events, Fps, cursor},
@@ -166,7 +166,7 @@ impl Active {
                 events: Events::default(),
                 fps: Fps::default(),
                 started: Instant::now(),
-                objects: StudioProps::objects(&world),
+                objects: studio_outliner(&world),
                 props,
                 presented: None,
             })
@@ -236,6 +236,9 @@ impl Active {
                 },
                 &mut self.world,
             );
+            if overlay.take_outliner_refresh() {
+                editor.objects = studio_outliner(&self.world);
+            }
             editor.events.pending.clear();
             editor.events.viewport = Some(frame.viewport);
             editor.events.wants_keyboard = frame.wants_keyboard;
@@ -252,7 +255,7 @@ impl Active {
             if let Some(prop) = frame.add_prop {
                 match editor.props.add(&mut self.world, prop) {
                     Ok(object) => {
-                        overlay.prop_added(object.0);
+                        overlay.prop_placed(&self.world, object.0);
                         editor.objects.push(object);
                     }
                     Err(error) => eprintln!("could not add studio object: {error}"),

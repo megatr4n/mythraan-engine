@@ -10,7 +10,7 @@ use mythraan_render::scene::SceneResources;
 fn studio() -> (World, SceneResources, StudioProps, Vec<(Entity, String)>) {
     let (mut world, resources, _) = Mode::Editor.setup().unwrap();
     let props = StudioProps::new(&mut world).unwrap();
-    let outliner = StudioProps::objects(&world);
+    let outliner = studio_outliner(&world);
     (world, resources, props, outliner)
 }
 

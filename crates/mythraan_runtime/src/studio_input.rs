@@ -146,6 +146,16 @@ pub trait StudioOverlay {
     /// Notifies the editor of a successfully placed prop.
     fn prop_added(&mut self, _entity: Entity) {}
 
+    /// Notifies the editor after placement, with the live world available for history.
+    fn prop_placed(&mut self, _world: &World, entity: Entity) {
+        self.prop_added(entity);
+    }
+
+    /// Requests a rebuild of the runtime outliner after a structural edit.
+    fn take_outliner_refresh(&mut self) -> bool {
+        false
+    }
+
     /// Returns whether a native close request can exit immediately.
     fn close_requested(&mut self) -> bool {
         true

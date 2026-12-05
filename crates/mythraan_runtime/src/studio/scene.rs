@@ -291,7 +291,7 @@ mod tests {
     fn studio_allocates_a_fresh_local_id_after_entity_slot_reuse() {
         let (mut world, _, _) = Mode::Editor.setup().unwrap();
         let mut props = StudioProps::new(&mut world).unwrap();
-        let first = StudioProps::objects(&world);
+        let first = crate::studio_outliner(&world);
         assert_eq!(first.len(), 4);
         assert_eq!(world.get::<StudioId>(first[0].0).unwrap().local, 1);
 
@@ -301,7 +301,10 @@ mod tests {
         assert_eq!(replacement.index(), removed.index());
         assert_ne!(replacement.generation(), removed.generation());
         assert_eq!(world.get::<StudioId>(replacement).unwrap().local, 5);
-        assert_eq!(StudioProps::objects(&world).last().unwrap().0, replacement);
+        assert_eq!(
+            crate::studio_outliner(&world).last().unwrap().0,
+            replacement
+        );
     }
 
     #[test]

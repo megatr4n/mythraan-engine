@@ -6,7 +6,7 @@ use mythraan_scene::{SceneDocument, SceneObject};
 use crate::{
     STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioSceneError, StudioSceneRequest,
     StudioSceneResponse,
-    studio_edit::{StudioId, StudioName},
+    studio_edit::{StudioId, StudioName, ordered_props, studio_outliner},
     studio_scene::build_studio_world,
 };
 
@@ -23,7 +23,7 @@ impl StudioProps {
             StudioSceneRequest::Snapshot => self.snapshot(world).map(StudioSceneResponse::Snapshot),
             StudioSceneRequest::Replace(document) => {
                 let candidate = build_studio_world(&document, &self.mesh, &self.material)?;
-                let objects = Self::objects(&candidate);
+                let objects = studio_outliner(&candidate);
                 let next_names = next_names(document.objects());
                 *world = candidate;
                 *outliner = objects;
@@ -36,7 +36,7 @@ impl StudioProps {
     }
 
     fn snapshot(&self, world: &World) -> Result<SceneDocument, StudioSceneError> {
-        let ordered = Self::ordered(world);
+        let ordered = ordered_props(world);
         let mut objects = Vec::with_capacity(ordered.len());
         for (entity, StudioId { local: id, .. }) in ordered {
             if world.parent(entity).is_some() || world.children(entity).is_some() {

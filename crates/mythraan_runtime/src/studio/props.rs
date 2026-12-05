@@ -55,25 +55,6 @@ impl StudioProps {
         })
     }
 
-    pub(super) fn objects(world: &World) -> Vec<(Entity, String)> {
-        Self::ordered(world)
-            .into_iter()
-            .filter_map(|(entity, _)| {
-                let name = world.get::<StudioName>(entity)?;
-                Some((entity, name.0.clone()))
-            })
-            .collect()
-    }
-
-    fn ordered(world: &World) -> Vec<(Entity, StudioId)> {
-        let mut objects: Vec<_> = world
-            .query::<&StudioId>()
-            .map(|(entity, id)| (entity, *id))
-            .collect();
-        objects.sort_unstable_by_key(|(_, id)| id.order);
-        objects
-    }
-
     pub(super) fn add(
         &mut self,
         world: &mut World,
