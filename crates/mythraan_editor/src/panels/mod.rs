@@ -8,7 +8,7 @@ use mythraan_math::{
     transform::{GlobalTransform, Transform},
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
-use mythraan_runtime::{StudioEvent, StudioProp, StudioView};
+use mythraan_runtime::{DeleteStudioProp, StudioEvent, StudioKey, StudioProp, StudioView};
 
 use crate::{
     TransformEdit, picking,
@@ -56,6 +56,7 @@ pub(crate) struct EditorPanels {
     select_on_open: bool,
     object_filter: String,
     gizmo: gizmo::Gizmo,
+    viewport_focused: bool,
 }
 
 impl EditorPanels {
@@ -70,6 +71,7 @@ impl EditorPanels {
             select_on_open: true,
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
+            viewport_focused: false,
         })
     }
 
@@ -80,6 +82,7 @@ impl EditorPanels {
     pub(crate) fn reset_context(&mut self) {
         self.context = themed_context();
         self.gizmo = gizmo::Gizmo::default();
+        self.viewport_focused = false;
     }
 
     /// Borrows the retained context for tessellation and focus queries.
@@ -96,15 +99,27 @@ impl EditorPanels {
         fps: Option<f64>,
         presented: Option<ViewportInput<'_>>,
     ) -> PanelFrame {
-        let editable = |entity| world.get::<Transform>(entity).is_some();
         self.selected = self.selected.filter(|&entity| {
-            editable(entity) && objects.iter().any(|(object, _)| *object == entity)
+            world.get::<Transform>(entity).is_some()
+                && objects.iter().any(|(object, _)| *object == entity)
         });
+        // Structural edits run once at the frame boundary, before egui visits the scene.
+        let remaining;
+        let objects = if let Some(removed) = self.delete_selected(&input, presented, world) {
+            remaining = objects
+                .iter()
+                .filter(|(entity, _)| *entity != removed)
+                .cloned()
+                .collect::<Vec<_>>();
+            remaining.as_slice()
+        } else {
+            objects
+        };
         if std::mem::take(&mut self.select_on_open) && self.selected.is_none() {
             self.selected = objects
                 .iter()
                 .map(|(entity, _)| *entity)
-                .find(|&id| editable(id));
+                .find(|&id| world.get::<Transform>(id).is_some());
         }
         let mut viewport = Rect::NOTHING;
         let mut toggle_grid = false;
@@ -143,6 +158,12 @@ impl EditorPanels {
                         && point.x < rect.right()
                         && point.y < rect.bottom()
                     {
+                        self.viewport_focused = true;
+                        ui.ctx().memory_mut(|memory| {
+                            if let Some(id) = memory.focused() {
+                                memory.surrender_focus(id);
+                            }
+                        });
                         self.selected = picking::pick(
                             view,
                             Vec2::new(point.x, point.y) * scale,
@@ -281,6 +302,60 @@ impl EditorPanels {
             viewport_owns_input,
         }
     }
+
+    fn delete_selected(
+        &mut self,
+        input: &egui::RawInput,
+        presented: Option<ViewportInput<'_>>,
+        world: &mut World,
+    ) -> Option<Entity> {
+        if !input.focused || presented.is_none_or(changes_viewport_focus) {
+            self.viewport_focused = false;
+        }
+        if !self.viewport_focused
+            || self.gizmo.is_dragging()
+            || self.context.egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(&self.context)
+            || input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }))
+            || !input.events.iter().any(is_delete_press)
+        {
+            return None;
+        }
+        let entity = self.selected?;
+        if DeleteStudioProp::new(world, entity)?.apply(world) {
+            self.selected = None;
+            return Some(entity);
+        }
+        None
+    }
+}
+
+fn changes_viewport_focus(input: ViewportInput<'_>) -> bool {
+    let rect = input.view.viewport;
+    input.events.iter().any(|event| match *event {
+        StudioEvent::Primary(point, true) => point.iter().enumerate().any(|(axis, &value)| {
+            let start = rect.origin[axis] as f32;
+            !(start..start + rect.size[axis] as f32).contains(&value)
+        }),
+        StudioEvent::Key(StudioKey::Tab, true, _)
+        | StudioEvent::CameraCapture
+        | StudioEvent::PointerGone
+        | StudioEvent::Focus(false) => true,
+        _ => false,
+    })
+}
+
+fn is_delete_press(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key {
+        key: egui::Key::Delete | egui::Key::Backspace,
+        pressed: true,
+        repeat: false,
+        modifiers,
+        ..
+    } if modifiers.is_none())
 }
 
 fn panel_heading(ui: &mut egui::Ui, label: &'static str) {
@@ -465,6 +540,65 @@ fn themed_context() -> egui::Context {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_shortcut_matches_only_unmodified_first_presses() {
+        for key in [egui::Key::Delete, egui::Key::Backspace] {
+            let event = |pressed, repeat, modifiers| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat,
+                modifiers,
+            };
+            assert!(is_delete_press(&event(true, false, egui::Modifiers::NONE)));
+            assert!(!is_delete_press(&event(true, true, egui::Modifiers::NONE)));
+            assert!(!is_delete_press(&event(
+                false,
+                false,
+                egui::Modifiers::NONE
+            )));
+            assert!(!is_delete_press(&event(true, false, egui::Modifiers::ALT)));
+        }
+    }
+
+    #[test]
+    fn outside_click_camera_capture_tab_and_blur_clear_delete_focus() {
+        use mythraan_math::{
+            camera::Camera,
+            glam::{Mat4, Vec3},
+        };
+        use mythraan_runtime::PixelRect;
+
+        let view = StudioView {
+            camera: Camera::looking_at(Vec3::Z, Vec3::ZERO, 1.0).unwrap(),
+            projection: Mat4::IDENTITY,
+            viewport: PixelRect {
+                origin: [0, 36],
+                size: [1100, 864],
+            },
+        };
+        let changes = |events: &[StudioEvent]| {
+            changes_viewport_focus(ViewportInput {
+                view,
+                click: false,
+                events,
+            })
+        };
+        let acquire = [StudioEvent::Primary([1099.0, 36.0], true)];
+        assert!(!changes(&acquire));
+        let release = [StudioEvent::Primary([1100.0, 50.0], false)];
+        assert!(!changes(&release));
+        for events in [
+            [StudioEvent::Primary([1100.0, 50.0], true)],
+            [StudioEvent::Focus(false)],
+            [StudioEvent::PointerGone],
+            [StudioEvent::CameraCapture],
+            [StudioEvent::Key(StudioKey::Tab, true, false)],
+        ] {
+            assert!(changes(&events));
+        }
+    }
 
     fn find_text(
         shapes: &[egui::epaint::ClippedShape],

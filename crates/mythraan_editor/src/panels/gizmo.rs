@@ -63,6 +63,10 @@ pub(super) struct Gizmo {
 }
 
 impl Gizmo {
+    pub(super) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     pub(super) fn tools(&mut self, ui: &mut Ui, world: &mut World) {
         let before = self.mode;
         ui.selectable_value(&mut self.mode, Mode::Move, "Move");
