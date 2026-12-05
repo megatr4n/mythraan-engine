@@ -156,6 +156,12 @@ pub struct StudioPropSnapshot {
 }
 
 impl StudioPropSnapshot {
+    /// Returns the stable identity used to find a prop restored through history.
+    #[must_use]
+    pub const fn target(&self) -> &StudioTarget {
+        &self.target
+    }
+
     /// Captures a valid, flat prop from its current generation.
     #[must_use]
     pub fn capture(world: &World, entity: Entity) -> Option<Self> {

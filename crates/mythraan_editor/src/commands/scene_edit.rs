@@ -24,6 +24,13 @@ enum Edit {
 }
 
 impl SceneEdit {
+    pub(crate) fn target(&self) -> &StudioTarget {
+        match &self.0 {
+            Edit::Transform { target, .. } => target,
+            Edit::Presence { prop, .. } => prop.target(),
+        }
+    }
+
     /// Captures a validated transform edit or an already completed gesture.
     #[must_use]
     pub fn transform(

@@ -74,6 +74,10 @@ impl StudioOverlay for Host {
         self.panels.select(entity);
     }
 
+    fn take_outliner_refresh(&mut self) -> bool {
+        std::mem::take(&mut self.panels.outliner_refresh)
+    }
+
     fn close_requested(&mut self) -> bool {
         self.panels.files.close_requested = true;
         false

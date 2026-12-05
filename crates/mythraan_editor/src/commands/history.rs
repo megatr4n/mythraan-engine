@@ -1,4 +1,5 @@
 use mythraan_ecs::World;
+use mythraan_runtime::StudioTarget;
 use thiserror::Error;
 
 use super::SceneEdit;
@@ -120,6 +121,15 @@ impl SceneHistory {
             .checked_sub(1)
             .and_then(|index| self.entries.get(index))
             .map_or(0, |entry| entry.revision)
+    }
+
+    pub(crate) fn replay_target(&self, redo: bool) -> Option<StudioTarget> {
+        let index = if redo {
+            self.cursor
+        } else {
+            self.cursor.checked_sub(1)?
+        };
+        Some(self.entries.get(index)?.edit.target().clone())
     }
 
     fn next_revision(&self) -> Result<u64, HistoryError> {

@@ -8,7 +8,9 @@ use mythraan_math::{
     transform::{GlobalTransform, Transform},
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
-use mythraan_runtime::{PixelRect, StudioEvent, StudioKey, StudioProp, StudioView};
+use mythraan_runtime::{
+    PixelRect, StudioEvent, StudioKey, StudioProp, StudioView, studio_outliner,
+};
 
 use crate::{
     SceneEdit, SceneHistory, picking,
@@ -17,6 +19,7 @@ use crate::{
 };
 
 mod gizmo;
+mod history_controls;
 mod inspector;
 
 const FIELD: Color32 = Color32::from_rgb(0x0d, 0x0e, 0x11);
@@ -56,6 +59,8 @@ pub(crate) struct EditorPanels {
     selected: Option<Entity>,
     select_on_open: bool,
     pub(crate) history: SceneHistory,
+    history_action: Option<history_controls::Action>,
+    pub(crate) outliner_refresh: bool,
     pub(crate) files: SceneFiles,
     object_filter: String,
     gizmo: gizmo::Gizmo,
@@ -74,6 +79,8 @@ impl EditorPanels {
             selected: None,
             select_on_open: true,
             history: SceneHistory::default(),
+            history_action: None,
+            outliner_refresh: false,
             files: SceneFiles::default(),
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
@@ -89,6 +96,8 @@ impl EditorPanels {
     pub(crate) fn scene_replaced(&mut self) {
         self.selected = None;
         self.history = SceneHistory::default();
+        self.history_action = None;
+        self.outliner_refresh = false;
         self.select_on_open = false;
         self.gizmo = gizmo::Gizmo::default();
         self.inspector_draft = None;
@@ -103,6 +112,8 @@ impl EditorPanels {
     pub(crate) fn reset_context(&mut self) {
         self.context = themed_context();
         self.history = SceneHistory::default();
+        self.history_action = None;
+        self.outliner_refresh = false;
         self.gizmo = gizmo::Gizmo::default();
         self.inspector_draft = None;
         self.viewport_focused = false;
@@ -116,7 +127,7 @@ impl EditorPanels {
     /// Shows panels and applies any validated edit before the caller collects the scene.
     pub fn show(
         &mut self,
-        input: egui::RawInput,
+        mut input: egui::RawInput,
         world: &mut World,
         objects: &[(Entity, String)],
         fps: Option<f64>,
@@ -150,13 +161,24 @@ impl EditorPanels {
         }
         let file_modal = self.files.busy();
         let presented = presented.filter(|_| !file_modal);
+        let can_replay = !file_modal && !self.gizmo.is_dragging() && self.inspector_draft.is_none();
+        let queued = self.history_action.take();
+        let replayed = can_replay
+            && queued
+                .or_else(|| history_controls::shortcut(&mut input, &self.context))
+                .is_some_and(|action| self.replay(world, action));
+        let refreshed = replayed.then(|| studio_outliner(world));
+        let objects = refreshed.as_deref().unwrap_or(objects);
         self.selected = self.selected.filter(|&entity| {
             world.get::<Transform>(entity).is_some()
                 && objects.iter().any(|(object, _)| *object == entity)
         });
         // Structural edits run once at the frame boundary, before egui visits the scene.
         let remaining;
-        let objects = if let Some(removed) = self.delete_selected(&input, presented, world) {
+        let removed = (!replayed)
+            .then(|| self.delete_selected(&input, presented, world))
+            .flatten();
+        let objects = if let Some(removed) = removed {
             remaining = objects
                 .iter()
                 .filter(|(entity, _)| *entity != removed)
@@ -180,7 +202,7 @@ impl EditorPanels {
             self.gizmo.cancel(world);
         }
         let mut viewport_owns_input = file_modal;
-        let mut interaction = presented;
+        let mut interaction = presented.filter(|_| !replayed);
         let chrome = Frame::new()
             .fill(BAR)
             .inner_margin(Margin::symmetric(10, 5));
@@ -240,6 +262,7 @@ impl EditorPanels {
                         ui.separator();
                         self.files
                             .menu(ui, !file_modal && !self.gizmo.is_dragging());
+                        self.history_action = history_controls::menu(ui, &self.history, can_replay);
                         ui.menu_button("View", |ui| {
                             if ui.button("Toggle Grid    G").clicked() {
                                 toggle_grid = true;
@@ -350,7 +373,7 @@ impl EditorPanels {
                 self.gizmo.paint(ui, viewport, view, world, self.selected);
             }
         });
-        if !cancel_inspector {
+        if !cancel_inspector && !replayed {
             inspector::update(&mut self.inspector_draft, world, &mut self.history, pending);
         }
         if self.files.busy() {
@@ -362,6 +385,28 @@ impl EditorPanels {
             toggle_grid,
             add_prop,
             viewport_owns_input,
+        }
+    }
+
+    fn replay(&mut self, world: &mut World, action: history_controls::Action) -> bool {
+        let redo = action == history_controls::Action::Redo;
+        let target = self.history.replay_target(redo);
+        let result = if redo {
+            self.history.redo(world)
+        } else {
+            self.history.undo(world)
+        };
+        match result {
+            Ok(true) => {
+                self.selected = target.and_then(|target| target.resolve(world));
+                self.outliner_refresh = true;
+                true
+            }
+            Ok(false) => false,
+            Err(error) => {
+                eprintln!("could not replay studio edit: {error}");
+                false
+            }
         }
     }
 
