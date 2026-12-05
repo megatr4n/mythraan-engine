@@ -90,8 +90,10 @@ impl SceneFiles {
                     if std::mem::take(&mut self.focus_filename) {
                         entry.request_focus();
                     }
-                    if !self.filename.trim().is_empty()
-                        && (ui.button(action).clicked()
+                    let valid = !self.filename.trim().is_empty();
+                    let submit = ui.add_enabled(valid, egui::Button::new(action)).clicked();
+                    if valid
+                        && (submit
                             || entry.lost_focus()
                                 && ui.input(|input| input.key_pressed(egui::Key::Enter)))
                     {

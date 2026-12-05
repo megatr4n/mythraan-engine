@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use mythraan_app::{App, Plugin};
 use mythraan_core::vfs::DirVfs;
 use mythraan_ecs::{Entity, World};
@@ -21,6 +23,15 @@ impl Plugin for EditorPlugin {
 
 /// Opens the native editor on the example studio scene.
 pub fn run(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    run_with_scene_directory(app, &std::env::current_dir()?)
+}
+
+/// Opens the native editor with file commands scoped to an existing directory.
+pub fn run_with_scene_directory(
+    app: &mut App,
+    directory: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mount = DirVfs::new(directory)?;
     let mut panels = app
         .world_mut()
         .resources_mut()
@@ -28,7 +39,7 @@ pub fn run(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         .ok_or_else(|| {
             std::io::Error::other("register EditorPlugin before launching the studio")
         })??;
-    panels.files.mount = Some(DirVfs::new(std::env::current_dir()?)?);
+    panels.files.mount = Some(mount);
     run_studio(Host {
         panels,
         modifiers: StudioModifiers::default(),
