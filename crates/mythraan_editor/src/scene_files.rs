@@ -1,0 +1,254 @@
+use mythraan_core::vfs::DirVfs;
+use mythraan_runtime::{StudioSceneError, StudioSceneRequest, StudioSceneResponse};
+use mythraan_scene::SceneDocument;
+
+enum Leave {
+    Open(String),
+    Close,
+}
+
+enum Dialog {
+    Open,
+    Save(Option<Leave>),
+    Unsaved(Leave),
+    Error(String),
+}
+
+enum Operation {
+    Open(String),
+    Save(String, Option<Leave>),
+}
+
+#[derive(PartialEq, Eq)]
+enum Choice {
+    Wait,
+    Confirm,
+    Cancel,
+    Save,
+    Discard,
+}
+
+#[derive(Default)]
+pub(crate) struct SceneFiles {
+    pub(crate) mount: Option<DirVfs>,
+    pub(crate) close_requested: bool,
+    pub(crate) close: bool,
+    path: Option<String>,
+    pending: Option<(Option<StudioSceneRequest>, Operation)>,
+    dialog: Option<Dialog>,
+    filename: String,
+    focus_filename: bool,
+}
+
+impl SceneFiles {
+    pub(crate) fn busy(&self) -> bool {
+        self.dialog.is_some() || self.pending.is_some()
+    }
+
+    pub(crate) fn menu(&mut self, ui: &mut egui::Ui, allow: bool) {
+        ui.add_enabled_ui(allow && !self.busy(), |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.button("Open Scene…").clicked() {
+                    self.ask_path(Dialog::Open);
+                    ui.close();
+                }
+                if ui.button("Save Scene").clicked() {
+                    self.save(None);
+                    ui.close();
+                }
+                if ui.button("Save Scene As…").clicked() {
+                    self.ask_path(Dialog::Save(None));
+                    ui.close();
+                }
+                if ui.button("Close Window").clicked() {
+                    self.close_requested = true;
+                    ui.close();
+                }
+                if let Some(path) = &self.path {
+                    ui.separator();
+                    ui.add(egui::Label::new(path).wrap());
+                }
+            });
+        });
+    }
+
+    pub(crate) fn show_dialog(&mut self, ctx: &egui::Context, dirty: bool) {
+        let Some(dialog) = self.dialog.take() else {
+            return;
+        };
+        let modal =
+            egui::Modal::new(egui::Id::unique("scene files")).show(ctx, |ui| match &dialog {
+                Dialog::Open | Dialog::Save(_) => {
+                    let action = if matches!(dialog, Dialog::Open) {
+                        "Open"
+                    } else {
+                        "Save"
+                    };
+                    ui.heading(format!("{action} Scene"));
+                    ui.label("Enter a .scene.ron path relative to the scene directory.");
+                    let entry = ui.text_edit_singleline(&mut self.filename);
+                    if std::mem::take(&mut self.focus_filename) {
+                        entry.request_focus();
+                    }
+                    if !self.filename.trim().is_empty()
+                        && (ui.button(action).clicked()
+                            || entry.lost_focus()
+                                && ui.input(|input| input.key_pressed(egui::Key::Enter)))
+                    {
+                        Choice::Confirm
+                    } else if ui.button("Cancel").clicked() {
+                        Choice::Cancel
+                    } else {
+                        Choice::Wait
+                    }
+                }
+                Dialog::Unsaved(_) => {
+                    ui.heading("Unsaved changes");
+                    ui.label("Save the current scene before continuing?");
+                    ui.horizontal(|ui| {
+                        for (label, choice) in [
+                            ("Save", Choice::Save),
+                            ("Discard", Choice::Discard),
+                            ("Cancel", Choice::Cancel),
+                        ] {
+                            if ui.button(label).clicked() {
+                                return choice;
+                            }
+                        }
+                        Choice::Wait
+                    })
+                    .inner
+                }
+                Dialog::Error(message) => {
+                    ui.heading("Scene file error");
+                    ui.label(message.as_str());
+                    if ui.button("OK").clicked() {
+                        Choice::Cancel
+                    } else {
+                        Choice::Wait
+                    }
+                }
+            });
+        let choice = if modal.should_close() {
+            Choice::Cancel
+        } else {
+            modal.inner
+        };
+        self.choose(dialog, choice, dirty);
+    }
+
+    fn choose(&mut self, dialog: Dialog, choice: Choice, dirty: bool) {
+        match (dialog, choice) {
+            (dialog, Choice::Wait) => self.dialog = Some(dialog),
+            (Dialog::Open, Choice::Confirm) => {
+                self.leave(Leave::Open(self.filename.trim().to_owned()), dirty)
+            }
+            (Dialog::Save(then), Choice::Confirm) => {
+                self.queue_save(self.filename.trim().to_owned(), then)
+            }
+            (Dialog::Unsaved(leave), Choice::Save) => self.save(Some(leave)),
+            (Dialog::Unsaved(leave), Choice::Discard) => self.proceed(leave),
+            _ => {}
+        }
+    }
+
+    fn ask_path(&mut self, dialog: Dialog) {
+        self.filename = self.path.clone().unwrap_or_default();
+        self.focus_filename = true;
+        self.dialog = Some(dialog);
+    }
+
+    pub(crate) fn handle_close(&mut self, dirty: bool) {
+        self.dialog = None;
+        self.leave(Leave::Close, dirty);
+    }
+
+    fn leave(&mut self, leave: Leave, dirty: bool) {
+        if dirty {
+            self.dialog = Some(Dialog::Unsaved(leave));
+        } else {
+            self.proceed(leave);
+        }
+    }
+
+    fn proceed(&mut self, leave: Leave) {
+        match leave {
+            Leave::Close => self.close = true,
+            Leave::Open(path) => match self.mounted().and_then(|mount| {
+                SceneDocument::load(mount, &path).map_err(|error| error.to_string())
+            }) {
+                Ok(document) => {
+                    self.pending = Some((
+                        Some(StudioSceneRequest::Replace(document)),
+                        Operation::Open(path),
+                    ))
+                }
+                Err(error) => self.dialog = Some(Dialog::Error(error)),
+            },
+        }
+    }
+
+    fn save(&mut self, then: Option<Leave>) {
+        if let Some(path) = self.path.clone() {
+            self.queue_save(path, then);
+        } else {
+            self.ask_path(Dialog::Save(then));
+        }
+    }
+
+    fn queue_save(&mut self, path: String, then: Option<Leave>) {
+        self.pending = Some((
+            Some(StudioSceneRequest::Snapshot),
+            Operation::Save(path, then),
+        ));
+    }
+
+    pub(crate) fn take_request(&mut self) -> Option<StudioSceneRequest> {
+        self.pending.as_mut()?.0.take()
+    }
+
+    pub(crate) fn complete(
+        &mut self,
+        response: Result<StudioSceneResponse, StudioSceneError>,
+        dirty: &mut bool,
+    ) {
+        let Some((_, operation)) = self.pending.take() else {
+            return;
+        };
+        match (response, operation) {
+            (Ok(StudioSceneResponse::Replaced), Operation::Open(path)) => {
+                self.path = Some(path);
+                *dirty = false;
+            }
+            (Ok(StudioSceneResponse::Snapshot(document)), Operation::Save(path, then)) => {
+                match self.mounted().and_then(|mount| {
+                    document
+                        .save(mount, &path)
+                        .map_err(|error| error.to_string())
+                }) {
+                    Ok(()) => {
+                        self.path = Some(path);
+                        *dirty = false;
+                        if let Some(leave) = then {
+                            self.proceed(leave);
+                        }
+                    }
+                    Err(error) => self.dialog = Some(Dialog::Error(error)),
+                }
+            }
+            (Err(error), Operation::Open(path) | Operation::Save(path, _)) => {
+                self.dialog = Some(Dialog::Error(format!("{path}: {error}")));
+            }
+            _ => self.dialog = Some(Dialog::Error("Unexpected scene response".to_owned())),
+        }
+    }
+
+    fn mounted(&self) -> Result<&DirVfs, String> {
+        self.mount
+            .as_ref()
+            .ok_or_else(|| "The scene directory is unavailable.".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests;

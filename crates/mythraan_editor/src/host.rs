@@ -1,10 +1,11 @@
 use mythraan_app::{App, Plugin};
+use mythraan_core::vfs::DirVfs;
 use mythraan_ecs::{Entity, World};
 use mythraan_reflect::RegisterTypeError;
 use mythraan_runtime::{
     PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey, StudioModifiers,
-    StudioOverlay, StudioSceneError, StudioSceneResponse, StudioView, UiFrame, UiMesh,
-    UiTextureUpdate, UiVertex, run_studio,
+    StudioOverlay, StudioSceneError, StudioSceneRequest, StudioSceneResponse, StudioView, UiFrame,
+    UiMesh, UiTextureUpdate, UiVertex, run_studio,
 };
 
 use crate::panels::{EditorPanels, ViewportInput};
@@ -20,13 +21,14 @@ impl Plugin for EditorPlugin {
 
 /// Opens the native editor on the example studio scene.
 pub fn run(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
-    let panels = app
+    let mut panels = app
         .world_mut()
         .resources_mut()
         .remove::<Result<EditorPanels, RegisterTypeError>>()
         .ok_or_else(|| {
             std::io::Error::other("register EditorPlugin before launching the studio")
         })??;
+    panels.files.mount = Some(DirVfs::new(std::env::current_dir()?)?);
     run_studio(Host {
         panels,
         modifiers: StudioModifiers::default(),
@@ -54,11 +56,27 @@ impl StudioOverlay for Host {
         self.panels.scene_dirty = true;
     }
 
+    fn close_requested(&mut self) -> bool {
+        self.panels.files.close_requested = true;
+        false
+    }
+
+    fn should_close(&self) -> bool {
+        self.panels.files.close
+    }
+
+    fn take_scene_request(&mut self) -> Option<StudioSceneRequest> {
+        self.panels.files.take_request()
+    }
+
     fn scene_request_finished(&mut self, result: Result<StudioSceneResponse, StudioSceneError>) {
         if matches!(result, Ok(StudioSceneResponse::Replaced)) {
             self.panels.scene_replaced();
             self.presented_view(None);
         }
+        self.panels
+            .files
+            .complete(result, &mut self.panels.scene_dirty);
     }
 
     fn presented_view(&mut self, view: Option<StudioView>) {

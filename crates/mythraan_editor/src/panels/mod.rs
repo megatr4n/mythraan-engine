@@ -13,6 +13,7 @@ use mythraan_runtime::{DeleteStudioProp, StudioEvent, StudioKey, StudioProp, Stu
 use crate::{
     TransformEdit, picking,
     preview::{BAR, BORDER, Layout as WorkspaceLayout, PANEL, TOP},
+    scene_files::SceneFiles,
 };
 
 mod gizmo;
@@ -55,6 +56,7 @@ pub(crate) struct EditorPanels {
     selected: Option<Entity>,
     select_on_open: bool,
     pub(crate) scene_dirty: bool,
+    pub(crate) files: SceneFiles,
     object_filter: String,
     gizmo: gizmo::Gizmo,
     viewport_focused: bool,
@@ -71,6 +73,7 @@ impl EditorPanels {
             selected: None,
             select_on_open: true,
             scene_dirty: false,
+            files: SceneFiles::default(),
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
             viewport_focused: false,
@@ -114,6 +117,12 @@ impl EditorPanels {
         fps: Option<f64>,
         presented: Option<ViewportInput<'_>>,
     ) -> PanelFrame {
+        if std::mem::take(&mut self.files.close_requested) {
+            self.gizmo.cancel(world);
+            self.files.handle_close(self.scene_dirty);
+        }
+        let file_modal = self.files.busy();
+        let presented = presented.filter(|_| !file_modal);
         self.selected = self.selected.filter(|&entity| {
             world.get::<Transform>(entity).is_some()
                 && objects.iter().any(|(object, _)| *object == entity)
@@ -144,7 +153,7 @@ impl EditorPanels {
         if presented.is_none() {
             self.gizmo.cancel(world);
         }
-        let mut viewport_owns_input = false;
+        let mut viewport_owns_input = file_modal;
         let mut interaction = presented;
         let chrome = Frame::new()
             .fill(BAR)
@@ -152,6 +161,7 @@ impl EditorPanels {
         let panel = Frame::new().fill(PANEL);
         let body = Frame::new().inner_margin(8);
         let output = self.context.run_ui(input, |ui| {
+            self.files.show_dialog(ui.ctx(), self.scene_dirty);
             let size = ui.available_size();
             let Some(layout) = WorkspaceLayout::new([size.x.round() as u32, size.y.round() as u32])
             else {
@@ -203,6 +213,8 @@ impl EditorPanels {
                             ui.label(RichText::new("Modified").small().color(MUTED));
                         }
                         ui.separator();
+                        self.files
+                            .menu(ui, !file_modal && !self.gizmo.is_dragging());
                         ui.menu_button("View", |ui| {
                             if ui.button("Toggle Grid    G").clicked() {
                                 toggle_grid = true;

@@ -1171,10 +1171,12 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "mythraan_app",
+ "mythraan_core",
  "mythraan_ecs",
  "mythraan_math",
  "mythraan_reflect",
  "mythraan_runtime",
+ "mythraan_scene",
 ]
 
 [[package]]

@@ -9,6 +9,7 @@ mod picking;
 mod preview;
 mod rotation;
 mod scaling;
+mod scene_files;
 mod translation;
 
 pub use commands::TransformEdit;
