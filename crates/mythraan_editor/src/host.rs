@@ -3,7 +3,7 @@ use mythraan_ecs::{Entity, World};
 use mythraan_reflect::RegisterTypeError;
 use mythraan_runtime::{
     PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey, StudioModifiers,
-    StudioOverlay, UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio,
+    StudioOverlay, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio,
 };
 
 use crate::panels::EditorPanels;
@@ -29,22 +29,34 @@ pub fn run(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     run_studio(Host {
         panels,
         modifiers: StudioModifiers::default(),
+        view: None,
+        primary_down: false,
     })
 }
 
 struct Host {
     panels: EditorPanels,
     modifiers: StudioModifiers,
+    view: Option<StudioView>,
+    primary_down: bool,
 }
 
 impl StudioOverlay for Host {
     fn replace_surface(&mut self) {
         self.panels.reset_context();
         self.modifiers = StudioModifiers::default();
+        self.presented_view(None);
     }
 
     fn prop_added(&mut self, entity: Entity) {
         self.panels.select(entity);
+    }
+
+    fn presented_view(&mut self, view: Option<StudioView>) {
+        self.view = view;
+        if view.is_none() {
+            self.primary_down = false;
+        }
     }
 
     fn frame(&mut self, mut input: StudioInput<'_>, world: &mut World) -> StudioFrame {
@@ -62,7 +74,19 @@ impl StudioOverlay for Host {
             });
         }
         let raw = egui_input(&input, &mut self.modifiers);
-        let frame = self.panels.show(raw, world, input.objects, input.fps);
+        let view = self
+            .view
+            .filter(|view| input.focused && view.viewport.fits(input.extent));
+        if view.is_none() {
+            self.primary_down = false;
+        }
+        let viewport = view.map(|view| {
+            let click = completed_click(&mut self.primary_down, input.events);
+            (view, click)
+        });
+        let frame = self
+            .panels
+            .show(raw, world, input.objects, input.fps, viewport);
         let context = self.panels.context();
         let scale = frame.output.pixels_per_point;
         let viewport = rect(frame.viewport, scale, input.extent).unwrap_or(PixelRect {
@@ -87,6 +111,22 @@ impl StudioOverlay for Host {
             cursor,
         }
     }
+}
+
+fn completed_click(primary_down: &mut bool, events: &[StudioEvent]) -> bool {
+    let mut released = false;
+    for event in events {
+        match event {
+            StudioEvent::Primary(_, true) => *primary_down = true,
+            StudioEvent::Primary(_, false) => released |= std::mem::take(primary_down),
+            StudioEvent::CameraCapture | StudioEvent::PointerGone | StudioEvent::Focus(false) => {
+                *primary_down = false;
+                released = false;
+            }
+            _ => {}
+        }
+    }
+    released
 }
 
 fn egui_input(input: &StudioInput<'_>, previous: &mut StudioModifiers) -> egui::RawInput {
@@ -253,6 +293,31 @@ fn paint(context: &egui::Context, mut output: egui::FullOutput, extent: [u32; 2]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_capture_and_focus_loss_cancel_an_unfinished_click() {
+        for cancel in [
+            StudioEvent::CameraCapture,
+            StudioEvent::Focus(false),
+            StudioEvent::PointerGone,
+        ] {
+            let mut down = false;
+            let [press, release] = [
+                StudioEvent::Primary([100.0, 100.0], true),
+                StudioEvent::Primary([100.0, 100.0], false),
+            ];
+            assert!(!completed_click(&mut down, &[press]));
+            assert!(down);
+            assert!(!completed_click(&mut down, &[cancel]));
+            assert!(!completed_click(&mut down, &[release]));
+        }
+        let mut down = true;
+        assert!(completed_click(
+            &mut down,
+            &[StudioEvent::Primary([100.0, 100.0], false)]
+        ));
+        assert!(!down);
+    }
 
     #[test]
     fn retina_input_uses_points_and_preserves_modifier_event_order() {

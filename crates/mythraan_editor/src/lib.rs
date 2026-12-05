@@ -5,6 +5,7 @@
 mod commands;
 mod host;
 mod panels;
+mod picking;
 mod preview;
 
 pub use commands::TransformEdit;

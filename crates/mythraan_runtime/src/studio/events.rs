@@ -50,7 +50,11 @@ impl Events {
     }
 
     pub(super) fn set_looking(&mut self, pressed: bool) {
-        self.looking = pressed && self.camera_allowed();
+        let looking = pressed && self.camera_allowed();
+        if looking && !self.looking {
+            self.pending.push(StudioEvent::CameraCapture);
+        }
+        self.looking = looking;
     }
 
     pub(super) fn camera_delta(&self, previous: Option<[f32; 2]>) -> [f32; 2] {
@@ -85,6 +89,7 @@ impl Events {
                 ..
             } => self
                 .pointer
+                .filter(|_| !self.looking || !state.is_pressed())
                 .map(|position| StudioEvent::Primary(position, *state == ElementState::Pressed)),
             WindowEvent::MouseWheel { delta, .. } => {
                 let (delta, lines) = match delta {
@@ -218,6 +223,10 @@ mod tests {
         };
         assert!(events.camera_allowed());
         events.set_looking(true);
+        assert!(matches!(
+            events.pending.as_slice(),
+            [StudioEvent::CameraCapture]
+        ));
         assert_eq!(events.camera_delta(Some([495.0, 103.0])), [5.0, -3.0]);
         events.pointer = Some([1140.0, 100.0]);
         assert!(!events.camera_allowed());

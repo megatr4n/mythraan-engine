@@ -3,12 +3,12 @@ use egui::{
     Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, WidgetInfo, pos2, vec2,
 };
 use mythraan_ecs::{Entity, World};
-use mythraan_math::transform::Transform;
+use mythraan_math::{glam::Vec2, transform::Transform};
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
-use mythraan_runtime::StudioProp;
+use mythraan_runtime::{StudioProp, StudioView};
 
 use crate::{
-    TransformEdit,
+    TransformEdit, picking,
     preview::{BAR, BORDER, Layout as WorkspaceLayout, PANEL, TOP},
 };
 
@@ -77,6 +77,7 @@ impl EditorPanels {
         world: &mut World,
         objects: &[(Entity, String)],
         fps: Option<f64>,
+        presented: Option<(StudioView, bool)>,
     ) -> PanelFrame {
         let editable = |entity| world.get::<Transform>(entity).is_some();
         self.selected = self.selected.filter(|&entity| {
@@ -103,6 +104,24 @@ impl EditorPanels {
             else {
                 return;
             };
+            if let Some((view, click)) = presented {
+                let [x, y] = view.viewport.origin.map(|px| px as f32);
+                let [width, height] = view.viewport.size.map(|px| px as f32);
+                let scale = ui.ctx().pixels_per_point();
+                let rect =
+                    Rect::from_min_size(pos2(x / scale, y / scale), vec2(width, height) / scale);
+                let response = ui.interact(rect, ui.scope_id().with("scene-pick"), Sense::click());
+                if click
+                    && response.clicked_by(egui::PointerButton::Primary)
+                    && let Some(point) = response.interact_pointer_pos()
+                    && rect.contains(point)
+                    && point.x < rect.right()
+                    && point.y < rect.bottom()
+                {
+                    self.selected =
+                        picking::pick(view, Vec2::new(point.x, point.y) * scale, world, objects);
+                }
+            }
             let sidebar_width = size.x.round() - layout.viewport.size[0] as f32;
             Panel::top("toolbar")
                 .exact_size(TOP as f32)
@@ -462,6 +481,7 @@ mod tests {
             &mut world,
             &[(entity, "Platform".to_owned())],
             Some(60.0),
+            None,
         );
         let viewport = frame.viewport;
         let mut output = frame.output;
@@ -543,7 +563,7 @@ mod tests {
             events,
             ..Default::default()
         };
-        let initial = editor.show(input(vec![]), &mut world, &objects, None);
+        let initial = editor.show(input(vec![]), &mut world, &objects, None, None);
         let search = find_text(&initial.output.shapes, |text, _| {
             text == "Search objects..."
         });
@@ -562,6 +582,7 @@ mod tests {
                     &mut world,
                     &objects,
                     None,
+                    None,
                 )
                 .output
                 .drop_without_applying_deltas();
@@ -571,6 +592,7 @@ mod tests {
             input(vec![egui::Event::Text(" piL ".to_owned())]),
             &mut world,
             &objects,
+            None,
             None,
         );
         let mut output = filtered.output;
@@ -604,7 +626,7 @@ mod tests {
             ("Add Wall", StudioProp::Wall),
             ("Add Pillar", StudioProp::Pillar),
         ] {
-            let frame = editor.show(input(vec![]), &mut world, &[], None);
+            let frame = editor.show(input(vec![]), &mut world, &[], None, None);
             let point = find_text(&frame.output.shapes, |text, _| text == label);
             frame.output.drop_without_applying_deltas();
             let point = point.unwrap();
@@ -620,10 +642,11 @@ mod tests {
                     &mut world,
                     &[],
                     None,
+                    None,
                 )
                 .output
                 .drop_without_applying_deltas();
-            let result = editor.show(input(vec![click(false)]), &mut world, &[], None);
+            let result = editor.show(input(vec![click(false)]), &mut world, &[], None, None);
             let prop = result.add_prop;
             result.output.drop_without_applying_deltas();
             assert_eq!(prop, Some(expected));
@@ -648,6 +671,7 @@ mod tests {
             &mut world,
             &[(entity, "Block".to_owned())],
             Some(60.0),
+            None,
         );
         assert!(frame.viewport.width() > 520.0 && frame.viewport.height() > 400.0);
         assert!(!frame.output.shapes.is_empty());
@@ -665,12 +689,131 @@ mod tests {
             &mut world,
             &[(entity, "Block".to_owned())],
             Some(60.0),
+            None,
         );
         assert!(frame.viewport.width() > 300.0 && frame.viewport.height() > 280.0);
         frame.output.drop_without_applying_deltas();
         assert!(world.despawn(entity));
         editor
-            .show(input, &mut world, &[], None)
+            .show(input, &mut world, &[], None, None)
+            .output
+            .drop_without_applying_deltas();
+        assert_eq!(editor.selected, None);
+    }
+
+    #[test]
+    fn viewport_click_updates_inspector_and_empty_click_clears_at_fractional_scale() {
+        use mythraan_math::{
+            camera::{Camera, reversed_perspective},
+            glam::Vec3,
+        };
+        use mythraan_runtime::PixelRect;
+
+        const SCALE: f32 = 1.5;
+        let mut world = World::new();
+        let platform = world.spawn().unwrap();
+        let pillar = world.spawn().unwrap();
+        for (entity, x) in [(platform, -1.75), (pillar, 0.0)] {
+            world
+                .insert(
+                    entity,
+                    Transform {
+                        translation: Vec3::new(x, 1.0, -4.0),
+                        ..Transform::IDENTITY
+                    },
+                )
+                .unwrap();
+        }
+        world.propagate_transforms().unwrap();
+        let objects = [
+            (platform, "Platform".to_owned()),
+            (pillar, "Pillar".to_owned()),
+        ];
+        let mut editor = EditorPanels::new().unwrap();
+        let input = |events| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(960.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(SCALE);
+            input
+        };
+        let run = |editor: &mut EditorPanels, world: &mut World, events, view| {
+            editor.show(input(events), world, &objects, None, view)
+        };
+        let initial = run(&mut editor, &mut world, vec![], None);
+        let rect = initial.viewport;
+        initial.output.drop_without_applying_deltas();
+        assert_eq!(editor.selected, Some(platform));
+        let viewport = PixelRect::from_points(
+            [rect.min.x, rect.min.y],
+            [rect.max.x, rect.max.y],
+            SCALE,
+            [1440, 900],
+        )
+        .unwrap();
+        let camera = Camera::looking_at(Vec3::Y, Vec3::new(0.0, 1.0, -4.0), 3.0).unwrap();
+        let projection = reversed_perspective(
+            60.0_f32.to_radians(),
+            viewport.size[0] as f32 / viewport.size[1] as f32,
+            0.1,
+        )
+        .unwrap();
+        let view = StudioView {
+            viewport,
+            camera,
+            projection,
+        };
+        run(&mut editor, &mut world, vec![], Some((view, false)))
+            .output
+            .drop_without_applying_deltas();
+
+        let click =
+            |editor: &mut EditorPanels, world: &mut World, point, presented: Option<StudioView>| {
+                let button = |pressed| egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                run(
+                    editor,
+                    world,
+                    vec![egui::Event::PointerMoved(point), button(true)],
+                    presented.map(|view| (view, false)),
+                )
+                .output
+                .drop_without_applying_deltas();
+                run(
+                    editor,
+                    world,
+                    vec![button(false)],
+                    presented.map(|view| (view, true)),
+                )
+            };
+        let picked = click(&mut editor, &mut world, rect.center(), Some(view));
+        let heading = find_text(&picked.output.shapes, |text, _| text == "Inspector").unwrap();
+        let inspector = find_text(&picked.output.shapes, |text, point| {
+            text == "Pillar" && point.y > heading.y
+        });
+        picked.output.drop_without_applying_deltas();
+        assert_eq!(editor.selected, Some(pillar));
+        assert!(inspector.is_some());
+
+        let empty = rect.left_top() + vec2(70.0, 70.0);
+        click(&mut editor, &mut world, empty, None)
+            .output
+            .drop_without_applying_deltas();
+        assert_eq!(editor.selected, Some(pillar));
+        run(&mut editor, &mut world, vec![], Some((view, false)))
+            .output
+            .drop_without_applying_deltas();
+        click(&mut editor, &mut world, empty, Some(view))
             .output
             .drop_without_applying_deltas();
         assert_eq!(editor.selected, None);
@@ -700,7 +843,7 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        let initial = editor.show(input(vec![]), &mut world, &objects, None);
+        let initial = editor.show(input(vec![]), &mut world, &objects, None, None);
         let row = find_text(&initial.output.shapes, |text, _| text == "Pillar");
         let inspector = find_text(&initial.output.shapes, |text, _| text == "Inspector");
         initial.output.drop_without_applying_deltas();
@@ -715,10 +858,17 @@ mod tests {
                 &mut world,
                 &objects,
                 None,
+                None,
             )
             .output
             .drop_without_applying_deltas();
-        let selected = editor.show(input(vec![button(row, false)]), &mut world, &objects, None);
+        let selected = editor.show(
+            input(vec![button(row, false)]),
+            &mut world,
+            &objects,
+            None,
+            None,
+        );
         let x_number = find_text(&selected.output.shapes, |text, pos| {
             pos.x > selected.viewport.right() && text.parse::<f32>() == Ok(0.0)
         });
@@ -733,7 +883,7 @@ mod tests {
             vec![button(destination, false)],
         ] {
             editor
-                .show(input(events), &mut world, &objects, None)
+                .show(input(events), &mut world, &objects, None, None)
                 .output
                 .drop_without_applying_deltas();
         }
