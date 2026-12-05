@@ -1,9 +1,15 @@
-//! Read-only access to files through virtual paths.
+//! Access to files through virtual paths.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use cap_std::{ambient_authority, fs::Dir};
+#[cfg(unix)]
+use cap_std::fs::OpenOptionsExt;
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, File, OpenOptions},
+};
 
 /// Reads files from a source such as a directory or an asset archive.
 pub trait Vfs: Send + Sync {
@@ -21,6 +27,7 @@ pub trait Vfs: Send + Sync {
 /// links that lead outside the root are rejected.
 pub struct DirVfs {
     root: Dir,
+    next_temporary: AtomicU64,
 }
 
 impl DirVfs {
@@ -31,7 +38,10 @@ impl DirVfs {
     /// Returns an error if the root does not exist or is not a directory.
     pub fn new(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = Dir::open_ambient_dir(root, ambient_authority())?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            next_temporary: AtomicU64::new(0),
+        })
     }
 
     /// Reads at most `max_bytes` of data from a regular file under this root.
@@ -48,9 +58,104 @@ impl DirVfs {
         read_up_to(file, max_bytes)
     }
 
+    /// Creates or atomically replaces a regular file under this root.
+    ///
+    /// The destination directory must already exist. The new contents are synced in a
+    /// temporary file in that directory before publication. The directory entry itself
+    /// is not synced for power-loss recovery.
+    ///
+    /// # Errors
+    /// Returns an I/O error for an invalid path, a symbolic link at the destination,
+    /// or a failed write, sync, or rename. Before publication, the old file remains
+    /// intact and the temporary file is removed if the directory permits cleanup.
+    pub fn write_atomic(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        self.write_atomic_with(path, |file| file.write_all(bytes))
+    }
+
+    fn write_atomic_with(
+        &self,
+        path: &str,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        require_virtual_path(path)?;
+        let (directory, name) = path.rsplit_once('/').unwrap_or((".", path));
+        let directory = self.root.open_dir(directory)?;
+        match directory.symlink_metadata(name) {
+            Ok(metadata) => require_regular_file(metadata.is_file())?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+
+        let (pending, file) = self.open_temporary(&directory, name)?;
+        {
+            let mut file = file;
+            write(&mut file)?;
+            file.sync_all()?;
+        }
+        pending.publish(name)
+    }
+
+    fn open_temporary<'dir>(
+        &self,
+        directory: &'dir Dir,
+        destination: &str,
+    ) -> io::Result<(PendingWrite<'dir>, File)> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+
+        for _ in 0..64 {
+            let sequence = self.next_temporary.fetch_add(1, Ordering::Relaxed);
+            let name = format!(".-{}-{sequence}", std::process::id());
+            if name == destination {
+                continue;
+            }
+            match directory.open_with(&name, &options) {
+                Ok(file) => {
+                    let pending = PendingWrite {
+                        directory,
+                        name,
+                        published: false,
+                    };
+                    return Ok((pending, file));
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not reserve a temporary save file",
+        ))
+    }
+
     fn check_file_path(&self, path: &str) -> io::Result<()> {
         require_virtual_path(path)?;
         require_regular_file(self.root.metadata(path)?.is_file())
+    }
+}
+
+struct PendingWrite<'dir> {
+    directory: &'dir Dir,
+    name: String,
+    published: bool,
+}
+
+impl PendingWrite<'_> {
+    fn publish(mut self, destination: &str) -> io::Result<()> {
+        self.directory
+            .rename(&self.name, self.directory, destination)?;
+        self.published = true;
+        Ok(())
+    }
+}
+
+impl Drop for PendingWrite<'_> {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = self.directory.remove_file(&self.name);
+        }
     }
 }
 
@@ -167,6 +272,85 @@ mod tests {
         ] {
             assert_eq!(vfs.read_bounded(path, 3).unwrap_err().kind(), expected);
         }
+    }
+
+    #[test]
+    fn atomic_write_creates_and_replaces_a_file() {
+        let root = TestDir::new();
+        let directory = root.0.join("scenes");
+        fs::create_dir(&directory).unwrap();
+        let vfs = DirVfs::new(&root.0).unwrap();
+        let path = "scenes/main.ron";
+
+        vfs.write_atomic(path, b"original scene").unwrap();
+        vfs.write_atomic_with(path, |file| {
+            file.write_all(b"new")?;
+            assert_eq!(vfs.read(path)?, b"original scene");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(vfs.read(path).unwrap(), b"new");
+        assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn interrupted_atomic_write_keeps_the_old_file_and_removes_the_temporary() {
+        let root = TestDir::new();
+        let vfs = DirVfs::new(&root.0).unwrap();
+        let path = "main.ron";
+        vfs.write_atomic(path, b"original").unwrap();
+
+        let error = vfs
+            .write_atomic_with(path, |file| {
+                file.write_all(b"incomplete")?;
+                Err(io::Error::other("injected write failure"))
+            })
+            .unwrap_err();
+
+        assert_eq!(error.to_string(), "injected write failure");
+        assert_eq!(vfs.read(path).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn atomic_write_rejects_parent_and_absolute_paths_and_directories() {
+        let root = TestDir::new();
+        fs::create_dir(root.0.join("directory.ron")).unwrap();
+        let vfs = DirVfs::new(&root.0).unwrap();
+        for path in ["../main.ron", "/main.ron", "directory.ron"] {
+            assert_eq!(
+                vfs.write_atomic(path, b"new").unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_cannot_update_files_through_external_links() {
+        use std::os::unix::fs::symlink;
+
+        let root = TestDir::new();
+        let outside = TestDir::new();
+        let target = outside.0.join("original.ron");
+        fs::write(&target, b"outside").unwrap();
+        symlink(&outside.0, root.0.join("external")).unwrap();
+        symlink(&target, root.0.join("alias.ron")).unwrap();
+        let vfs = DirVfs::new(&root.0).unwrap();
+
+        assert_eq!(
+            vfs.write_atomic("external/original.ron", b"new")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            vfs.write_atomic("alias.ron", b"new").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"outside");
+        assert_eq!(fs::read_link(root.0.join("alias.ron")).unwrap(), target);
     }
 
     #[test]
