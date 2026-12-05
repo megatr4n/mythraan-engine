@@ -51,6 +51,7 @@ impl StudioOverlay for Host {
 
     fn prop_added(&mut self, entity: Entity) {
         self.panels.select(entity);
+        self.panels.scene_dirty = true;
     }
 
     fn scene_request_finished(&mut self, result: Result<StudioSceneResponse, StudioSceneError>) {
@@ -394,6 +395,7 @@ mod tests {
         assert!(render(&mut host, &mut world, &[StudioEvent::Pointer(motion)]).wants_keyboard);
         let moved = *world.get::<Transform>(entity).unwrap();
         assert!(moved.translation.x > start.translation.x);
+        assert!(!host.panels.scene_dirty);
         assert_eq!(moved.translation.y, start.translation.y);
         assert_eq!(moved.translation.z, start.translation.z);
         render(
@@ -405,6 +407,7 @@ mod tests {
             ],
         );
         assert_eq!(world.get::<Transform>(entity), Some(&start));
+        assert!(!host.panels.scene_dirty);
         render(
             &mut host,
             &mut world,
@@ -426,6 +429,7 @@ mod tests {
         );
         let committed = *world.get::<Transform>(entity).unwrap();
         assert!(committed.translation.x > moved.translation.x);
+        assert!(host.panels.scene_dirty);
         assert!(!render(&mut host, &mut world, &[]).wants_keyboard);
         render(
             &mut host,

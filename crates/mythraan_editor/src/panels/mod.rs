@@ -54,6 +54,7 @@ pub(crate) struct EditorPanels {
     registry: TypeRegistry,
     selected: Option<Entity>,
     select_on_open: bool,
+    pub(crate) scene_dirty: bool,
     object_filter: String,
     gizmo: gizmo::Gizmo,
     viewport_focused: bool,
@@ -69,6 +70,7 @@ impl EditorPanels {
             registry,
             selected: None,
             select_on_open: true,
+            scene_dirty: false,
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
             viewport_focused: false,
@@ -81,6 +83,7 @@ impl EditorPanels {
 
     pub(crate) fn scene_replaced(&mut self) {
         self.selected = None;
+        self.scene_dirty = false;
         self.select_on_open = false;
         self.gizmo = gizmo::Gizmo::default();
         self.viewport_focused = false;
@@ -118,6 +121,7 @@ impl EditorPanels {
         // Structural edits run once at the frame boundary, before egui visits the scene.
         let remaining;
         let objects = if let Some(removed) = self.delete_selected(&input, presented, world) {
+            self.scene_dirty = true;
             remaining = objects
                 .iter()
                 .filter(|(entity, _)| *entity != removed)
@@ -161,7 +165,10 @@ impl EditorPanels {
                     Rect::from_min_size(pos2(x / scale, y / scale), vec2(width, height) / scale);
                 let response = ui.interact(rect, ui.scope_id().with("scene-pick"), Sense::CLICK);
                 if let Some(input) = interaction.take() {
-                    viewport_owns_input = self.gizmo.update(ui, world, self.selected, input, rect);
+                    let (claimed, committed) =
+                        self.gizmo.update(ui, world, self.selected, input, rect);
+                    viewport_owns_input = claimed;
+                    self.scene_dirty |= committed;
                     if !viewport_owns_input
                         && input.click
                         && response.clicked_by(egui::PointerButton::Primary)
@@ -192,6 +199,9 @@ impl EditorPanels {
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.label(RichText::new("Studio").strong());
+                        if self.scene_dirty {
+                            ui.label(RichText::new("Modified").small().color(MUTED));
+                        }
                         ui.separator();
                         ui.menu_button("View", |ui| {
                             if ui.button("Toggle Grid    G").clicked() {
@@ -303,9 +313,7 @@ impl EditorPanels {
                 self.gizmo.paint(ui, viewport, view, world, self.selected);
             }
         });
-        if let Some(edit) = pending {
-            edit.apply(world);
-        }
+        self.scene_dirty |= pending.is_some_and(|edit| edit.apply(world));
         PanelFrame {
             output,
             viewport,

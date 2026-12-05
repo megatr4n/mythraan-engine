@@ -59,7 +59,7 @@ impl Drag {
 #[derive(Default)]
 pub(super) struct Gizmo {
     mode: Mode,
-    drag: Option<Drag>,
+    drag: Option<(Drag, Transform)>,
 }
 
 impl Gizmo {
@@ -78,7 +78,7 @@ impl Gizmo {
     }
 
     pub(super) fn cancel(&mut self, world: &mut World) {
-        if let Some(drag) = self.drag.take() {
+        if let Some((drag, _)) = self.drag.take() {
             drag.cancel(world);
         }
     }
@@ -90,12 +90,13 @@ impl Gizmo {
         selected: Option<Entity>,
         input: super::ViewportInput<'_>,
         rect: Rect,
-    ) -> bool {
+    ) -> (bool, bool) {
         let mut claimed = self.drag.is_some();
+        let mut committed = false;
         if self
             .drag
             .as_ref()
-            .is_some_and(|drag| !drag.matches(world, selected))
+            .is_some_and(|(drag, _)| !drag.matches(world, selected))
         {
             self.drag = None;
         }
@@ -113,6 +114,7 @@ impl Gizmo {
                             .layer_id_at(pos)
                             .is_none_or(|layer| layer == ui.layer_id())
                         && let Some(entity) = selected
+                        && let Some(&before) = world.get::<Transform>(entity)
                         && let Some(drag) = match self.mode {
                             Mode::Move => {
                                 translation::Drag::begin(world, entity, input.view, scale, pointer)
@@ -128,7 +130,7 @@ impl Gizmo {
                             }
                         }
                     {
-                        self.drag = Some(drag);
+                        self.drag = Some((drag, before));
                         claimed = true;
                         ui.ctx().memory_mut(|memory| {
                             if let Some(id) = memory.focused() {
@@ -138,13 +140,16 @@ impl Gizmo {
                     }
                 }
                 StudioEvent::Pointer(pixel) => {
-                    if let Some(drag) = &mut self.drag {
+                    if let Some((drag, _)) = &mut self.drag {
                         drag.update(world, point(pixel));
                     }
                 }
                 StudioEvent::Primary(pixel, false) => {
-                    if let Some(mut drag) = self.drag.take() {
+                    if let Some((mut drag, before)) = self.drag.take() {
                         drag.update(world, point(pixel));
+                        committed |= selected
+                            .and_then(|entity| world.get::<Transform>(entity))
+                            .is_some_and(|after| *after != before);
                     }
                 }
                 StudioEvent::Key(StudioKey::Escape, true, false)
@@ -154,7 +159,7 @@ impl Gizmo {
                 _ => {}
             }
         }
-        claimed
+        (claimed, committed)
     }
 
     pub(super) fn paint(
@@ -179,7 +184,7 @@ impl Gizmo {
                 viewport.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
             })
             .map(|pos| Vec2::new(pos.x, pos.y));
-        let active = self.drag.as_ref().map(Drag::axis);
+        let active = self.drag.as_ref().map(|(drag, _)| drag.axis());
         let painter = ui.painter().with_clip_rect(viewport);
         let hovered = match self.mode {
             Mode::Move => paint_axes(
