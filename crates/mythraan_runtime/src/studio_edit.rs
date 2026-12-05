@@ -5,6 +5,10 @@ use mythraan_render::scene::{MaterialRef, MeshRef};
 /// Label of a prop in the example studio.
 pub(crate) struct StudioName(pub(crate) String);
 
+/// Stable identifier within one authored studio scene.
+#[derive(Clone, Copy)]
+pub(crate) struct StudioId(pub(crate) u64);
+
 /// A reversible deletion of one flat, named studio prop.
 ///
 /// Apply or revert at a frame boundary on the world that issued the entity.
@@ -12,6 +16,7 @@ pub(crate) struct StudioName(pub(crate) String);
 pub struct DeleteStudioProp {
     live: Option<Entity>,
     name: String,
+    id: Option<StudioId>,
     transform: Transform,
     mesh: MeshRef,
     material: MaterialRef,
@@ -27,6 +32,7 @@ impl DeleteStudioProp {
         Some(Self {
             live: Some(entity),
             name: world.get::<StudioName>(entity)?.0.clone(),
+            id: world.get::<StudioId>(entity).copied(),
             transform: *world.get::<Transform>(entity)?,
             mesh: world.get::<MeshRef>(entity)?.clone(),
             material: world.get::<MaterialRef>(entity)?.clone(),
@@ -72,6 +78,9 @@ impl DeleteStudioProp {
         let mut commands = CommandBuffer::new();
         let prop = commands.spawn();
         commands.insert(&prop, StudioName(self.name.clone()));
+        if let Some(id) = self.id {
+            commands.insert(&prop, id);
+        }
         commands.insert(&prop, self.transform);
         commands.insert(&prop, self.mesh.clone());
         commands.insert(&prop, self.material.clone());
@@ -101,6 +110,7 @@ mod tests {
         let mut world = World::new();
         let entity = world.spawn().unwrap();
         world.insert(entity, StudioName("Wall".to_owned())).unwrap();
+        world.insert(entity, StudioId(17)).unwrap();
         world.insert(entity, mesh).unwrap();
         world.insert(entity, material).unwrap();
         world
@@ -127,6 +137,7 @@ mod tests {
         assert_eq!(restored.index(), entity.index());
         assert_ne!(restored.generation(), entity.generation());
         assert_eq!(world.get::<StudioName>(restored).unwrap().0, "Wall");
+        assert_eq!(world.get::<StudioId>(restored).unwrap().0, 17);
         assert!(
             scene
                 .mesh(world.get::<MeshRef>(restored).unwrap())

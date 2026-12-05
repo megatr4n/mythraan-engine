@@ -21,7 +21,7 @@ use winit::{
     window::{CursorGrabMode, Window, WindowId},
 };
 
-use crate::{StudioInput, StudioOverlay, StudioView, studio_edit::StudioName};
+use crate::{StudioInput, StudioOverlay, StudioView};
 
 use super::{
     events::{Events, Fps, cursor},
@@ -159,18 +159,14 @@ impl Active {
             Ok::<_, mythraan_render::GpuError>((renderer, scene))
         })?;
         let editor = if editor {
-            let mut objects: Vec<_> = world
-                .query::<&StudioName>()
-                .map(|(entity, name)| (entity, name.0.clone()))
-                .collect();
-            objects.sort_unstable_by_key(|(entity, _)| entity.index());
+            let props = StudioProps::new(&mut world)?;
             Some(EditorWindow {
                 painter: block_on(renderer.prepare_ui())?,
                 events: Events::default(),
                 fps: Fps::default(),
                 started: Instant::now(),
-                objects,
-                props: StudioProps::new(&world)?,
+                objects: StudioProps::objects(&world),
+                props,
                 presented: None,
             })
         } else {

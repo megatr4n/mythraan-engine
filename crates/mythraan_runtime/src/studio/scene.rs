@@ -9,7 +9,10 @@ use mythraan_math::{
 };
 use mythraan_render::scene::{Material, MaterialRef, Mesh, MeshRef, SceneResources};
 
-use crate::{StudioProp, studio_edit::StudioName};
+use crate::{
+    StudioProp,
+    studio_edit::{StudioId, StudioName},
+};
 
 const STUDIO_EYE: Vec3 = Vec3::new(6.0, 4.8, 9.0);
 const STUDIO_TARGET: Vec3 = Vec3::new(0.0, 1.4, 0.0);
@@ -69,20 +72,41 @@ pub(super) struct StudioProps {
     material: MaterialRef,
     next: [u32; 3],
     placed: u32,
+    next_id: u64,
 }
 
 impl StudioProps {
-    pub(super) fn new(world: &World) -> Result<Self, io::Error> {
-        let (_, (mesh, material)) = world
+    pub(super) fn new(world: &mut World) -> Result<Self, Box<dyn Error>> {
+        let (mesh, material) = world
             .query::<(&MeshRef, &MaterialRef)>()
             .next()
+            .map(|(_, (mesh, material))| (mesh.clone(), material.clone()))
             .ok_or_else(|| io::Error::other("missing studio prop template"))?;
+        let mut entities: Vec<_> = world
+            .query::<&StudioName>()
+            .map(|(entity, _)| entity)
+            .collect();
+        entities.sort_unstable_by_key(|entity| entity.index());
+        let next_id = entities.len() as u64 + 1;
+        for (offset, entity) in entities.into_iter().enumerate() {
+            world.insert(entity, StudioId(offset as u64 + 1))?;
+        }
         Ok(Self {
-            mesh: mesh.clone(),
-            material: material.clone(),
+            mesh,
+            material,
             next: [1; 3],
             placed: 0,
+            next_id,
         })
+    }
+
+    pub(super) fn objects(world: &World) -> Vec<(Entity, String)> {
+        let mut objects: Vec<_> = world.query::<(&StudioId, &StudioName)>().collect();
+        objects.sort_unstable_by_key(|(_, (id, _))| id.0);
+        objects
+            .into_iter()
+            .map(|(entity, (_, name))| (entity, name.0.clone()))
+            .collect()
     }
 
     pub(super) fn add(
@@ -102,6 +126,10 @@ impl StudioProps {
             .placed
             .checked_add(1)
             .ok_or_else(|| io::Error::other("studio object slots exhausted"))?;
+        let next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("studio object identifiers exhausted"))?;
         let base = Vec3::new(
             -3.3 + 2.2 * (self.placed % 4) as f32,
             0.0,
@@ -109,12 +137,16 @@ impl StudioProps {
         );
         let name = format!("{label} {suffix}");
         let entity = block(world, &self.mesh, &self.material, base, size)?;
-        if let Err(error) = world.insert(entity, StudioName(name.clone())) {
+        if let Err(error) = world
+            .insert(entity, StudioName(name.clone()))
+            .and_then(|_| world.insert(entity, StudioId(self.next_id)))
+        {
             world.despawn(entity);
             return Err(error.into());
         }
         *suffix = next;
         self.placed = placed;
+        self.next_id = next_id;
         Ok((entity, name))
     }
 }
@@ -318,7 +350,7 @@ mod tests {
     #[test]
     fn studio_commands_create_grounds_props_with_unique_live_names() {
         let (mut world, resources, _) = Mode::Editor.setup().unwrap();
-        let mut props = StudioProps::new(&world).unwrap();
+        let mut props = StudioProps::new(&mut world).unwrap();
         for (kind, name, scale) in [
             (StudioProp::Cube, "Cube 1", Vec3::ONE),
             (StudioProp::Wall, "Wall 1", Vec3::new(1.8, 1.4, 0.3)),
@@ -342,6 +374,23 @@ mod tests {
             );
         }
         assert_eq!(world.query::<&StudioName>().count(), 8);
+    }
+
+    #[test]
+    fn studio_allocates_a_fresh_local_id_after_entity_slot_reuse() {
+        let (mut world, _, _) = Mode::Editor.setup().unwrap();
+        let mut props = StudioProps::new(&mut world).unwrap();
+        let first = StudioProps::objects(&world);
+        assert_eq!(first.len(), 4);
+        assert_eq!(world.get::<StudioId>(first[0].0).unwrap().0, 1);
+
+        let removed = first[1].0;
+        assert!(world.despawn(removed));
+        let (replacement, _) = props.add(&mut world, StudioProp::Cube).unwrap();
+        assert_eq!(replacement.index(), removed.index());
+        assert_ne!(replacement.generation(), removed.generation());
+        assert_eq!(world.get::<StudioId>(replacement).unwrap().0, 5);
+        assert_eq!(StudioProps::objects(&world).last().unwrap().0, replacement);
     }
 
     #[test]
