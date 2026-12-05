@@ -129,3 +129,62 @@ fn history_truncates_redo_without_reusing_the_saved_revision() {
     assert!(!history.redo(&mut world).unwrap());
     assert_eq!(world.get::<Transform>(entity), Some(&branch));
 }
+
+#[test]
+fn history_rejects_conflicts_without_losing_undo_or_redo() {
+    let document = document(&[5]);
+    let (mut world, _resources) = studio_world_from_document(&document).unwrap();
+    let entity = world.query::<&Transform>().next().unwrap().0;
+    let mut history = SceneHistory::default();
+    let before = Transform::IDENTITY;
+    let after = Transform {
+        translation: Vec3::X,
+        ..before
+    };
+    let pending = SceneEdit::transform(&world, entity, before, after).unwrap();
+    history.execute(&mut world, pending).unwrap();
+
+    let (mut replacement, _resources) = studio_world_from_document(&document).unwrap();
+    *replacement.get_mut::<Transform>(entity).unwrap() = after;
+    assert_eq!(history.undo(&mut replacement), Err(HistoryError::Conflict));
+    assert_eq!(replacement.get::<Transform>(entity), Some(&after));
+    assert!(history.can_undo());
+    assert!(!history.can_redo());
+    assert!(history.undo(&mut world).unwrap());
+
+    let unapplied = Transform {
+        translation: Vec3::Y,
+        ..before
+    };
+    let rejected = SceneEdit::transform(&world, entity, before, unapplied).unwrap();
+    assert_eq!(
+        history.record_applied(&world, rejected),
+        Err(HistoryError::Conflict)
+    );
+    assert!(!history.is_dirty());
+    *world.get_mut::<Transform>(entity).unwrap() = unapplied;
+    assert_eq!(history.redo(&mut world), Err(HistoryError::Conflict));
+    assert!(history.can_redo());
+    assert_eq!(world.get::<Transform>(entity), Some(&unapplied));
+    *world.get_mut::<Transform>(entity).unwrap() = before;
+    assert!(history.redo(&mut world).unwrap());
+    assert_eq!(world.get::<Transform>(entity), Some(&after));
+}
+
+#[test]
+fn history_revision_exhaustion_does_not_apply_a_command() {
+    let (mut world, _resources) = studio_world_from_document(&document(&[1])).unwrap();
+    let entity = world.query::<&Transform>().next().unwrap().0;
+    let mut history = SceneHistory {
+        latest_revision: u64::MAX,
+        ..Default::default()
+    };
+    let delete = SceneEdit::delete(&world, entity).unwrap();
+    assert_eq!(
+        history.execute(&mut world, delete),
+        Err(HistoryError::RevisionExhausted)
+    );
+    assert!(world.is_alive(entity));
+    assert!(!history.is_dirty());
+    assert!(!history.can_undo());
+}
