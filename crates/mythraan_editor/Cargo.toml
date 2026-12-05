@@ -17,3 +17,4 @@ mythraan_math.workspace = true
 mythraan_reflect.workspace = true
 mythraan_runtime.workspace = true
 mythraan_scene.workspace = true
+thiserror.workspace = true

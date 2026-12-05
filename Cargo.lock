@@ -1177,6 +1177,7 @@ dependencies = [
  "mythraan_reflect",
  "mythraan_runtime",
  "mythraan_scene",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

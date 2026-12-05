@@ -1,8 +1,10 @@
 use mythraan_ecs::{Entity, World};
 use mythraan_math::{glam::Quat, transform::Transform};
 
+mod history;
 mod scene_edit;
 
+pub use history::{HistoryError, SceneHistory};
 pub use scene_edit::SceneEdit;
 
 /// A validated local transform edit bound to an exact entity generation.

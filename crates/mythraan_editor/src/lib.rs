@@ -12,6 +12,6 @@ mod scaling;
 mod scene_files;
 mod translation;
 
-pub use commands::{SceneEdit, TransformEdit};
+pub use commands::{HistoryError, SceneEdit, SceneHistory, TransformEdit};
 pub use host::{EditorPlugin, run, run_with_scene_directory};
 pub use preview::run_layout_preview;
