@@ -8,6 +8,7 @@ mod panels;
 mod picking;
 mod preview;
 mod rotation;
+mod scaling;
 mod translation;
 
 pub use commands::TransformEdit;

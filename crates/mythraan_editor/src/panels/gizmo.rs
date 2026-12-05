@@ -4,7 +4,7 @@ use mythraan_math::{glam::Vec2, transform::Transform};
 use mythraan_runtime::{StudioEvent, StudioKey, StudioView};
 
 use crate::{
-    rotation,
+    rotation, scaling,
     translation::{self, Axis, HANDLE_LENGTH},
 };
 
@@ -13,11 +13,13 @@ enum Mode {
     #[default]
     Move,
     Rotate,
+    Scale,
 }
 
 enum Drag {
     Move(translation::Drag),
     Rotate(rotation::Drag),
+    Scale(scaling::Drag),
 }
 
 impl Drag {
@@ -25,6 +27,7 @@ impl Drag {
         match self {
             Self::Move(drag) => drag.axis(),
             Self::Rotate(drag) => drag.axis(),
+            Self::Scale(drag) => drag.axis(),
         }
     }
 
@@ -32,6 +35,7 @@ impl Drag {
         match self {
             Self::Move(drag) => drag.matches(world, selected),
             Self::Rotate(drag) => drag.matches(world, selected),
+            Self::Scale(drag) => drag.matches(world, selected),
         }
     }
 
@@ -39,6 +43,7 @@ impl Drag {
         match self {
             Self::Move(drag) => drag.update(world, point),
             Self::Rotate(drag) => drag.update(world, point),
+            Self::Scale(drag) => drag.update(world, point),
         }
     }
 
@@ -46,6 +51,7 @@ impl Drag {
         match self {
             Self::Move(drag) => drag.cancel(world),
             Self::Rotate(drag) => drag.cancel(world),
+            Self::Scale(drag) => drag.cancel(world),
         }
     }
 }
@@ -61,6 +67,7 @@ impl Gizmo {
         let before = self.mode;
         ui.selectable_value(&mut self.mode, Mode::Move, "Move");
         ui.selectable_value(&mut self.mode, Mode::Rotate, "Rotate");
+        ui.selectable_value(&mut self.mode, Mode::Scale, "Scale");
         if self.mode != before {
             self.cancel(world);
         }
@@ -111,6 +118,10 @@ impl Gizmo {
                                 rotation::Drag::begin(world, entity, input.view, scale, pointer)
                                     .map(Drag::Rotate)
                             }
+                            Mode::Scale => {
+                                scaling::Drag::begin(world, entity, input.view, scale, pointer)
+                                    .map(Drag::Scale)
+                            }
                         }
                     {
                         self.drag = Some(drag);
@@ -150,10 +161,9 @@ impl Gizmo {
         world: &World,
         selected: Option<Entity>,
     ) {
-        let Some(pivot) = selected
+        let Some(&transform) = selected
             .filter(|&entity| world.parent(entity).is_none())
             .and_then(|entity| world.get::<Transform>(entity))
-            .map(|transform| transform.translation)
         else {
             return;
         };
@@ -168,17 +178,25 @@ impl Gizmo {
         let active = self.drag.as_ref().map(Drag::axis);
         let painter = ui.painter().with_clip_rect(viewport);
         let hovered = match self.mode {
-            Mode::Move => paint_move(
+            Mode::Move => paint_axes(
                 &painter,
-                translation::handles(view, pivot, scale),
+                translation::handles(view, transform.translation, scale),
                 pointer,
                 active,
+                Mode::Move,
             ),
             Mode::Rotate => paint_rotation(
                 &painter,
-                rotation::rings(view, pivot, scale),
+                rotation::rings(view, transform.translation, scale),
                 pointer,
                 active,
+            ),
+            Mode::Scale => paint_axes(
+                &painter,
+                scaling::handles(view, transform, scale),
+                pointer,
+                active,
+                Mode::Scale,
             ),
         };
         if hovered || active.is_some() {
@@ -191,20 +209,40 @@ impl Gizmo {
     }
 }
 
-fn paint_move(
+fn paint_axes(
     painter: &egui::Painter,
     handles: [Option<translation::Handle>; 3],
     pointer: Option<Vec2>,
     active: Option<Axis>,
+    mode: Mode,
 ) -> bool {
-    let hovered = pointer.and_then(|pos| translation::hit(handles, pos));
+    let square_tips = mode == Mode::Scale;
+    let hovered = pointer.and_then(|pos| {
+        if square_tips {
+            scaling::hit(handles, pos)
+        } else {
+            translation::hit(handles, pos)
+        }
+    });
     for handle in handles.into_iter().flatten() {
         let (label, color) = axis_style(handle.axis);
         let origin = pos2(handle.origin.x, handle.origin.y);
         let direction = vec2(handle.direction.x, handle.direction.y);
         let highlight = active.or(hovered.map(|handle| handle.axis)) == Some(handle.axis);
         let width = if highlight { 3.0 } else { 2.0 };
-        painter.arrow(origin, direction * HANDLE_LENGTH, Stroke::new(width, color));
+        let stroke = Stroke::new(width, color);
+        if square_tips {
+            let tip = scaling::tip(handle);
+            let tip = pos2(tip.x, tip.y);
+            painter.line_segment([origin, tip], stroke);
+            painter.rect_filled(
+                Rect::from_center_size(tip, egui::Vec2::splat(scaling::TIP_SIZE)),
+                1,
+                color,
+            );
+        } else {
+            painter.arrow(origin, direction * HANDLE_LENGTH, stroke);
+        }
         painter.text(
             origin + direction * (HANDLE_LENGTH + 9.0),
             Align2::CENTER_CENTER,

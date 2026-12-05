@@ -83,7 +83,7 @@ pub(super) fn show(
                         .fixed_decimals(3)
                         .update_while_editing(true);
                     if name == "scale" {
-                        input = input.range(0.001..=1000.0);
+                        input = input.range(crate::scaling::MIN_SCALE..=crate::scaling::MAX_SCALE);
                     }
                     let response = ui
                         .scope(|ui| {

@@ -563,6 +563,8 @@ mod tests {
             "Add Cube",
             "Add Wall",
             "Add Pillar",
+            "Move",
+            "Rotate",
             "Scene Outliner",
             "Search objects...",
             "Name",
@@ -586,7 +588,10 @@ mod tests {
         assert!(outliner.x > viewport.right() && inspector.x > viewport.right());
         assert!(outliner.y < 324.0 && inspector.y > 324.0);
         let first_field = |label| {
-            let label = text_position(label);
+            let label = find_text(&output.shapes, |text, pos| {
+                text == label && pos.x > viewport.right()
+            })
+            .unwrap();
             find_text(&output.shapes, |text, pos| {
                 (text == "0.000" || text == "1.000")
                     && pos.x > label.x
@@ -887,6 +892,131 @@ mod tests {
                 .abs()
                 > 0.99999
         );
+        assert_eq!(editor.selected, Some(entity));
+    }
+
+    #[test]
+    fn scale_toolbar_draws_local_handles_and_updates_the_inspector_during_a_drag() {
+        use mythraan_math::{
+            camera::{Camera, reversed_perspective},
+            glam::{Quat, Vec3},
+        };
+        use mythraan_runtime::{PixelRect, StudioKey};
+
+        let mut world = World::new();
+        let entity = world.spawn().unwrap();
+        let start = Transform {
+            rotation: Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            scale: Vec3::new(1.5, 0.8, 1.2),
+            ..Transform::IDENTITY
+        };
+        world.insert(entity, start).unwrap();
+        world.propagate_transforms().unwrap();
+        let objects = [(entity, "Cube".to_owned())];
+        let mut editor = EditorPanels::new().unwrap();
+        let show = |editor: &mut EditorPanels,
+                    world: &mut World,
+                    events,
+                    viewport: Option<ViewportInput<'_>>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
+                events,
+                ..Default::default()
+            };
+            editor.show(raw, world, &objects, None, viewport)
+        };
+        let initial = show(&mut editor, &mut world, vec![], None);
+        let rect = initial.viewport;
+        let tool = find_text(&initial.output.shapes, |text, point| {
+            text == "Scale" && point.y < rect.top()
+        })
+        .unwrap();
+        initial.output.drop_without_applying_deltas();
+        let viewport = PixelRect::from_points(
+            [rect.min.x, rect.min.y],
+            [rect.max.x, rect.max.y],
+            1.0,
+            [1440, 900],
+        )
+        .unwrap();
+        let [width, height] = viewport.size;
+        let view = StudioView {
+            viewport,
+            camera: Camera::looking_at(Vec3::new(4.0, 4.0, 6.0), Vec3::ZERO, 3.0).unwrap(),
+            projection: reversed_perspective(
+                60.0_f32.to_radians(),
+                width as f32 / height as f32,
+                0.1,
+            )
+            .unwrap(),
+        };
+        let input = |events, click| {
+            Some(ViewportInput {
+                view,
+                click,
+                events,
+            })
+        };
+        for pressed in [true, false] {
+            let button = egui::Event::PointerButton {
+                pos: tool,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            show(
+                &mut editor,
+                &mut world,
+                vec![egui::Event::PointerMoved(tool), button],
+                input(&[], !pressed),
+            )
+            .output
+            .drop_without_applying_deltas();
+        }
+        let handle = crate::scaling::handles(view, start, 1.0)[0].unwrap();
+        let tip = crate::scaling::tip(handle);
+        let grown = (handle.origin + 2.0 * (tip - handle.origin)).to_array();
+        let opposite = (handle.origin - (tip - handle.origin)).to_array();
+        let [press, grow, release, minimum, cancel] = [
+            [StudioEvent::Primary(tip.to_array(), true)],
+            [StudioEvent::Pointer(grown)],
+            [StudioEvent::Primary(grown, false)],
+            [StudioEvent::Pointer(opposite)],
+            [StudioEvent::Key(StudioKey::Escape, true, false)],
+        ];
+        let grab = show(&mut editor, &mut world, vec![], input(&press, false));
+        assert!(grab.viewport_owns_input);
+        assert!(grab.output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Rect(shape)
+            if (shape.rect.center() - pos2(tip.x, tip.y)).length() < 0.01 && shape.rect.width() == crate::scaling::TIP_SIZE)));
+        grab.output.drop_without_applying_deltas();
+        let live = show(&mut editor, &mut world, vec![], input(&grow, false));
+        assert!(
+            find_text(&live.output.shapes, |text, point| text.contains("3.000")
+                && point.x > rect.right())
+            .is_some()
+        );
+        live.output.drop_without_applying_deltas();
+        show(&mut editor, &mut world, vec![], input(&release, true))
+            .output
+            .drop_without_applying_deltas();
+        let committed = *world.get::<Transform>(entity).unwrap();
+        assert!((committed.scale.x - 3.0).abs() < 1e-5);
+        show(&mut editor, &mut world, vec![], input(&press, false))
+            .output
+            .drop_without_applying_deltas();
+        show(&mut editor, &mut world, vec![], input(&minimum, false))
+            .output
+            .drop_without_applying_deltas();
+        assert_eq!(
+            world.get::<Transform>(entity).unwrap().scale.x,
+            crate::scaling::MIN_SCALE
+        );
+        show(&mut editor, &mut world, vec![], input(&cancel, false))
+            .output
+            .drop_without_applying_deltas();
+        assert_eq!(world.get::<Transform>(entity), Some(&committed));
+        assert_eq!(committed.rotation, start.rotation);
+        assert_eq!(committed.translation, start.translation);
         assert_eq!(editor.selected, Some(entity));
     }
 
