@@ -12,7 +12,7 @@ pub use scene_edit::SceneEdit;
 pub struct TransformEdit {
     entity: Entity,
     before: Transform,
-    after: Transform,
+    pub(crate) after: Transform,
 }
 
 impl TransformEdit {
@@ -83,7 +83,7 @@ pub(crate) fn record_transform(
 
 /// Tracks the exact source and latest applied value of one flat studio prop.
 pub(crate) struct DragTransform {
-    entity: Entity,
+    pub(crate) entity: Entity,
     pub(crate) start: Transform,
     current: Transform,
 }

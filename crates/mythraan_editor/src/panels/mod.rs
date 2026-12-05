@@ -8,10 +8,10 @@ use mythraan_math::{
     transform::{GlobalTransform, Transform},
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
-use mythraan_runtime::{StudioEvent, StudioKey, StudioProp, StudioView};
+use mythraan_runtime::{PixelRect, StudioEvent, StudioKey, StudioProp, StudioView};
 
 use crate::{
-    SceneEdit, SceneHistory, TransformEdit, picking,
+    SceneEdit, SceneHistory, picking,
     preview::{BAR, BORDER, Layout as WorkspaceLayout, PANEL, TOP},
     scene_files::SceneFiles,
 };
@@ -60,6 +60,7 @@ pub(crate) struct EditorPanels {
     pub(crate) files: SceneFiles,
     object_filter: String,
     gizmo: gizmo::Gizmo,
+    inspector_draft: Option<inspector::Draft>,
     viewport_focused: bool,
 }
 
@@ -78,6 +79,7 @@ impl EditorPanels {
             files: SceneFiles::default(),
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
+            inspector_draft: None,
             viewport_focused: false,
         })
     }
@@ -92,6 +94,7 @@ impl EditorPanels {
         self.history = SceneHistory::default();
         self.select_on_open = false;
         self.gizmo = gizmo::Gizmo::default();
+        self.inspector_draft = None;
         self.viewport_focused = false;
         self.context.memory_mut(|memory| {
             if let Some(id) = memory.focused() {
@@ -103,6 +106,7 @@ impl EditorPanels {
     pub(crate) fn reset_context(&mut self) {
         self.context = themed_context();
         self.gizmo = gizmo::Gizmo::default();
+        self.inspector_draft = None;
         self.viewport_focused = false;
     }
 
@@ -120,6 +124,29 @@ impl EditorPanels {
         fps: Option<f64>,
         presented: Option<ViewportInput<'_>>,
     ) -> PanelFrame {
+        let cancel_inspector = !input.focused
+            || input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        ..
+                    }
+                )
+            });
+        let accepts_viewport_press = presented.is_some_and(|input| input.events.iter().any(|event| {
+            matches!(event, StudioEvent::Primary(point, true) if inside_viewport(input.view.viewport, point))
+        }));
+        if cancel_inspector || accepts_viewport_press || self.files.close_requested {
+            inspector::finish(
+                &mut self.inspector_draft,
+                world,
+                &mut self.history,
+                cancel_inspector,
+            );
+            self.scene_dirty |= self.history.is_dirty();
+        }
         if std::mem::take(&mut self.files.close_requested) {
             self.gizmo.cancel(world);
             self.files.handle_close(self.scene_dirty);
@@ -286,13 +313,13 @@ impl EditorPanels {
                                                 RichText::new("Local Transform").small().strong(),
                                             );
                                         });
-                                    if let Some(after) = ui
+                                    if let Some(frame) = ui
                                         .push_id(entity, |ui| {
                                             inspector::show(ui, &self.registry, transform)
                                         })
                                         .inner
                                     {
-                                        pending = TransformEdit::new(world, entity, after);
+                                        pending = Some((entity, frame));
                                     }
                                 }
                             });
@@ -328,7 +355,13 @@ impl EditorPanels {
                 self.gizmo.paint(ui, viewport, view, world, self.selected);
             }
         });
-        self.scene_dirty |= pending.is_some_and(|edit| edit.apply(world));
+        if !cancel_inspector {
+            inspector::update(&mut self.inspector_draft, world, &mut self.history, pending);
+        }
+        if self.files.busy() {
+            inspector::finish(&mut self.inspector_draft, world, &mut self.history, false);
+        }
+        self.scene_dirty |= self.history.is_dirty();
         PanelFrame {
             output,
             viewport,
@@ -372,15 +405,19 @@ impl EditorPanels {
 fn changes_viewport_focus(input: ViewportInput<'_>) -> bool {
     let rect = input.view.viewport;
     input.events.iter().any(|event| match *event {
-        StudioEvent::Primary(point, true) => point.iter().enumerate().any(|(axis, &value)| {
-            let start = rect.origin[axis] as f32;
-            !(start..start + rect.size[axis] as f32).contains(&value)
-        }),
+        StudioEvent::Primary(point, true) => !inside_viewport(rect, &point),
         StudioEvent::Key(StudioKey::Tab, true, _)
         | StudioEvent::CameraCapture
         | StudioEvent::PointerGone
         | StudioEvent::Focus(false) => true,
         _ => false,
+    })
+}
+
+fn inside_viewport(rect: PixelRect, point: &[f32; 2]) -> bool {
+    point.iter().enumerate().all(|(axis, value)| {
+        let start = rect.origin[axis] as f32;
+        (start..start + rect.size[axis] as f32).contains(value)
     })
 }
 
