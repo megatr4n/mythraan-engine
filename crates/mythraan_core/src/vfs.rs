@@ -1,6 +1,6 @@
 //! Read-only access to files through virtual paths.
 
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 
 use cap_std::{ambient_authority, fs::Dir};
@@ -33,25 +33,65 @@ impl DirVfs {
         let root = Dir::open_ambient_dir(root, ambient_authority())?;
         Ok(Self { root })
     }
+
+    /// Reads at most `max_bytes` of data from a regular file under this root.
+    ///
+    /// The limit applies to the bytes read, even if the file grows after it is opened.
+    ///
+    /// # Errors
+    /// Returns [`io::ErrorKind::FileTooLarge`] if the file exceeds the limit, or
+    /// an I/O error if the path is invalid, inaccessible, or fails to read.
+    pub fn read_bounded(&self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+        self.check_file_path(path)?;
+        let file = self.root.open(path)?;
+        require_regular_file(file.metadata()?.is_file())?;
+        read_up_to(file, max_bytes)
+    }
+
+    fn check_file_path(&self, path: &str) -> io::Result<()> {
+        require_virtual_path(path)?;
+        require_regular_file(self.root.metadata(path)?.is_file())
+    }
 }
 
 impl Vfs for DirVfs {
     fn read(&self, path: &str) -> io::Result<Vec<u8>> {
-        if !is_virtual_path(path) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected a relative, slash-separated virtual path",
-            ));
-        }
-
-        if !self.root.metadata(path)?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "virtual path does not point to a regular file",
-            ));
-        }
+        self.check_file_path(path)?;
         self.root.read(path)
     }
+}
+
+fn read_up_to(source: impl Read, max_bytes: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let probe_limit = (max_bytes as u64).saturating_add(1);
+    source.take(probe_limit).read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("file exceeds the {max_bytes}-byte limit"),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn require_virtual_path(path: &str) -> io::Result<()> {
+    if !is_virtual_path(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a relative, slash-separated virtual path",
+        ));
+    }
+    Ok(())
+}
+
+fn require_regular_file(is_file: bool) -> io::Result<()> {
+    if !is_file {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "virtual path does not point to a regular file",
+        ));
+    }
+    Ok(())
 }
 
 fn is_virtual_path(path: &str) -> bool {
@@ -94,6 +134,38 @@ mod tests {
     impl Drop for TestDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn bounded_stream_reads_accept_the_limit_and_probe_only_one_extra_byte() {
+        assert_eq!(read_up_to(b"".as_slice(), 0).unwrap(), b"");
+        assert_eq!(read_up_to(b"0123".as_slice(), 4).unwrap(), b"0123");
+
+        let mut input = io::Cursor::new(b"0123456789");
+        assert_eq!(
+            read_up_to(&mut input, 4).unwrap_err().kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        assert_eq!(input.position(), 5);
+    }
+
+    #[test]
+    fn bounded_directory_read_checks_paths_and_file_size() {
+        let root = TestDir::new();
+        fs::create_dir(root.0.join("scenes")).unwrap();
+        fs::write(root.0.join("scenes/main.ron"), b"0123").unwrap();
+        let vfs = DirVfs::new(&root.0).unwrap();
+
+        assert_eq!(vfs.read_bounded("scenes/main.ron", 4).unwrap(), b"0123");
+        for (path, expected) in [
+            ("scenes/main.ron", io::ErrorKind::FileTooLarge),
+            ("scenes/missing.ron", io::ErrorKind::NotFound),
+            ("scenes", io::ErrorKind::InvalidInput),
+            ("../main.ron", io::ErrorKind::InvalidInput),
+            ("/main.ron", io::ErrorKind::InvalidInput),
+        ] {
+            assert_eq!(vfs.read_bounded(path, 3).unwrap_err().kind(), expected);
         }
     }
 
@@ -182,6 +254,12 @@ mod tests {
 
         assert_eq!(
             vfs.read("external/external.ron").unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            vfs.read_bounded("external/external.ron", 32)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::PermissionDenied
         );
     }
