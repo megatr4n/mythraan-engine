@@ -10,5 +10,6 @@ workspace = true
 
 [dependencies]
 gltf.workspace = true
+mythraan_core.workspace = true
 mythraan_math.workspace = true
 thiserror.workspace = true

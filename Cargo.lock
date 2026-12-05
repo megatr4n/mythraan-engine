@@ -1183,6 +1183,7 @@ name = "mythraan_assets"
 version = "0.1.0"
 dependencies = [
  "gltf",
+ "mythraan_core",
  "mythraan_math",
  "thiserror 2.0.21",
 ]
