@@ -7,6 +7,7 @@ mod host;
 mod panels;
 mod picking;
 mod preview;
+mod translation;
 
 pub use commands::TransformEdit;
 pub use host::{EditorPlugin, run};

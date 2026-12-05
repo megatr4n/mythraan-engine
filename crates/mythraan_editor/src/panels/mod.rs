@@ -13,6 +13,7 @@ use mythraan_runtime::{StudioProp, StudioView};
 use crate::{
     TransformEdit, picking,
     preview::{BAR, BORDER, Layout as WorkspaceLayout, PANEL, TOP},
+    translation::{self, Axis, HANDLE_LENGTH},
 };
 
 mod inspector;
@@ -229,6 +230,14 @@ impl EditorPanels {
             }
             paint_viewport_badge(ui, viewport, Align2::LEFT_TOP, VIEWPORT_HINT.to_owned());
             paint_frame_status(ui, viewport, objects.len(), fps);
+            if let Some((view, _)) = presented
+                && let Some(entity) = self
+                    .selected
+                    .filter(|&entity| world.parent(entity).is_none())
+                && let Some(transform) = world.get::<Transform>(entity)
+            {
+                paint_translation_handles(ui, viewport, view, transform.translation);
+            }
         });
         if let Some(edit) = pending {
             edit.apply(world);
@@ -239,6 +248,35 @@ impl EditorPanels {
             toggle_grid,
             add_prop,
         }
+    }
+}
+
+fn paint_translation_handles(
+    ui: &egui::Ui,
+    viewport: Rect,
+    view: StudioView,
+    pivot: mythraan_math::glam::Vec3,
+) {
+    let painter = ui.painter().with_clip_rect(viewport);
+    for handle in translation::handles(view, pivot, ui.ctx().pixels_per_point())
+        .into_iter()
+        .flatten()
+    {
+        let (label, color) = match handle.axis {
+            Axis::X => ("X", Color32::from_rgb(0xc8, 0x50, 0x4a)),
+            Axis::Y => ("Y", Color32::from_rgb(0x6f, 0xa3, 0x52)),
+            Axis::Z => ("Z", Color32::from_rgb(0x4a, 0x7f, 0xc1)),
+        };
+        let origin = pos2(handle.origin.x, handle.origin.y);
+        let direction = vec2(handle.direction.x, handle.direction.y);
+        painter.arrow(origin, direction * HANDLE_LENGTH, Stroke::new(2.0, color));
+        painter.text(
+            origin + direction * (HANDLE_LENGTH + 9.0),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(12.0),
+            color,
+        );
     }
 }
 
