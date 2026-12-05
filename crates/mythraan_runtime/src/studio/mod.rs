@@ -1,4 +1,5 @@
 mod events;
+mod props;
 mod scene;
 mod window;
 

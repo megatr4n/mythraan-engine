@@ -25,7 +25,8 @@ use crate::{StudioInput, StudioOverlay, StudioView};
 
 use super::{
     events::{Events, Fps, cursor},
-    scene::{Mode, StudioProps},
+    props::StudioProps,
+    scene::Mode,
 };
 
 const SHADOW_DISTANCE: f64 = 16.0;
