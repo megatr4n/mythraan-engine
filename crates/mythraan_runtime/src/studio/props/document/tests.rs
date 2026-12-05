@@ -1,0 +1,226 @@
+use super::*;
+use crate::{StudioProp, studio::scene::Mode};
+use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
+use mythraan_math::{
+    glam::{Quat, Vec3},
+    transform::GlobalTransform,
+};
+use mythraan_render::scene::SceneResources;
+
+fn studio() -> (World, SceneResources, StudioProps, Vec<(Entity, String)>) {
+    let (mut world, resources, _) = Mode::Editor.setup().unwrap();
+    let props = StudioProps::new(&mut world).unwrap();
+    let outliner = StudioProps::objects(&world);
+    (world, resources, props, outliner)
+}
+
+fn objects() -> Vec<SceneObject> {
+    [(19, "Cube 9"), (4, "Loaded wall")]
+        .into_iter()
+        .map(|(id, name)| SceneObject {
+            id,
+            name: name.to_owned(),
+            mesh: STUDIO_CUBE_MESH_ID,
+            material: STUDIO_NEUTRAL_MATERIAL_ID,
+            transform: Transform {
+                translation: Vec3::new(-0.0, 1.75, id as f32),
+                rotation: -Quat::from_rotation_y(0.37),
+                scale: Vec3::new(0.5, 0.25, 1.75),
+            }
+            .into(),
+        })
+        .collect()
+}
+
+#[test]
+fn scene_bridge_preserves_document_order_exact_transforms_and_assets() {
+    let (mut world, resources, mut props, mut outliner) = studio();
+    let authored = SceneDocument::new(71, objects()).unwrap();
+    let expected = authored.to_ron().unwrap();
+    assert!(matches!(
+        props.document_request(
+            &mut world,
+            &mut outliner,
+            StudioSceneRequest::Replace(authored.clone())
+        ),
+        Ok(StudioSceneResponse::Replaced)
+    ));
+
+    assert_eq!(
+        outliner
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["Cube 9", "Loaded wall"]
+    );
+    for ((entity, _), object) in outliner.iter().zip(authored.objects()) {
+        assert_eq!(world.get::<StudioId>(*entity).unwrap().local, object.id);
+        let local = world.get::<Transform>(*entity).unwrap();
+        assert_eq!(local.translation.x.to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(
+            world.get::<GlobalTransform>(*entity).unwrap().0,
+            local.to_matrix()
+        );
+        assert!(
+            resources
+                .mesh(world.get::<MeshRef>(*entity).unwrap())
+                .is_some()
+        );
+        assert!(
+            resources
+                .material(world.get::<MaterialRef>(*entity).unwrap())
+                .is_some()
+        );
+    }
+    let StudioSceneResponse::Snapshot(actual) = props
+        .document_request(&mut world, &mut outliner, StudioSceneRequest::Snapshot)
+        .unwrap()
+    else {
+        panic!("expected a scene snapshot");
+    };
+    assert_eq!(actual.to_ron().unwrap(), expected);
+    let (entity, name) = props.add(&mut world, StudioProp::Cube).unwrap();
+    assert_eq!(name, "Cube 10");
+    assert_eq!(world.get::<StudioId>(entity).unwrap().local, 71);
+}
+
+#[test]
+fn scene_bridge_rejects_unknown_assets_without_replacing_any_live_state() {
+    let (mut world, _, mut props, mut outliner) = studio();
+    let before = props.snapshot(&world).unwrap().to_ron().unwrap();
+    let original_outliner = outliner.clone();
+    let unknown = AssetId::from_bytes([0xff; 16]);
+    for unknown_mesh in [true, false] {
+        let mut bad = objects();
+        if unknown_mesh {
+            bad[1].mesh = unknown;
+        } else {
+            bad[1].material = unknown;
+        }
+        let request = StudioSceneRequest::Replace(SceneDocument::new(71, bad).unwrap());
+        let error = props
+            .document_request(&mut world, &mut outliner, request)
+            .unwrap_err();
+        match error {
+            StudioSceneError::UnknownMesh { id: 4, asset } if unknown_mesh => {
+                assert_eq!(asset, unknown)
+            }
+            StudioSceneError::UnknownMaterial { id: 4, asset } if !unknown_mesh => {
+                assert_eq!(asset, unknown)
+            }
+            error => panic!("unexpected scene error: {error}"),
+        }
+        assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), before);
+        assert_eq!(outliner, original_outliner);
+    }
+}
+
+#[test]
+fn scene_bridge_keeps_prop_templates_and_the_allocator_after_opening_an_empty_scene() {
+    let (mut world, resources, mut props, mut outliner) = studio();
+    let empty = SceneDocument::new(71, vec![]).unwrap();
+    props
+        .document_request(
+            &mut world,
+            &mut outliner,
+            StudioSceneRequest::Replace(empty.clone()),
+        )
+        .unwrap();
+    assert!(outliner.is_empty());
+    assert_eq!(props.snapshot(&world).unwrap(), empty);
+    let (entity, name) = props.add(&mut world, StudioProp::Pillar).unwrap();
+    assert_eq!(name, "Pillar 1");
+    let new = props.snapshot(&world).unwrap();
+    assert_eq!((new.objects()[0].id, new.next_local_id()), (71, 72));
+    assert!(
+        resources
+            .mesh(world.get::<MeshRef>(entity).unwrap())
+            .is_some()
+    );
+    assert!(
+        resources
+            .material(world.get::<MaterialRef>(entity).unwrap())
+            .is_some()
+    );
+}
+
+#[test]
+fn scene_bridge_rejects_a_non_flat_or_incomplete_authored_prop() {
+    let (mut world, _, props, outliner) = studio();
+    let [parent, child, ..] = outliner.as_slice() else {
+        panic!("expected at least two props");
+    };
+    world.set_parent(child.0, Some(parent.0)).unwrap();
+    assert!(matches!(
+        props.snapshot(&world),
+        Err(StudioSceneError::Hierarchy(1))
+    ));
+    world.set_parent(child.0, None).unwrap();
+    world.remove::<Transform>(child.0).unwrap();
+    assert!(matches!(
+        props.snapshot(&world),
+        Err(StudioSceneError::MissingComponent {
+            id: 2,
+            component: "transform"
+        })
+    ));
+}
+
+#[test]
+fn scene_file_round_trip_reopens_in_a_fresh_world() {
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    struct TempDir(PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let root = loop {
+        let suffix = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("mythraan-studio-{}-{suffix}", std::process::id()));
+        match fs::create_dir(&root) {
+            Ok(()) => break TempDir(root),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("could not create a scene test directory: {error}"),
+        }
+    };
+    const PATH: &str = "studio.scene.ron";
+
+    let mount = DirVfs::new(&root.0).unwrap();
+    let (mut source, _, mut source_props, mut source_outliner) = studio();
+    source_props
+        .document_request(
+            &mut source,
+            &mut source_outliner,
+            StudioSceneRequest::Replace(SceneDocument::new(71, objects()).unwrap()),
+        )
+        .unwrap();
+    let before = source_props.snapshot(&source).unwrap();
+    before.save(&mount, PATH).unwrap();
+
+    let (mut world, _, mut props, mut outliner) = studio();
+    let saved = SceneDocument::load(&mount, PATH).unwrap();
+    props
+        .document_request(
+            &mut world,
+            &mut outliner,
+            StudioSceneRequest::Replace(saved),
+        )
+        .unwrap();
+    assert_eq!(
+        props.snapshot(&world).unwrap().to_ron().unwrap(),
+        before.to_ron().unwrap()
+    );
+
+    fs::write(root.0.join(PATH), b"invalid RON").unwrap();
+    assert!(SceneDocument::load(&mount, PATH).is_err());
+    assert_eq!(props.snapshot(&world).unwrap(), before);
+}

@@ -11,11 +11,13 @@ use crate::{
 
 use super::scene::block;
 
+mod document;
+
 pub(super) struct StudioProps {
     mesh: MeshRef,
     material: MaterialRef,
-    next: [u32; 3],
-    placed: u32,
+    next: [u64; 3],
+    placed: u64,
     next_id: u64,
 }
 
@@ -33,7 +35,14 @@ impl StudioProps {
         entities.sort_unstable_by_key(|entity| entity.index());
         let next_id = entities.len() as u64 + 1;
         for (offset, entity) in entities.into_iter().enumerate() {
-            world.insert(entity, StudioId(offset as u64 + 1))?;
+            let local = offset as u64 + 1;
+            world.insert(
+                entity,
+                StudioId {
+                    local,
+                    order: local,
+                },
+            )?;
         }
         Ok(Self {
             mesh,
@@ -45,12 +54,22 @@ impl StudioProps {
     }
 
     pub(super) fn objects(world: &World) -> Vec<(Entity, String)> {
-        let mut objects: Vec<_> = world.query::<(&StudioId, &StudioName)>().collect();
-        objects.sort_unstable_by_key(|(_, (id, _))| id.0);
-        objects
+        Self::ordered(world)
             .into_iter()
-            .map(|(entity, (_, name))| (entity, name.0.clone()))
+            .filter_map(|(entity, _)| {
+                let name = world.get::<StudioName>(entity)?;
+                Some((entity, name.0.clone()))
+            })
             .collect()
+    }
+
+    fn ordered(world: &World) -> Vec<(Entity, StudioId)> {
+        let mut objects: Vec<_> = world
+            .query::<&StudioId>()
+            .map(|(entity, id)| (entity, *id))
+            .collect();
+        objects.sort_unstable_by_key(|(_, id)| id.order);
+        objects
     }
 
     pub(super) fn add(
@@ -81,9 +100,14 @@ impl StudioProps {
         );
         let name = format!("{label} {suffix}");
         let entity = block(world, &self.mesh, &self.material, base, size)?;
+        // The next unused ID exceeds the number of objects in any loaded document.
+        let id = StudioId {
+            local: self.next_id,
+            order: self.next_id,
+        };
         if let Err(error) = world
             .insert(entity, StudioName(name.clone()))
-            .and_then(|_| world.insert(entity, StudioId(self.next_id)))
+            .and_then(|_| world.insert(entity, id))
         {
             world.despawn(entity);
             return Err(error.into());

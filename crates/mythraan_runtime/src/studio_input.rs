@@ -2,6 +2,8 @@ use mythraan_ecs::{Entity, World};
 use mythraan_math::{camera::Camera, glam::Mat4};
 pub use mythraan_render::{PixelRect, UiFrame, UiMesh, UiTextureUpdate, UiVertex};
 
+use crate::{StudioSceneError, StudioSceneRequest, StudioSceneResponse};
+
 /// Modifier state for editor keyboard and pointer events.
 #[derive(Clone, Copy, Default)]
 pub struct StudioModifiers {
@@ -143,6 +145,17 @@ pub trait StudioOverlay {
 
     /// Notifies the editor of a successfully placed prop.
     fn prop_added(&mut self, _entity: Entity) {}
+
+    /// Takes a pending document operation before the next frame's edits and draw.
+    fn take_scene_request(&mut self) -> Option<StudioSceneRequest> {
+        None
+    }
+
+    /// Receives the result before editing the world again.
+    ///
+    /// A failed replacement keeps the live world. After a successful replacement,
+    /// discard selections, edits, and other handles from the previous world.
+    fn scene_request_finished(&mut self, _result: Result<StudioSceneResponse, StudioSceneError>) {}
 
     /// Supplies the view that matches the world's transforms at the start of `frame`.
     /// `None` means clicks must wait for a new presentation.

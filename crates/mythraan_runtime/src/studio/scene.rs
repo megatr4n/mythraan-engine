@@ -296,14 +296,14 @@ mod tests {
         let mut props = StudioProps::new(&mut world).unwrap();
         let first = StudioProps::objects(&world);
         assert_eq!(first.len(), 4);
-        assert_eq!(world.get::<StudioId>(first[0].0).unwrap().0, 1);
+        assert_eq!(world.get::<StudioId>(first[0].0).unwrap().local, 1);
 
         let removed = first[1].0;
         assert!(world.despawn(removed));
         let (replacement, _) = props.add(&mut world, StudioProp::Cube).unwrap();
         assert_eq!(replacement.index(), removed.index());
         assert_ne!(replacement.generation(), removed.generation());
-        assert_eq!(world.get::<StudioId>(replacement).unwrap().0, 5);
+        assert_eq!(world.get::<StudioId>(replacement).unwrap().local, 5);
         assert_eq!(StudioProps::objects(&world).last().unwrap().0, replacement);
     }
 

@@ -7,7 +7,10 @@ pub(crate) struct StudioName(pub(crate) String);
 
 /// Stable identifier within one authored studio scene.
 #[derive(Clone, Copy)]
-pub(crate) struct StudioId(pub(crate) u64);
+pub(crate) struct StudioId {
+    pub(crate) local: u64,
+    pub(crate) order: u64,
+}
 
 /// A reversible deletion of one flat, named studio prop.
 ///
@@ -110,7 +113,15 @@ mod tests {
         let mut world = World::new();
         let entity = world.spawn().unwrap();
         world.insert(entity, StudioName("Wall".to_owned())).unwrap();
-        world.insert(entity, StudioId(17)).unwrap();
+        world
+            .insert(
+                entity,
+                StudioId {
+                    local: 17,
+                    order: 2,
+                },
+            )
+            .unwrap();
         world.insert(entity, mesh).unwrap();
         world.insert(entity, material).unwrap();
         world
@@ -137,7 +148,8 @@ mod tests {
         assert_eq!(restored.index(), entity.index());
         assert_ne!(restored.generation(), entity.generation());
         assert_eq!(world.get::<StudioName>(restored).unwrap().0, "Wall");
-        assert_eq!(world.get::<StudioId>(restored).unwrap().0, 17);
+        let id = world.get::<StudioId>(restored).unwrap();
+        assert_eq!((id.local, id.order), (17, 2));
         assert!(
             scene
                 .mesh(world.get::<MeshRef>(restored).unwrap())

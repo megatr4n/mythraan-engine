@@ -23,6 +23,7 @@ mythraan_math = { path = "crates/mythraan_math" }
 mythraan_reflect = { path = "crates/mythraan_reflect" }
 mythraan_reflect_derive = { path = "crates/mythraan_reflect_derive" }
 mythraan_runtime = { path = "crates/mythraan_runtime" }
+mythraan_scene = { path = "crates/mythraan_scene" }
 notify = "=8.0.0"
 raw-window-handle = "=0.6.2"
 proc-macro2 = "1.0.107"

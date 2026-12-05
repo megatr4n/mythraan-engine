@@ -21,7 +21,7 @@ use winit::{
     window::{CursorGrabMode, Window, WindowId},
 };
 
-use crate::{StudioInput, StudioOverlay, StudioView};
+use crate::{StudioInput, StudioOverlay, StudioSceneResponse, StudioView};
 
 use super::{
     events::{Events, Fps, cursor},
@@ -209,6 +209,16 @@ impl Active {
         }
         let outcome = if let (Some(editor), Some(overlay)) = (&mut self.editor, overlay) {
             let size = self.window.inner_size();
+            if let Some(request) = overlay.take_scene_request() {
+                let result =
+                    editor
+                        .props
+                        .document_request(&mut self.world, &mut editor.objects, request);
+                if matches!(result, Ok(StudioSceneResponse::Replaced)) {
+                    editor.presented = None;
+                }
+                overlay.scene_request_finished(result);
+            }
             self.world.advance_change_tick()?;
             editor
                 .objects
