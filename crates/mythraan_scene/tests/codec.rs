@@ -6,7 +6,63 @@ use mythraan_math::{
     transform::Transform,
 };
 use mythraan_reflect::ReflectFields;
-use mythraan_scene::{SceneCodecError, SceneDocument, SceneObject, SceneValidationError};
+use mythraan_scene::{
+    SceneCodecError, SceneDocument, SceneObject, SceneValidationError, TransformRecordError,
+};
+
+const STUDIO_V1: &str = include_str!("data/studio-v1.scene.ron");
+
+#[test]
+fn opens_the_v1_fixture_and_rewrites_the_same_canonical_bytes() {
+    let document = SceneDocument::from_ron(STUDIO_V1.as_bytes()).unwrap();
+    assert_eq!(document.next_local_id(), 19);
+    let [wall, pillar] = document.objects() else {
+        panic!("expected two props")
+    };
+    assert_eq!((wall.id, pillar.id), (12, 3));
+    assert_eq!(wall.name, "Wall \"West\"");
+    assert_eq!(wall.transform.position, [-2.75, 0.5, 4.0]);
+    assert_eq!(wall.transform.rotation, [0.5; 4]);
+    assert_eq!(wall.transform.scale, [2.0, 1.0, 0.25]);
+    assert_eq!(wall.mesh, pillar.mesh);
+    assert_ne!(wall.material, pillar.material);
+    assert_eq!(pillar.transform.position[2].to_bits(), (-0.0_f32).to_bits());
+    assert_eq!(document.to_ron().unwrap(), STUDIO_V1);
+}
+
+#[test]
+fn strict_scene_loading_rejects_corruption_inside_an_object() {
+    let invalid_scale = STUDIO_V1.replacen("scale: (2.0, 1.0, 0.25)", "scale: (2.0, 1.0, 0.0)", 1);
+    assert!(matches!(
+        SceneDocument::from_ron(invalid_scale.as_bytes()),
+        Err(SceneCodecError::Invalid(
+            SceneValidationError::InvalidTransform {
+                id: 12,
+                source: TransformRecordError::Scale
+            }
+        ))
+    ));
+
+    let duplicate = STUDIO_V1.replacen("id: 3,", "id: 12,", 1);
+    assert!(matches!(
+        SceneDocument::from_ron(duplicate.as_bytes()),
+        Err(SceneCodecError::Invalid(
+            SceneValidationError::DuplicateObjectId(12)
+        ))
+    ));
+
+    for (old, new) in [
+        ("01010101-0101-0101-0101-010101010101", "broken-id"),
+        ("scale:", "scal:"),
+        ("id: 3,", "id: 3, obsolete: true,"),
+    ] {
+        let corrupt = STUDIO_V1.replacen(old, new, 1);
+        let Err(SceneCodecError::Parse(error)) = SceneDocument::from_ron(corrupt.as_bytes()) else {
+            panic!("expected a parse error for {new}");
+        };
+        assert!(error.span.start.line > 1);
+    }
+}
 
 #[test]
 fn round_trip_preserves_object_order_asset_ids_and_exact_transform_bits() {
