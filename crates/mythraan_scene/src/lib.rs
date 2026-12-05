@@ -4,10 +4,12 @@
 
 mod codec;
 mod document;
+mod file;
 mod transform;
 
 pub use codec::SceneCodecError;
 pub use document::{SCENE_FORMAT_VERSION, SceneDocument, SceneObject, SceneValidationError};
+pub use file::SceneFileError;
 pub use transform::{LocalTransformRecord, TransformRecordError};
 
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
