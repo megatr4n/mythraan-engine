@@ -1,11 +1,8 @@
 use mythraan_ecs::{Entity, World};
-use mythraan_math::{
-    glam::{Vec2, Vec3},
-    transform::Transform,
-};
+use mythraan_math::glam::{Vec2, Vec3};
 use mythraan_runtime::StudioView;
 
-use crate::TransformEdit;
+use crate::commands::DragTransform;
 
 pub(super) const HANDLE_LENGTH: f32 = 56.0;
 const HANDLE_RADIUS: f32 = 6.0;
@@ -106,9 +103,7 @@ pub(super) fn hit(handles: [Option<Handle>; 3], pointer: Vec2) -> Option<Handle>
 
 /// One drag of one entity generation, measured against the original camera and pivot.
 pub(super) struct Drag {
-    entity: Entity,
-    start: Transform,
-    expected: Transform,
+    transform: DragTransform,
     handle: Handle,
     pointer_start: f32,
 }
@@ -121,15 +116,10 @@ impl Drag {
         scale: f32,
         point: Vec2,
     ) -> Option<Self> {
-        if world.parent(entity).is_some() {
-            return None;
-        }
-        let start = *world.get::<Transform>(entity)?;
-        let handle = hit(handles(view, start.translation, scale), point)?;
+        let transform = DragTransform::begin(world, entity)?;
+        let handle = hit(handles(view, transform.start.translation, scale), point)?;
         Some(Self {
-            entity,
-            start,
-            expected: start,
+            transform,
             handle,
             pointer_start: handle.distance(point)?,
         })
@@ -140,33 +130,20 @@ impl Drag {
     }
 
     pub(super) fn matches(&self, world: &World, selected: Option<Entity>) -> bool {
-        selected == Some(self.entity)
-            && world.parent(self.entity).is_none()
-            && world.get::<Transform>(self.entity) == Some(&self.expected)
+        self.transform.matches(world, selected)
     }
 
     pub(super) fn update(&mut self, world: &mut World, point: Vec2) {
-        if !self.matches(world, Some(self.entity)) {
-            return;
-        }
         if let Some(position) = self.handle.distance(point) {
             let delta = position - self.pointer_start;
-            let translation = self.start.translation + self.axis().vector() * delta;
-            if let Some(edit) = TransformEdit::translated(world, self.entity, translation)
-                && edit.apply(world)
-            {
-                self.expected.translation = translation;
-            }
+            let mut next = self.transform.start;
+            next.translation += self.axis().vector() * delta;
+            self.transform.apply(world, next);
         }
     }
 
     pub(super) fn cancel(self, world: &mut World) {
-        if self.matches(world, Some(self.entity))
-            && let Some(edit) =
-                TransformEdit::translated(world, self.entity, self.start.translation)
-        {
-            edit.apply(world);
-        }
+        self.transform.cancel(world);
     }
 }
 
@@ -176,6 +153,7 @@ mod tests {
     use mythraan_math::{
         camera::{Camera, reversed_perspective},
         glam::Quat,
+        transform::Transform,
     };
     use mythraan_runtime::PixelRect;
 

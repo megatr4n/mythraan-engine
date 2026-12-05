@@ -1,8 +1,5 @@
 use mythraan_ecs::{Entity, World};
-use mythraan_math::{
-    glam::{Quat, Vec3},
-    transform::Transform,
-};
+use mythraan_math::{glam::Quat, transform::Transform};
 
 /// A validated local transform edit bound to an exact entity generation.
 #[derive(Clone, Copy)]
@@ -13,19 +10,6 @@ pub struct TransformEdit {
 }
 
 impl TransformEdit {
-    /// Changes the position while preserving the exact rotation and scale.
-    pub(crate) fn translated(world: &World, entity: Entity, translation: Vec3) -> Option<Self> {
-        let before = *world.get::<Transform>(entity)?;
-        (translation.is_finite() && translation != before.translation).then_some(Self {
-            entity,
-            before,
-            after: Transform {
-                translation,
-                ..before
-            },
-        })
-    }
-
     /// Builds an edit for the current entity value.
     /// Returns none for stale entities, invalid transforms or unchanged values.
     pub fn new(world: &World, entity: Entity, mut after: Transform) -> Option<Self> {
@@ -65,6 +49,54 @@ impl TransformEdit {
             return true;
         }
         false
+    }
+}
+
+/// Tracks the exact source and latest applied value of one flat studio prop.
+pub(crate) struct DragTransform {
+    entity: Entity,
+    pub(crate) start: Transform,
+    current: Transform,
+}
+
+impl DragTransform {
+    pub(crate) fn begin(world: &World, entity: Entity) -> Option<Self> {
+        if world.parent(entity).is_some() {
+            return None;
+        }
+        let start = *world.get::<Transform>(entity)?;
+        Some(Self {
+            entity,
+            start,
+            current: start,
+        })
+    }
+
+    pub(crate) fn matches(&self, world: &World, selected: Option<Entity>) -> bool {
+        selected == Some(self.entity)
+            && world.parent(self.entity).is_none()
+            && world.get::<Transform>(self.entity) == Some(&self.current)
+    }
+
+    pub(crate) fn apply(&mut self, world: &mut World, after: Transform) {
+        if after == self.current
+            || !after.translation.is_finite()
+            || world.parent(self.entity).is_some()
+        {
+            return;
+        }
+        let edit = TransformEdit {
+            entity: self.entity,
+            before: self.current,
+            after,
+        };
+        if edit.apply(world) {
+            self.current = after;
+        }
+    }
+
+    pub(crate) fn cancel(mut self, world: &mut World) {
+        self.apply(world, self.start);
     }
 }
 
