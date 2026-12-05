@@ -52,6 +52,13 @@ impl StudioTarget {
             .get::<SceneIdentity>()
             .is_some_and(|scene| Arc::ptr_eq(&scene.0, &self.scene))
     }
+
+    pub(crate) fn is_vacant(&self, world: &World) -> bool {
+        self.belongs_to(world)
+            && !world
+                .query::<&StudioId>()
+                .any(|(_, id)| id.local == self.local)
+    }
 }
 
 #[cfg(test)]

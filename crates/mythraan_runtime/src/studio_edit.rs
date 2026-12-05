@@ -1,12 +1,15 @@
 use mythraan_ecs::{CommandBuffer, Entity, World};
 use mythraan_math::transform::Transform;
 use mythraan_render::scene::{MaterialRef, MeshRef};
+use mythraan_scene::LocalTransformRecord;
+
+use crate::StudioTarget;
 
 /// Label of a prop in the example studio.
 pub(crate) struct StudioName(pub(crate) String);
 
 /// Stable identifier within one authored studio scene.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StudioId {
     pub(crate) local: u64,
     pub(crate) order: u64,
@@ -125,9 +128,65 @@ impl PropState {
     }
 }
 
+/// The authored state needed to remove or restore a prop through history.
+///
+/// The snapshot follows the stable ID within one scene and retains the name,
+/// outliner order, transform and built-in resource handles.
+pub struct StudioPropSnapshot {
+    target: StudioTarget,
+    prop: PropState,
+}
+
+impl StudioPropSnapshot {
+    /// Captures a valid, flat prop from its current generation.
+    #[must_use]
+    pub fn capture(world: &World, entity: Entity) -> Option<Self> {
+        let target = StudioTarget::capture(world, entity)?;
+        let prop = PropState::capture(world, entity)?;
+        Transform::try_from(LocalTransformRecord::from(prop.transform)).ok()?;
+        Some(Self { target, prop })
+    }
+
+    /// Checks that the prop still has the captured authored state.
+    #[must_use]
+    pub fn is_present(&self, world: &World) -> bool {
+        self.matching_entity(world).is_some()
+    }
+
+    /// Checks that the prop's identifier is unused in its original scene.
+    #[must_use]
+    pub fn is_absent(&self, world: &World) -> bool {
+        self.target.is_vacant(world)
+    }
+
+    /// Removes the expected prop at a frame boundary.
+    pub fn remove(&mut self, world: &mut World) -> bool {
+        self.matching_entity(world)
+            .is_some_and(|entity| self.prop.remove(world, entity))
+    }
+
+    /// Restores the prop at a frame boundary and returns its new ECS generation.
+    pub fn restore(&self, world: &mut World) -> Option<Entity> {
+        if !self.is_absent(world) {
+            return None;
+        }
+        self.prop.spawn(world)
+    }
+
+    fn matching_entity(&self, world: &World) -> Option<Entity> {
+        let entity = self.target.resolve(world)?;
+        (self.prop.matches(world, entity)
+            && world.get::<StudioId>(entity).copied() == self.prop.id
+            && world.get::<MeshRef>(entity).is_some()
+            && world.get::<MaterialRef>(entity).is_some())
+        .then_some(entity)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::studio_target::identify_scene;
     use mythraan_math::{glam::Vec3, transform::GlobalTransform};
     use mythraan_render::scene::{Material, Mesh, SceneResources};
 
@@ -217,5 +276,55 @@ mod tests {
         assert_eq!(other.index(), entity.index());
         assert!(!edit.apply(&mut world));
         assert!(world.is_alive(other));
+    }
+
+    #[test]
+    fn history_prop_snapshot_keeps_authored_state_and_rejects_conflicts() {
+        let (mut world, original, resources) = fixture();
+        identify_scene(&mut world);
+        let mut snapshot = StudioPropSnapshot::capture(&world, original).unwrap();
+        assert!(snapshot.is_present(&world));
+        assert!(snapshot.restore(&mut world).is_none());
+        assert!(snapshot.remove(&mut world));
+        assert!(snapshot.is_absent(&world));
+
+        let unrelated = world.spawn().unwrap();
+        assert_eq!(unrelated.index(), original.index());
+        let restored = snapshot.restore(&mut world).unwrap();
+        assert_ne!(restored, original);
+        assert!(world.is_alive(unrelated));
+        assert!(snapshot.is_present(&world));
+        assert_eq!(world.get::<StudioName>(restored).unwrap().0, "Wall");
+        assert_eq!(world.get::<StudioId>(restored).unwrap().order, 2);
+        assert!(
+            resources
+                .mesh(world.get::<MeshRef>(restored).unwrap())
+                .is_some()
+        );
+        assert!(
+            resources
+                .material(world.get::<MaterialRef>(restored).unwrap())
+                .is_some()
+        );
+        world.get_mut::<Transform>(restored).unwrap().translation = Vec3::X;
+        assert!(!snapshot.remove(&mut world));
+        assert_eq!(
+            world.get::<Transform>(restored).unwrap().translation,
+            Vec3::X
+        );
+        assert!(snapshot.restore(&mut world).is_none());
+    }
+
+    #[test]
+    fn history_prop_snapshot_cannot_restore_into_another_scene() {
+        let (mut world, entity, _) = fixture();
+        identify_scene(&mut world);
+        let mut snapshot = StudioPropSnapshot::capture(&world, entity).unwrap();
+        let mut replacement = World::new();
+        identify_scene(&mut replacement);
+        assert!(snapshot.remove(&mut world));
+        assert!(!snapshot.is_absent(&replacement));
+        assert!(snapshot.restore(&mut replacement).is_none());
+        assert_eq!(replacement.query::<&StudioId>().count(), 0);
     }
 }

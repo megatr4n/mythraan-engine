@@ -8,7 +8,7 @@ mod studio_input;
 mod studio_scene;
 mod studio_target;
 
-pub use studio_edit::DeleteStudioProp;
+pub use studio_edit::{DeleteStudioProp, StudioPropSnapshot};
 pub use studio_scene::{
     STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioSceneError, StudioSceneRequest,
     StudioSceneResponse,
