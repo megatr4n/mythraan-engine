@@ -225,3 +225,57 @@ fn rejects_overflowing_layouts_and_invalid_geometry() {
         ))
     ));
 }
+
+#[test]
+fn rejects_static_geometry_outside_the_supported_subset() {
+    let (json, data) = fixture_parts();
+    for (old, new) in [
+        (
+            "\"buffers\":[{\"byteLength\":99}]",
+            "\"buffers\":[{\"byteLength\":99,\"uri\":\"external.bin\"}]",
+        ),
+        (
+            "\"scene\":0",
+            "\"scene\":0,\"extensionsRequired\":[\"KHR_draco_mesh_compression\"]",
+        ),
+        (
+            "\"nodes\":[{\"mesh\":0}]",
+            "\"nodes\":[{\"mesh\":0,\"translation\":[1,0,0]}]",
+        ),
+        (
+            "\"nodes\":[{\"mesh\":0}]",
+            "\"nodes\":[{\"mesh\":0,\"rotation\":[0,0,0,0]}]",
+        ),
+        ("\"indices\":3", "\"indices\":3,\"mode\":5"),
+        (
+            "\"indices\":3",
+            "\"indices\":3},{\"attributes\":{\"POSITION\":0},\"indices\":3",
+        ),
+        (",\"indices\":3", ""),
+        (
+            "\"type\":\"SCALAR\"",
+            "\"type\":\"SCALAR\",\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":1,\"componentType\":5121},\"values\":{\"bufferView\":1}}",
+        ),
+    ] {
+        let invalid = json.replace(old, new);
+        assert_ne!(invalid, json);
+        let error = decode_static_glb(&glb(&invalid, data)).unwrap_err();
+        assert!(
+            matches!(error, GlbError::Unsupported(_)),
+            "{new} produced {error}"
+        );
+    }
+}
+
+#[test]
+fn calculates_bounds_from_vertices_instead_of_trusting_json() {
+    let (json, data) = fixture_parts();
+    let incorrect = json.replace(
+        "\"min\":[1,2,-3],\"max\":[5,3,-1]",
+        "\"min\":[0,0,0],\"max\":[0,0,0]",
+    );
+    assert_eq!(
+        decode_static_glb(&glb(&incorrect, data)).unwrap().bounds,
+        decode_static_glb(FIXTURE).unwrap().bounds,
+    );
+}
