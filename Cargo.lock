@@ -1249,6 +1249,8 @@ dependencies = [
  "mythraan_core",
  "mythraan_math",
  "mythraan_reflect",
+ "ron",
+ "serde",
  "thiserror 2.0.21",
 ]
 

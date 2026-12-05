@@ -2,9 +2,11 @@
 
 #![forbid(unsafe_code)]
 
+mod codec;
 mod document;
 mod transform;
 
+pub use codec::SceneCodecError;
 pub use document::{SCENE_FORMAT_VERSION, SceneDocument, SceneObject, SceneValidationError};
 pub use transform::{LocalTransformRecord, TransformRecordError};
 

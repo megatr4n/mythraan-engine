@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use mythraan_core::prelude::AssetId;
 use mythraan_math::transform::Transform;
 use mythraan_reflect::Reflect;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{LocalTransformRecord, TransformRecordError};
@@ -11,7 +12,8 @@ use crate::{LocalTransformRecord, TransformRecordError};
 pub const SCENE_FORMAT_VERSION: u32 = 1;
 
 /// One flat scene object with stable references to its geometry and material.
-#[derive(Clone, Debug, PartialEq, Reflect)]
+#[derive(Clone, Debug, PartialEq, Reflect, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SceneObject {
     /// Nonzero identifier unique within the scene.
     pub id: u64,

@@ -3,10 +3,12 @@ use mythraan_math::{
     transform::Transform,
 };
 use mythraan_reflect::Reflect;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Stored local transform, independent of runtime matrix and inspector layout.
-#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct LocalTransformRecord {
     /// Position in metres along X, Y, and Z.
     pub position: [f32; 3],
