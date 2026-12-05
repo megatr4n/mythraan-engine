@@ -1,6 +1,6 @@
 //! Static GLB acceptance tests without a GPU.
 
-use mythraan_assets::{StaticVertex, decode_static_glb};
+use mythraan_assets::{GlbError, StaticVertex, decode_static_glb};
 use mythraan_math::{aabb::Aabb, glam::Vec3};
 
 const FIXTURE: &[u8] = include_bytes!("data/asymmetric.glb");
@@ -129,4 +129,99 @@ fn decodes_normalized_integer_uvs_and_defaults_absent_uvs() {
         vertex.uv = [0.0; 2];
     }
     assert_eq!(decode_static_glb(&no_uv).unwrap(), expected);
+}
+
+#[test]
+fn rejects_bad_container_lengths_and_chunk_boundaries() {
+    let mut undersized = FIXTURE.to_vec();
+    undersized[8..12].copy_from_slice(&8_u32.to_le_bytes());
+    assert!(matches!(
+        decode_static_glb(&undersized),
+        Err(GlbError::Container(_))
+    ));
+
+    let (manifest, data) = fixture_parts();
+    let mut truncated = glb(manifest, data);
+    truncated.truncate(truncated.len() - 4);
+    let total = u32::try_from(truncated.len()).unwrap();
+    truncated[8..12].copy_from_slice(&total.to_le_bytes());
+    assert!(matches!(
+        decode_static_glb(&truncated),
+        Err(GlbError::Container(_))
+    ));
+
+    let mut trailing = FIXTURE.to_vec();
+    trailing.extend([0; 4]);
+    let total = u32::try_from(trailing.len()).unwrap();
+    trailing[8..12].copy_from_slice(&total.to_le_bytes());
+    assert!(matches!(
+        decode_static_glb(&trailing),
+        Err(GlbError::Container(_))
+    ));
+
+    let mut unaligned = FIXTURE.to_vec();
+    let json_length = u32::from_le_bytes(FIXTURE[12..16].try_into().unwrap());
+    unaligned[12..16].copy_from_slice(&(json_length - 1).to_le_bytes());
+    assert!(matches!(
+        decode_static_glb(&unaligned),
+        Err(GlbError::Container(_))
+    ));
+}
+
+#[test]
+fn checks_the_position_reference_before_library_validation() {
+    let (json, data) = fixture_parts();
+    let invalid = json.replace("\"POSITION\":0", "\"POSITION\":4294967295");
+    assert!(matches!(
+        decode_static_glb(&glb(&invalid, data)),
+        Err(GlbError::Document(_))
+    ));
+}
+
+#[test]
+fn rejects_overflowing_layouts_and_invalid_geometry() {
+    let (json, data) = fixture_parts();
+    for (old, new) in [
+        ("\"byteOffset\":96,", "\"byteOffset\":18446744073709551615,"),
+        ("\"byteLength\":96", "\"byteLength\":100"),
+        ("\"byteLength\":96", "\"byteLength\":60"),
+        ("\"byteStride\":32", "\"byteStride\":8"),
+        ("\"byteStride\":32", "\"byteStride\":31"),
+        ("\"byteOffset\":12", "\"byteOffset\":13"),
+        ("\"count\":3", "\"count\":0"),
+        ("\"count\":3", "\"count\":18446744073709551615"),
+        ("\"count\":3", "\"count\":2"),
+    ] {
+        let invalid = json.replace(old, new);
+        let err = decode_static_glb(&glb(&invalid, data)).unwrap_err();
+        assert!(
+            matches!(err, GlbError::Geometry(_) | GlbError::Document(_)),
+            "{new} produced {err}"
+        );
+    }
+
+    let mismatched = json.replace(
+        "\"byteOffset\":12,\"componentType\":5126,\"count\":3",
+        "\"byteOffset\":12,\"componentType\":5126,\"count\":2",
+    );
+    assert!(matches!(
+        decode_static_glb(&glb(&mismatched, data)),
+        Err(GlbError::Geometry("attribute counts differ"))
+    ));
+    for (start, invalid) in [(0, f32::NAN), (16, 0.0), (24, f32::INFINITY)] {
+        let mut invalid_data = data.to_vec();
+        invalid_data[start..start + 4].copy_from_slice(&invalid.to_le_bytes());
+        assert!(matches!(
+            decode_static_glb(&glb(json, &invalid_data)),
+            Err(GlbError::Geometry(_))
+        ));
+    }
+    let mut invalid_index = data.to_vec();
+    invalid_index[98] = 3;
+    assert!(matches!(
+        decode_static_glb(&glb(json, &invalid_index)),
+        Err(GlbError::Geometry(
+            "triangle index outside the vertex range"
+        ))
+    ));
 }
