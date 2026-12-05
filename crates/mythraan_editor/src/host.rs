@@ -395,6 +395,61 @@ mod tests {
     }
 
     #[test]
+    fn live_history_shortcuts_refresh_outliner_and_reach_the_saved_revision() {
+        let mut host = Host {
+            panels: EditorPanels::new().unwrap(),
+            modifiers: StudioModifiers::default(),
+            view: None,
+            primary_down: false,
+        };
+        let (mut world, _resources) =
+            studio_world_from_document(&studio_fixture(Transform::IDENTITY)).unwrap();
+        let before = mythraan_runtime::studio_outliner(&world);
+        let entity = before[0].0;
+        host.prop_placed(&world, entity);
+        host.panels.history.mark_saved();
+        for shift in [false, true] {
+            host.frame(
+                StudioInput {
+                    extent: [960, 540],
+                    scale: 1.0,
+                    focused: true,
+                    time: f64::from(u8::from(shift)),
+                    fps: None,
+                    events: &[
+                        StudioEvent::Modifiers(StudioModifiers {
+                            command: true,
+                            shift,
+                            ..Default::default()
+                        }),
+                        StudioEvent::Key(StudioKey::Z, true, false),
+                        StudioEvent::Key(StudioKey::Z, false, false),
+                        StudioEvent::Modifiers(StudioModifiers::default()),
+                    ],
+                    objects: if shift { &[] } else { &before },
+                },
+                &mut world,
+            );
+            assert!(host.take_outliner_refresh());
+            assert!(!host.take_outliner_refresh());
+            assert!(!world.is_alive(entity));
+            assert_eq!(host.panels.history.is_dirty(), !shift);
+            let objects = mythraan_runtime::studio_outliner(&world);
+            if shift {
+                assert_eq!(objects.len(), 1);
+                assert_eq!(objects[0].1, before[0].1);
+                assert_ne!(objects[0].0, entity);
+                assert_eq!(
+                    world.get::<Transform>(objects[0].0),
+                    Some(&Transform::IDENTITY)
+                );
+            } else {
+                assert!(objects.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn scene_notification_discards_pending_click_only_on_replacement() {
         let mut host = Host {
             panels: EditorPanels::new().unwrap(),
