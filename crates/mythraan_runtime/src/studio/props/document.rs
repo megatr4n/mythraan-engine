@@ -7,6 +7,7 @@ use crate::{
     STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioSceneError, StudioSceneRequest,
     StudioSceneResponse,
     studio_edit::{StudioId, StudioName},
+    studio_target::identify_scene,
 };
 
 use super::StudioProps;
@@ -111,6 +112,7 @@ impl StudioProps {
             world.insert(entity, self.material.clone())?;
         }
         world.propagate_transforms()?;
+        identify_scene(&mut world);
         Ok(world)
     }
 }

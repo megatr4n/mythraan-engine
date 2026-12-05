@@ -7,6 +7,7 @@ use mythraan_render::scene::{MaterialRef, MeshRef};
 use crate::{
     StudioProp,
     studio_edit::{StudioId, StudioName},
+    studio_target::identify_scene,
 };
 
 use super::scene::block;
@@ -44,6 +45,7 @@ impl StudioProps {
                 },
             )?;
         }
+        identify_scene(world);
         Ok(Self {
             mesh,
             material,
