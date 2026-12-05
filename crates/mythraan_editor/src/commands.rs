@@ -1,6 +1,10 @@
 use mythraan_ecs::{Entity, World};
 use mythraan_math::{glam::Quat, transform::Transform};
 
+mod scene_edit;
+
+pub use scene_edit::SceneEdit;
+
 /// A validated local transform edit bound to an exact entity generation.
 #[derive(Clone, Copy)]
 pub struct TransformEdit {
