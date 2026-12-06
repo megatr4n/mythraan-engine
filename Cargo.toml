@@ -15,6 +15,7 @@ egui = { version = "=0.37.0", default-features = false }
 glam = "0.29.3"
 gltf = { version = "=1.4.1", default-features = false, features = ["utils"] }
 mythraan_app = { path = "crates/mythraan_app" }
+mythraan_assets = { path = "crates/mythraan_assets" }
 mythraan_core = { path = "crates/mythraan_core" }
 mythraan_ecs = { path = "crates/mythraan_ecs" }
 mythraan_editor = { path = "crates/mythraan_editor" }
