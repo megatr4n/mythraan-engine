@@ -12,10 +12,27 @@ use std::{error::Error, ffi::OsString};
 pub fn run_walkthrough(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     if args == ["--help"] {
         println!("Usage: walkthrough [--courtyard | --light a|b] [--msaa off|4]");
+        println!("       walkthrough --glb <path-relative-to-current-directory>");
         return Ok(());
+    }
+    if let Some(path) = preview_path(args)? {
+        return run_glb_preview(&DirVfs::new(".")?, path);
     }
     let (mode, msaa4) = options(args)?;
     window::run(mode, msaa4, None)
+}
+
+fn preview_path(args: &[OsString]) -> Result<Option<&str>, std::io::Error> {
+    if args.first().is_none_or(|arg| arg != "--glb") {
+        return Ok(None);
+    }
+    if let [_, path] = args
+        && let Some(path) = path.to_str()
+        && !path.is_empty()
+    {
+        return Ok(Some(path));
+    }
+    Err(std::io::Error::other("expected --glb <relative GLB path>"))
 }
 
 /// Opens a Metal preview of a static GLB at a relative path under the mount.
@@ -79,6 +96,18 @@ fn options(args: &[std::ffi::OsString]) -> Result<(scene::Mode, bool), std::io::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glb_preview_takes_one_utf8_path() {
+        assert_eq!(
+            preview_path(&["--glb", "models/fixture.glb"].map(Into::into)).unwrap(),
+            Some("models/fixture.glb")
+        );
+        assert_eq!(preview_path(&["--courtyard".into()]).unwrap(), None);
+        assert!(preview_path(&["--glb".into()]).is_err());
+        assert!(preview_path(&["--glb", ""].map(Into::into)).is_err());
+        assert!(preview_path(&["--glb", "fixture.glb", "--courtyard"].map(Into::into)).is_err());
+    }
 
     #[test]
     fn msaa_is_opt_in_and_combines_with_scene_selection() {
