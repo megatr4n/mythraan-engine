@@ -277,11 +277,6 @@ impl SceneFiles {
                     Err(error) => self.dialog = Some(Dialog::Error(error)),
                 }
             }
-            (Err(StudioSceneError::UnknownMesh { .. }), Operation::Save(path, _)) => {
-                self.show_error(format!(
-                    "{path}: saving a scene with imported models is not supported yet."
-                ));
-            }
             (Err(error), Operation::Open(path) | Operation::Save(path, _)) => {
                 self.dialog = Some(Dialog::Error(format!("{path}: {error}")));
             }

@@ -86,9 +86,6 @@ impl StudioProps {
         let ordered = ordered_props(world);
         let mut objects = Vec::with_capacity(ordered.len());
         for (entity, StudioId { local: id, .. }) in ordered {
-            if let Some(mesh) = world.get::<ImportedStudioMesh>(entity) {
-                return Err(StudioSceneError::UnknownMesh { id, asset: mesh.id });
-            }
             if world.parent(entity).is_some() || world.children(entity).is_some() {
                 return Err(StudioSceneError::Hierarchy(id));
             }
@@ -117,7 +114,9 @@ impl StudioProps {
                 id,
                 name: name.0.clone(),
                 transform: (*transform).into(),
-                mesh: STUDIO_CUBE_MESH_ID,
+                mesh: world
+                    .get::<ImportedStudioMesh>(entity)
+                    .map_or(STUDIO_CUBE_MESH_ID, |mesh| mesh.id),
                 material: STUDIO_NEUTRAL_MATERIAL_ID,
             });
         }

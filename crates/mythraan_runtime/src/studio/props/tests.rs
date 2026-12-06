@@ -1,7 +1,5 @@
 use super::*;
-use crate::{
-    StudioPropSnapshot, StudioSceneError, StudioSceneRequest, StudioSceneResponse, studio_outliner,
-};
+use crate::{StudioPropSnapshot, StudioSceneRequest, StudioSceneResponse, studio_outliner};
 use mythraan_assets::load_glb_metadata;
 use std::{
     fs,
@@ -55,10 +53,15 @@ fn runtime_import_uses_one_mesh_for_all_parts_and_keeps_its_id_on_restore() {
     assert_eq!(world.get::<ImportedStudioMesh>(object).unwrap().id, id);
     assert_eq!(studio_outliner(&world).len(), before.len() + 1);
     let mut outliner = studio_outliner(&world);
-    assert!(matches!(
-        props.document_request(&mut world, &mut outliner, StudioSceneRequest::Snapshot),
-        Err(StudioSceneError::UnknownMesh { asset, .. }) if asset == id
-    ));
+    let StudioSceneResponse::Snapshot(saved) = props
+        .document_request(&mut world, &mut outliner, StudioSceneRequest::Snapshot)
+        .unwrap()
+    else {
+        panic!("expected a scene snapshot");
+    };
+    assert_eq!(saved.format_version(), 1);
+    assert_eq!(saved.objects().last().unwrap().mesh, id);
+    assert_eq!(saved.objects().first().unwrap().mesh, STUDIO_CUBE_MESH_ID);
 
     let mut placement = StudioPropSnapshot::capture(&world, object).unwrap();
     assert!(placement.remove(&mut world));
