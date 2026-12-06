@@ -1,6 +1,8 @@
 use super::*;
 use crate::{StudioPropSnapshot, StudioSceneRequest, StudioSceneResponse, studio_outliner};
-use mythraan_assets::load_glb_metadata;
+use mythraan_assets::{GlbLoadError, load_glb_metadata};
+use mythraan_math::transform::Transform;
+use mythraan_scene::SceneDocument;
 use std::{
     fs,
     path::PathBuf,
@@ -122,4 +124,77 @@ fn runtime_import_failure_does_not_change_the_live_objects_or_consume_a_placemen
         })
         .unwrap();
     assert_eq!(world.get::<StudioId>(object).unwrap().local, first_id);
+}
+
+#[test]
+fn reopens_a_saved_scene_after_moving_its_model_and_preserves_live_state_if_the_source_is_missing()
+{
+    let project = Project::new();
+    let mount = DirVfs::new(&project.0).unwrap();
+    let (mut live, mut catalog, _) = super::super::scene::Mode::Editor.setup().unwrap();
+    let mut props = StudioProps::new(&mut live).unwrap();
+    let first = props
+        .import_glb(&mut live, &mount, MODEL, |mesh| {
+            Ok(catalog.insert_mesh(mesh))
+        })
+        .unwrap();
+    props
+        .import_glb(&mut live, &mount, MODEL, |_| panic!("already uploaded"))
+        .unwrap();
+    live.get_mut::<Transform>(first).unwrap().translation = Vec3::new(-1.0, 0.5, 2.5);
+    let asset = load_glb_metadata(&mount, MODEL).unwrap().asset_id();
+    let mut objects = studio_outliner(&live);
+    let StudioSceneResponse::Snapshot(saved) = props
+        .document_request(&mut live, &mut objects, StudioSceneRequest::Snapshot)
+        .unwrap()
+    else {
+        panic!("expected a scene snapshot");
+    };
+    saved.save(&mount, "reopen.scene.ron").unwrap();
+    assert!(!saved.to_ron().unwrap().contains(MODEL));
+    fs::create_dir(project.0.join("models")).unwrap();
+    let relocated = "models/relocated.GLB";
+    let old_sidecar = format!("{MODEL}.meta");
+    let new_sidecar = format!("{relocated}.meta");
+    let metadata_bytes = mount.read_bounded(&old_sidecar, 4096).unwrap();
+    fs::rename(project.0.join(MODEL), project.0.join(relocated)).unwrap();
+    fs::rename(project.0.join(&old_sidecar), project.0.join(&new_sidecar)).unwrap();
+
+    let fresh_mount = DirVfs::new(&project.0).unwrap();
+    let document = SceneDocument::load(&fresh_mount, "reopen.scene.ron").unwrap();
+    let (mut reopened, resources, mut reopened_props) =
+        StudioProps::load_project_document(&fresh_mount, &document).unwrap();
+    let mut restored_outliner = studio_outliner(&reopened);
+    let StudioSceneResponse::Snapshot(restored) = reopened_props
+        .document_request(
+            &mut reopened,
+            &mut restored_outliner,
+            StudioSceneRequest::Snapshot,
+        )
+        .unwrap()
+    else {
+        panic!("expected a scene snapshot");
+    };
+    assert_eq!(restored.to_ron().unwrap(), saved.to_ron().unwrap());
+    assert_eq!(reopened_props.imported.len(), 1);
+    let (mesh_ref, bounds) = reopened_props.imported.get(&asset).unwrap();
+    let model = resources.mesh(mesh_ref).unwrap();
+    assert_eq!(model.bounds, *bounds);
+    assert_eq!(model.indices.len(), 5 * 36 * 2);
+    assert_eq!(
+        fresh_mount.read_bounded(&new_sidecar, 4096).unwrap(),
+        metadata_bytes
+    );
+
+    fs::remove_file(project.0.join(relocated)).unwrap();
+    let error = StudioProps::load_project_document(&fresh_mount, &document)
+        .err()
+        .expect("missing model should prevent a candidate world");
+    assert!(matches!(
+        error.downcast_ref::<GlbLoadError>(),
+        Some(GlbLoadError::Read { path, source })
+            if path == relocated && source.kind() == io::ErrorKind::NotFound
+    ));
+    assert!(live.is_alive(first));
+    assert_eq!(studio_outliner(&live), objects);
 }
