@@ -169,3 +169,48 @@ fn repairs_every_face_winding_only_for_an_odd_number_of_negative_axes() {
         }
     }
 }
+
+#[test]
+fn column_major_matrix_matches_the_equivalent_reflected_trs() {
+    let trs = decode_static_glb(&with_node(
+        r#""translation":[10,-2,4],"rotation":[0,0.70710678,0,0.70710678],"scale":[2,3,-4]"#,
+    ))
+    .unwrap();
+    let matrix = decode_static_glb(&with_node(
+        r#""matrix":[0,0,-2,0, 0,3,0,0, -4,0,0,0, 10,-2,4,1]"#,
+    ))
+    .unwrap();
+    assert_eq!(matrix.indices, [0, 2, 1]);
+    assert_eq!(matrix.indices, trs.indices);
+    assert!(matrix.bounds.min.abs_diff_eq(trs.bounds.min, 1.0e-6));
+    assert!(matrix.bounds.max.abs_diff_eq(trs.bounds.max, 1.0e-6));
+    assert_eq!(matrix.vertices.len(), trs.vertices.len());
+    for (a, b) in matrix.vertices.iter().zip(trs.vertices) {
+        assert!(Vec3::from_array(a.position).abs_diff_eq(Vec3::from_array(b.position), 1.0e-6));
+        assert!(Vec3::from_array(a.normal).abs_diff_eq(Vec3::from_array(b.normal), 1.0e-6));
+        assert_eq!(a.uv.map(f32::to_bits), b.uv.map(f32::to_bits));
+    }
+}
+
+#[test]
+fn rejects_sheared_projective_singular_and_mixed_node_matrices() {
+    for matrix in [
+        r#""matrix":[1,0,0,0, 0.25,1,0,0, 0,0,1,0, 0,0,0,1]"#,
+        r#""matrix":[1,0,0,0.25, 0,1,0,0, 0,0,1,0, 0,0,0,1]"#,
+        r#""matrix":[1,0,0,0, 0,0,0,0, 0,0,1,0, 0,0,0,1]"#,
+    ] {
+        assert!(matches!(
+            decode_static_glb(&with_node(matrix)),
+            Err(GlbError::Geometry(
+                "node matrix must be a finite, nonsingular TRS"
+            ))
+        ));
+    }
+    let mixed = r#""matrix":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1],"scale":[1,1,1]"#;
+    assert!(matches!(
+        decode_static_glb(&with_node(mixed)),
+        Err(GlbError::Unsupported(
+            "expected one root with one transform representation"
+        ))
+    ));
+}

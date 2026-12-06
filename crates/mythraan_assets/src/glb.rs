@@ -51,16 +51,19 @@ pub enum GlbError {
     /// The source requires functionality outside the static triangle importer.
     #[error("unsupported static GLB: {0}")]
     Unsupported(&'static str),
-    /// The mesh has an invalid layout or invalid vertex or index values.
+    /// The mesh layout, node transform, or decoded geometry is invalid.
     #[error("invalid GLB geometry: {0}")]
     Geometry(&'static str),
 }
 
 /// Decodes a self-contained GLB 2.0 scene with one mesh node and one indexed
-/// triangle primitive. The node's scale, rotation, and translation are baked
-/// into the vertices.
+/// triangle primitive. The node's TRS or equivalent column-major matrix is
+/// baked into the vertices. Matrices must be finite, affine, and decomposable
+/// to a translation, rotation, and nonzero scales. Negative scales are
+/// supported. The importer corrects triangle winding for reflections.
+///
 /// Materials are left for the caller. Source normals must have unit squared
-/// length within 0.001.
+/// length within 0.001, and TRS rotations within 0.0002.
 ///
 /// # Errors
 /// Returns an error for malformed data, unsupported geometry, or data above the
