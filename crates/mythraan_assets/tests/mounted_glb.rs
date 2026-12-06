@@ -8,9 +8,9 @@ use std::{
 
 use mythraan_assets::{
     AssetImport, AssetMetadata, GlbError, GlbLoadError, GlbMetadataError, decode_static_glb,
-    load_glb_metadata, load_static_glb, load_static_model_glb,
+    import_glb_asset, load_glb_metadata, load_static_glb, load_static_model_glb,
 };
-use mythraan_core::vfs::DirVfs;
+use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
 use mythraan_math::{aabb::Aabb, glam::Vec3};
 
 mod support;
@@ -19,8 +19,7 @@ use support::{FIXTURE, fixture_parts, glb, scene_fixture, with_node};
 
 const PATH: &str = "model.glb";
 const SIDECAR: &str = "model.glb.meta";
-const ASSET_ID: mythraan_core::asset_id::AssetId =
-    mythraan_core::asset_id::AssetId::from_bytes([1; 16]);
+const ASSET_ID: AssetId = AssetId::from_bytes([1; 16]);
 
 struct TestDirectory(PathBuf);
 
@@ -60,6 +59,25 @@ fn reads_metadata_through_the_mount_without_loading_the_source() {
         Err(GlbMetadataError::Read { path, source })
             if path == "other.glb.meta" && source.kind() == io::ErrorKind::NotFound
     ));
+}
+
+#[test]
+fn assigns_an_id_only_on_first_import() {
+    let directory = TestDirectory::new();
+    let mount = DirVfs::new(&directory.0).unwrap();
+    fs::write(directory.0.join(PATH), FIXTURE).unwrap();
+    let plain_model = load_static_model_glb(&mount, PATH).unwrap();
+    assert!(!directory.0.join(SIDECAR).exists());
+
+    let first = import_glb_asset(&mount, PATH, ASSET_ID).unwrap();
+    assert_eq!(first.model, plain_model);
+    assert_eq!(first.metadata.asset_id(), ASSET_ID);
+    assert_eq!(load_glb_metadata(&mount, PATH).unwrap(), first.metadata);
+    let sidecar = fs::read(directory.0.join(SIDECAR)).unwrap();
+
+    let reimported = import_glb_asset(&mount, PATH, AssetId::from_bytes([2; 16])).unwrap();
+    assert_eq!(reimported.metadata, first.metadata);
+    assert_eq!(fs::read(directory.0.join(SIDECAR)).unwrap(), sidecar);
 }
 
 #[test]
