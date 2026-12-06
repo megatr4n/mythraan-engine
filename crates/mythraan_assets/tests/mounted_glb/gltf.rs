@@ -1,8 +1,8 @@
 use super::{FIXTURE, TestDirectory, fixture_parts};
 use gltf::json::{self, validation::USize64};
-use mythraan_assets::{decode_static_model_glb, load_static_model_gltf};
+use mythraan_assets::{GltfLoadError, decode_static_model_glb, load_static_model_gltf};
 use mythraan_core::vfs::DirVfs;
-use std::fs;
+use std::{fs, io};
 
 const MODEL: &str = "models/asymmetric.gltf";
 
@@ -49,4 +49,80 @@ fn matches_embedded_glb_when_vertices_and_indices_use_different_external_buffers
         load_static_model_gltf(&mount, MODEL).unwrap(),
         decode_static_model_glb(FIXTURE).unwrap(),
     );
+}
+
+#[test]
+fn reports_the_resolved_buffer_path_for_missing_or_truncated_data() {
+    let (project, _) = external_fixture();
+    let index_file = project.0.join("models/indices.bin");
+    let mount = DirVfs::new(&project.0).unwrap();
+    fs::write(&index_file, [0_u8, 1]).unwrap();
+    assert!(matches!(
+        load_static_model_gltf(&mount, MODEL),
+        Err(GltfLoadError::BufferRead { path, source })
+            if path == "models/indices.bin" && source.kind() == io::ErrorKind::UnexpectedEof
+    ));
+    fs::remove_file(index_file).unwrap();
+    assert!(matches!(
+        load_static_model_gltf(&mount, MODEL),
+        Err(GltfLoadError::BufferRead { path, source })
+            if path == "models/indices.bin" && source.kind() == io::ErrorKind::NotFound
+    ));
+}
+
+#[test]
+fn rejects_a_view_that_fits_the_file_but_exceeds_the_declared_buffer() {
+    let (project, mut document) = external_fixture();
+    document.buffer_views[1].byte_length = USize64(4);
+    write_manifest(&project, &document);
+    let mount = DirVfs::new(&project.0).unwrap();
+    assert!(matches!(
+        load_static_model_gltf(&mount, MODEL),
+        Err(GltfLoadError::Decode { path, .. }) if path == MODEL
+    ));
+}
+
+#[test]
+fn checks_the_combined_manifest_and_buffer_budget_before_reading_buffers() {
+    let (project, mut document) = external_fixture();
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    document.buffers[0].byte_length = USize64(LIMIT / 2);
+    document.buffers[1].byte_length = USize64(LIMIT / 2);
+    write_manifest(&project, &document);
+    let mount = DirVfs::new(&project.0).unwrap();
+    assert!(matches!(
+        load_static_model_gltf(&mount, MODEL),
+        Err(GltfLoadError::SourceBudget { path, limit }) if path == MODEL && limit as u64 == LIMIT
+    ));
+}
+
+#[test]
+fn rejects_a_buffer_uri_that_climbs_above_the_mount() {
+    let (project, mut document) = external_fixture();
+    document.buffers[0].uri = Some("../%2e%2e/outside.bin".to_owned());
+    write_manifest(&project, &document);
+    let mount = DirVfs::new(&project.0).unwrap();
+    assert!(matches!(
+        load_static_model_gltf(&mount, MODEL),
+        Err(GltfLoadError::BufferUri { path, buffer: 0, .. }) if path == MODEL
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_buffer_symlink_to_another_mount() {
+    use std::os::unix::fs::symlink;
+
+    let (project, mut document) = external_fixture();
+    let outside = TestDirectory::new();
+    let file = outside.0.join("other.bin");
+    fs::write(&file, &fixture_parts().1[..96]).unwrap();
+    symlink(&file, project.0.join("models/alias.bin")).unwrap();
+    document.buffers[0].uri = Some("alias.bin".to_owned());
+    write_manifest(&project, &document);
+    let mount = DirVfs::new(&project.0).unwrap();
+    assert!(matches!(
+        load_static_model_gltf(&mount, MODEL),
+        Err(GltfLoadError::BufferRead { path, .. }) if path == "models/alias.bin"
+    ));
 }
