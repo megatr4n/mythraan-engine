@@ -117,7 +117,7 @@ async fn prepare_scene(
         .await?;
     match mode {
         Mode::Studio(daylight) => scene.set_editor_daylight(daylight.direction())?,
-        Mode::Editor | Mode::LayoutPreview | Mode::GlbPreview(_) => {
+        Mode::Editor | Mode::LayoutPreview | Mode::ModelPreview(_) => {
             scene.set_editor_daylight(super::scene::Daylight::Side.direction())?;
         }
         Mode::Courtyard => {}
@@ -167,7 +167,7 @@ impl Active {
                 .with_title(match mode {
                     Mode::Studio(_) => "Mythraan Viewport",
                     Mode::Courtyard => "Mythraan Walkthrough",
-                    Mode::GlbPreview(_) => "Mythraan GLB Preview",
+                    Mode::ModelPreview(_) => "Mythraan Model Preview",
                     Mode::Editor | Mode::LayoutPreview => "Mythraan Editor",
                 })
                 .with_inner_size(PhysicalSize::new(960, 540))

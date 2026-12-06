@@ -22,13 +22,13 @@ pub(super) enum Mode {
     Studio(Daylight),
     Editor,
     LayoutPreview,
-    GlbPreview(StaticModel),
+    ModelPreview(StaticModel),
 }
 
 impl Mode {
     pub(super) fn setup(&self) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
         let (world, resources, camera) = match self {
-            Self::GlbPreview(model) => return super::glb_preview::build(model),
+            Self::ModelPreview(model) => return super::glb_preview::build(model),
             Self::Courtyard => {
                 let (world, resources) = build()?;
                 (world, resources, camera())

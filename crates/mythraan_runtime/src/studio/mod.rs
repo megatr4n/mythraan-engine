@@ -13,26 +13,45 @@ pub fn run_walkthrough(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     if args == ["--help"] {
         println!("Usage: walkthrough [--courtyard | --light a|b] [--msaa off|4]");
         println!("       walkthrough --glb <path-relative-to-current-directory>");
+        println!("       walkthrough --gltf <path-relative-to-current-directory>");
         return Ok(());
     }
-    if let Some(path) = preview_path(args)? {
-        return run_glb_preview(&DirVfs::new(".")?, path);
+    if let Some(preview) = preview_path(args)? {
+        let mount = DirVfs::new(".")?;
+        return match preview {
+            PreviewPath::Glb(path) => run_glb_preview(&mount, path),
+            PreviewPath::Gltf(path) => {
+                show_model(mythraan_assets::load_static_model_gltf(&mount, path)?)
+            }
+        };
     }
     let (mode, msaa4) = options(args)?;
     window::run(mode, msaa4, None)
 }
 
-fn preview_path(args: &[OsString]) -> Result<Option<&str>, std::io::Error> {
-    if args.first().is_none_or(|arg| arg != "--glb") {
+#[derive(Debug, PartialEq, Eq)]
+enum PreviewPath<'a> {
+    Glb(&'a str),
+    Gltf(&'a str),
+}
+
+fn preview_path(args: &[OsString]) -> Result<Option<PreviewPath<'_>>, std::io::Error> {
+    let Some(flag @ ("--glb" | "--gltf")) = args.first().and_then(|arg| arg.to_str()) else {
         return Ok(None);
-    }
+    };
     if let [_, path] = args
         && let Some(path) = path.to_str()
         && !path.is_empty()
     {
-        return Ok(Some(path));
+        return Ok(Some(if flag == "--glb" {
+            PreviewPath::Glb(path)
+        } else {
+            PreviewPath::Gltf(path)
+        }));
     }
-    Err(std::io::Error::other("expected --glb <relative GLB path>"))
+    Err(std::io::Error::other(format!(
+        "expected {flag} <relative model path>"
+    )))
 }
 
 /// Opens a Metal preview of a static GLB at a relative path under the mount.
@@ -40,8 +59,11 @@ fn preview_path(args: &[OsString]) -> Result<Option<&str>, std::io::Error> {
 /// # Errors
 /// Returns an error if the model cannot be loaded, converted, or rendered.
 pub fn run_glb_preview(mount: &DirVfs, path: &str) -> Result<(), Box<dyn Error>> {
-    let model = mythraan_assets::load_static_model_glb(mount, path)?;
-    window::run(scene::Mode::GlbPreview(model), false, None)
+    show_model(mythraan_assets::load_static_model_glb(mount, path)?)
+}
+
+fn show_model(model: mythraan_assets::StaticModel) -> Result<(), Box<dyn Error>> {
+    window::run(scene::Mode::ModelPreview(model), false, None)
 }
 
 pub(crate) fn launch_editor(
@@ -98,15 +120,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn glb_preview_takes_one_utf8_path() {
+    fn each_model_preview_takes_one_utf8_path() {
         assert_eq!(
             preview_path(&["--glb", "models/fixture.glb"].map(Into::into)).unwrap(),
-            Some("models/fixture.glb")
+            Some(PreviewPath::Glb("models/fixture.glb"))
+        );
+        assert_eq!(
+            preview_path(&["--gltf", "models/fixture.gltf"].map(Into::into)).unwrap(),
+            Some(PreviewPath::Gltf("models/fixture.gltf"))
         );
         assert_eq!(preview_path(&["--courtyard".into()]).unwrap(), None);
-        assert!(preview_path(&["--glb".into()]).is_err());
-        assert!(preview_path(&["--glb", ""].map(Into::into)).is_err());
-        assert!(preview_path(&["--glb", "fixture.glb", "--courtyard"].map(Into::into)).is_err());
+        for flag in ["--glb", "--gltf"] {
+            assert!(preview_path(&[flag.into()]).is_err());
+            assert!(preview_path(&[flag, ""].map(Into::into)).is_err());
+            assert!(preview_path(&[flag, "fixture", "--courtyard"].map(Into::into)).is_err());
+        }
     }
 
     #[test]
