@@ -58,6 +58,50 @@ impl DirVfs {
         read_up_to(file, max_bytes)
     }
 
+    /// Lists regular files whose names end in `suffix` in virtual path order.
+    ///
+    /// Symbolic links and entries without valid UTF-8 virtual names are skipped.
+    /// Exclusions are exact virtual directory paths under the mount.
+    ///
+    /// # Errors
+    /// Returns an I/O error if a directory or entry cannot be inspected.
+    pub fn files_with_suffix(&self, suffix: &str, excluded: &[&str]) -> io::Result<Vec<String>> {
+        let mut directories = vec![String::new()];
+        let mut files = Vec::new();
+        while let Some(directory) = directories.pop() {
+            let entries = if directory.is_empty() {
+                self.root.entries()?
+            } else {
+                self.root.read_dir(&directory)?
+            };
+            for entry in entries {
+                let entry = entry?;
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                if !is_virtual_path(&name) {
+                    continue;
+                }
+                let kind = entry.file_type()?;
+                if !kind.is_dir() && !(kind.is_file() && name.ends_with(suffix)) {
+                    continue;
+                }
+                let path = if directory.is_empty() {
+                    name
+                } else {
+                    format!("{directory}/{name}")
+                };
+                if kind.is_file() {
+                    files.push(path);
+                } else if !excluded.contains(&path.as_str()) {
+                    directories.push(path);
+                }
+            }
+        }
+        files.sort_unstable();
+        Ok(files)
+    }
+
     /// Creates or atomically replaces a regular file under this root.
     ///
     /// The destination directory must already exist. The new contents are synced in a

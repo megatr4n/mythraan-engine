@@ -63,6 +63,41 @@ fn bounded_directory_read_checks_paths_and_file_size() {
 }
 
 #[test]
+fn lists_matching_files_in_virtual_order_with_exact_directory_exclusions() {
+    let root = TestDir::new();
+    fs::create_dir_all(root.0.join("models/old")).unwrap();
+    fs::create_dir_all(root.0.join("old")).unwrap();
+    for path in [
+        "z.meta",
+        "models/old/part.meta",
+        "old/skip.meta",
+        "readme.txt",
+    ] {
+        fs::write(root.0.join(path), []).unwrap();
+    }
+    let mount = DirVfs::new(&root.0).unwrap();
+    assert_eq!(
+        mount.files_with_suffix(".meta", &["old"]).unwrap(),
+        ["models/old/part.meta", "z.meta"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_listing_does_not_follow_file_or_directory_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let root = TestDir::new();
+    let outside = TestDir::new();
+    fs::write(outside.0.join("private.meta"), []).unwrap();
+    symlink(&outside.0, root.0.join("outside")).unwrap();
+    symlink(outside.0.join("private.meta"), root.0.join("link.meta")).unwrap();
+    symlink(".", root.0.join("loop")).unwrap();
+    let mount = DirVfs::new(&root.0).unwrap();
+    assert!(mount.files_with_suffix(".meta", &[]).unwrap().is_empty());
+}
+
+#[test]
 fn atomic_write_creates_and_replaces_a_file() {
     let root = TestDir::new();
     let directory = root.0.join("scenes");
