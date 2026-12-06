@@ -24,7 +24,7 @@ pub use studio_input::{
 #[cfg(target_os = "macos")]
 mod studio;
 #[cfg(target_os = "macos")]
-pub use studio::run_walkthrough;
+pub use studio::{run_glb_preview, run_walkthrough};
 
 pub use frame_stats::{FrameStats, FrameSummary};
 

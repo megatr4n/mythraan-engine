@@ -102,7 +102,7 @@ struct EditorWindow {
 impl Active {
     fn open(
         event_loop: &ActiveEventLoop,
-        mode: Mode,
+        mode: &Mode,
         msaa4: bool,
         editor: bool,
     ) -> Result<Self, Box<dyn Error>> {
@@ -122,6 +122,7 @@ impl Active {
                 .with_title(match mode {
                     Mode::Studio(_) => "Mythraan Viewport",
                     Mode::Courtyard => "Mythraan Walkthrough",
+                    Mode::GlbPreview(_) => "Mythraan GLB Preview",
                     Mode::Editor | Mode::LayoutPreview => "Mythraan Editor",
                 })
                 .with_inner_size(PhysicalSize::new(960, 540))
@@ -143,7 +144,7 @@ impl Active {
                 .await?;
             match mode {
                 Mode::Studio(daylight) => scene.set_editor_daylight(daylight.direction())?,
-                Mode::Editor | Mode::LayoutPreview => {
+                Mode::Editor | Mode::LayoutPreview | Mode::GlbPreview(_) => {
                     scene.set_editor_daylight(super::scene::Daylight::Side.direction())?;
                 }
                 Mode::Courtyard => {}
@@ -367,7 +368,7 @@ impl Drop for Active {
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.active.is_none() {
-            match Active::open(event_loop, self.mode, self.msaa4, self.overlay.is_some()) {
+            match Active::open(event_loop, &self.mode, self.msaa4, self.overlay.is_some()) {
                 Ok(window) => self.active = Some(window),
                 Err(error) => {
                     self.error = Some(error);

@@ -101,11 +101,15 @@ pub fn studio_world_from_document(
 pub(crate) fn studio_catalog(srgb: [u8; 3]) -> (SceneResources, MeshRef, MaterialRef) {
     let mut resources = SceneResources::default();
     let mesh = resources.insert_mesh(Mesh::unit_cube());
-    let [r, g, b] = srgb.map(|byte| f32::from(byte) / 255.0);
-    let material = resources.insert_material(Material {
-        base: Color::from_srgba([r, g, b, 1.0]).to_linear_rgba(),
-    });
+    let material = resources.insert_material(studio_material(srgb));
     (resources, mesh, material)
+}
+
+pub(crate) fn studio_material(srgb: [u8; 3]) -> Material {
+    let [r, g, b] = srgb.map(|byte| f32::from(byte) / 255.0);
+    Material {
+        base: Color::from_srgba([r, g, b, 1.0]).to_linear_rgba(),
+    }
 }
 
 pub(crate) fn build_studio_world(

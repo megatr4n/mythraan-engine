@@ -1,5 +1,6 @@
 use std::{error::Error, io};
 
+use mythraan_assets::StaticModel;
 use mythraan_ecs::{Entity, QueryMut, Res, Schedule, SystemAccess, World};
 use mythraan_math::{
     camera::Camera,
@@ -16,17 +17,18 @@ use crate::{
 const STUDIO_EYE: Vec3 = Vec3::new(6.0, 4.8, 9.0);
 const STUDIO_TARGET: Vec3 = Vec3::new(0.0, 1.4, 0.0);
 
-#[derive(Clone, Copy)]
 pub(super) enum Mode {
     Courtyard,
     Studio(Daylight),
     Editor,
     LayoutPreview,
+    GlbPreview(StaticModel),
 }
 
 impl Mode {
-    pub(super) fn setup(self) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
+    pub(super) fn setup(&self) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
         let (world, resources, camera) = match self {
+            Self::GlbPreview(model) => return super::glb_preview::build(model),
             Self::Courtyard => {
                 let (world, resources) = build()?;
                 (world, resources, camera())

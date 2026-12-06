@@ -1,0 +1,172 @@
+use std::{error::Error, io};
+
+use mythraan_assets::{StaticMesh, StaticModel};
+use mythraan_ecs::World;
+use mythraan_math::{
+    aabb::Aabb,
+    camera::Camera,
+    glam::{DVec3, Vec3},
+    transform::Transform,
+};
+use mythraan_render::scene::{Mesh, SceneResources};
+
+use crate::studio_scene::{EDITOR_STUDIO_SRGB, studio_material};
+
+const PREVIEW_SPAN: f64 = 3.0;
+
+pub(super) fn build(
+    model: &StaticModel,
+) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
+    let fit = PreviewFit::new(model.bounds)?;
+    let mut world = World::new();
+    let mut resources = SceneResources::default();
+    let neutral = resources.insert_material(studio_material(EDITOR_STUDIO_SRGB));
+    for part in &model.parts {
+        let mesh = pack_mesh(&part.geometry, &fit).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "GLB node {}, mesh {}, primitive {}: {error}",
+                    part.node_index, part.mesh_index, part.primitive_index
+                ),
+            )
+        })?;
+        let entity = world.spawn()?;
+        world.insert(entity, resources.insert_mesh(mesh))?;
+        world.insert(entity, neutral.clone())?;
+        world.insert(entity, Transform::IDENTITY)?;
+    }
+    world.propagate_transforms()?;
+    let camera = Camera::looking_at(Vec3::new(4.6, 3.3, 6.4), Vec3::new(0.0, 0.8, 0.0), 3.0)
+        .ok_or_else(|| io::Error::other("invalid GLB preview camera"))?;
+    Ok((world, resources, camera))
+}
+
+struct PreviewFit {
+    origin: DVec3,
+    scale: f64,
+}
+
+impl PreviewFit {
+    fn new(bounds: Aabb) -> io::Result<Self> {
+        let min = bounds.min.as_dvec3();
+        let max = bounds.max.as_dvec3();
+        let span = (max - min).max_element();
+        if !span.is_finite() || span <= 0.0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "GLB has no measurable extent",
+            ));
+        }
+        Ok(Self {
+            origin: ((min + max) * 0.5).with_y(min.y),
+            scale: PREVIEW_SPAN / span,
+        })
+    }
+
+    fn position(&self, position: Vec3) -> Vec3 {
+        ((position.as_dvec3() - self.origin) * self.scale).as_vec3()
+    }
+}
+
+fn pack_mesh(mesh: &StaticMesh, fit: &PreviewFit) -> io::Result<Mesh> {
+    let mut indices = Vec::with_capacity(mesh.indices.len() * size_of::<u16>());
+    for &index in &mesh.indices {
+        let word = u16::try_from(index).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("index {index} exceeds the preview's 16-bit index range"),
+            )
+        })?;
+        indices.extend(word.to_le_bytes());
+    }
+    let mut vertices = Vec::with_capacity(mesh.vertices.len() * 8 * size_of::<f32>());
+    for vertex in &mesh.vertices {
+        let position = fit.position(Vec3::from_array(vertex.position)).to_array();
+        for value in position.into_iter().chain(vertex.normal).chain(vertex.uv) {
+            vertices.extend(value.to_le_bytes());
+        }
+    }
+    Ok(Mesh {
+        vertices: vertices.into_boxed_slice(),
+        indices: indices.into_boxed_slice(),
+        bounds: Aabb {
+            min: fit.position(mesh.bounds.min),
+            max: fit.position(mesh.bounds.max),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mythraan_assets::StaticVertex;
+    use mythraan_render::scene::{MaterialRef, MeshRef};
+
+    const FIXTURE: &[u8] = include_bytes!("../../../mythraan_assets/tests/data/asymmetric.glb");
+
+    #[test]
+    fn packs_renderer_vertices_and_preserves_triangle_winding() {
+        let model = mythraan_assets::decode_static_model_glb(FIXTURE).unwrap();
+        let (world, resources, _) = build(&model).unwrap();
+        let mut objects = world.query::<(&MeshRef, &MaterialRef)>();
+        let (_, (mesh, material)) = objects.next().unwrap();
+        assert!(objects.next().is_none());
+        assert!(resources.material(material).is_some());
+        let mesh = resources.mesh(mesh).unwrap();
+        assert_eq!(mesh.indices.as_ref(), [0, 0, 1, 0, 2, 0]);
+        assert_eq!(mesh.vertices.len(), 3 * 32);
+        let first: Vec<_> = mesh.vertices[..32]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
+            .collect();
+        assert_eq!(
+            first,
+            [-1.5, 0.0, -0.75, 0.0, 0.894_427_2, -0.447_213_6, 0.0, 0.0]
+        );
+        assert_eq!(mesh.bounds.min, Vec3::new(-1.5, 0.0, -0.75));
+        assert_eq!(mesh.bounds.max, Vec3::new(1.5, 0.75, 0.75));
+    }
+
+    #[test]
+    fn checks_index_width_before_encoding() {
+        let bounds = Aabb {
+            min: Vec3::ZERO,
+            max: Vec3::ONE,
+        };
+        let mut mesh = StaticMesh {
+            vertices: vec![StaticVertex {
+                position: [0.0; 3],
+                normal: [0.0, 1.0, 0.0],
+                uv: [0.0; 2],
+            }],
+            indices: vec![0, u16::MAX.into(), 0],
+            bounds,
+        };
+        let fit = PreviewFit::new(bounds).unwrap();
+        assert_eq!(
+            pack_mesh(&mesh, &fit).unwrap().indices.as_ref(),
+            [0, 0, 255, 255, 0, 0]
+        );
+        mesh.indices[1] = u32::from(u16::MAX) + 1;
+        let Err(error) = pack_mesh(&mesh, &fit) else {
+            panic!("index outside u16 unexpectedly accepted");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("65536"));
+    }
+
+    #[test]
+    fn frames_extreme_positions_before_converting_to_f32() {
+        for magnitude in [f32::MAX, f32::from_bits(1)] {
+            let min = Vec3::new(-magnitude, -magnitude, -magnitude);
+            let max = Vec3::splat(magnitude);
+            let fit = PreviewFit::new(Aabb { min, max }).unwrap();
+            assert_eq!(fit.position(min), Vec3::new(-1.5, 0.0, -1.5));
+            assert_eq!(fit.position(max), Vec3::new(1.5, 3.0, 1.5));
+        }
+    }
+}

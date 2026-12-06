@@ -1,9 +1,11 @@
 mod events;
+mod glb_preview;
 mod props;
 mod scene;
 mod window;
 
 use crate::StudioOverlay;
+use mythraan_core::vfs::DirVfs;
 use std::{error::Error, ffi::OsString};
 
 /// Runs the standalone viewer using the walkthrough example's command-line options.
@@ -14,6 +16,15 @@ pub fn run_walkthrough(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     }
     let (mode, msaa4) = options(args)?;
     window::run(mode, msaa4, None)
+}
+
+/// Opens a Metal preview of a static GLB at a relative path under the mount.
+///
+/// # Errors
+/// Returns an error if the model cannot be loaded, converted, or rendered.
+pub fn run_glb_preview(mount: &DirVfs, path: &str) -> Result<(), Box<dyn Error>> {
+    let model = mythraan_assets::load_static_model_glb(mount, path)?;
+    window::run(scene::Mode::GlbPreview(model), false, None)
 }
 
 pub(crate) fn launch_editor(
