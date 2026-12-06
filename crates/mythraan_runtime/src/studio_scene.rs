@@ -1,12 +1,14 @@
+use std::collections::BTreeMap;
+
 use mythraan_core::asset_id::AssetId;
 use mythraan_ecs::{EntityAllocError, World, WorldInsertError};
-use mythraan_math::{color::Color, transform::Transform};
+use mythraan_math::{aabb::Aabb, color::Color, transform::Transform};
 use mythraan_render::scene::{Material, MaterialRef, Mesh, MeshRef, SceneResources};
 use mythraan_scene::{SceneDocument, SceneValidationError};
 use thiserror::Error;
 
 use crate::{
-    studio_edit::{StudioId, StudioName},
+    studio_edit::{ImportedStudioMesh, StudioId, StudioName},
     studio_target::identify_scene,
 };
 
@@ -81,6 +83,8 @@ pub enum StudioSceneError {
 
 pub(crate) const EDITOR_STUDIO_SRGB: [u8; 3] = [0x9a; 3];
 
+pub(crate) type ImportedMeshes = BTreeMap<AssetId, (MeshRef, Aabb)>;
+
 /// Builds the authored studio scene and its CPU asset catalog without opening a window.
 ///
 /// Keep the returned catalog alive while using the world. Its handles belong to
@@ -94,7 +98,7 @@ pub fn studio_world_from_document(
     document: &SceneDocument,
 ) -> Result<(World, SceneResources), StudioSceneError> {
     let (resources, mesh, material) = studio_catalog(EDITOR_STUDIO_SRGB);
-    let world = build_studio_world(document, &mesh, &material)?;
+    let world = build_studio_world(document, &mesh, &material, &ImportedMeshes::new())?;
     Ok((world, resources))
 }
 
@@ -116,24 +120,35 @@ pub(crate) fn build_studio_world(
     document: &SceneDocument,
     mesh: &MeshRef,
     material: &MaterialRef,
+    imported: &ImportedMeshes,
 ) -> Result<World, StudioSceneError> {
     document.validate()?;
-    for object in document.objects() {
-        if object.mesh != STUDIO_CUBE_MESH_ID {
-            return Err(StudioSceneError::UnknownMesh {
-                id: object.id,
-                asset: object.mesh,
-            });
-        }
+    let mut world = World::new();
+    for (order, object) in document.objects().iter().enumerate() {
+        let (mesh, metadata) = if object.mesh == STUDIO_CUBE_MESH_ID {
+            (mesh, None)
+        } else {
+            let (mesh, bounds) =
+                imported
+                    .get(&object.mesh)
+                    .ok_or(StudioSceneError::UnknownMesh {
+                        id: object.id,
+                        asset: object.mesh,
+                    })?;
+            (
+                mesh,
+                Some(ImportedStudioMesh {
+                    id: object.mesh,
+                    bounds: *bounds,
+                }),
+            )
+        };
         if object.material != STUDIO_NEUTRAL_MATERIAL_ID {
             return Err(StudioSceneError::UnknownMaterial {
                 id: object.id,
                 asset: object.material,
             });
         }
-    }
-    let mut world = World::new();
-    for (order, object) in document.objects().iter().enumerate() {
         let transform = Transform::try_from(object.transform).map_err(|source| {
             SceneValidationError::InvalidTransform {
                 id: object.id,
@@ -151,6 +166,9 @@ pub(crate) fn build_studio_world(
         world.insert(entity, StudioName(object.name.clone()))?;
         world.insert(entity, transform)?;
         world.insert(entity, mesh.clone())?;
+        if let Some(metadata) = metadata {
+            world.insert(entity, metadata)?;
+        }
         world.insert(entity, material.clone())?;
     }
     world.propagate_transforms()?;
@@ -164,6 +182,37 @@ mod tests {
     use crate::StudioTarget;
     use mythraan_math::transform::GlobalTransform;
     use mythraan_scene::SceneObject;
+
+    #[test]
+    fn imported_reference_restores_mesh_bounds_and_authored_identity() {
+        let (mut resources, cube, material) = studio_catalog(EDITOR_STUDIO_SRGB);
+        let asset = AssetId::from_bytes([7; 16]);
+        let mesh = Mesh::unit_cube();
+        let bounds = mesh.bounds;
+        let reference = resources.insert_mesh(mesh);
+        let imported = ImportedMeshes::from([(asset, (reference, bounds))]);
+        let document = SceneDocument::new(
+            8,
+            vec![SceneObject {
+                id: 3,
+                name: "Imported prop".to_owned(),
+                transform: Transform::IDENTITY.into(),
+                mesh: asset,
+                material: STUDIO_NEUTRAL_MATERIAL_ID,
+            }],
+        )
+        .unwrap();
+        let world = build_studio_world(&document, &cube, &material, &imported).unwrap();
+        let (entity, metadata) = world.query::<&ImportedStudioMesh>().next().unwrap();
+        assert_eq!(metadata.id, asset);
+        assert_eq!(metadata.bounds, bounds);
+        assert_eq!(world.get::<StudioId>(entity).unwrap().local, 3);
+        assert!(
+            resources
+                .mesh(world.get::<MeshRef>(entity).unwrap())
+                .is_some()
+        );
+    }
 
     #[test]
     fn history_headless_world_resolves_studio_props_with_assets() {

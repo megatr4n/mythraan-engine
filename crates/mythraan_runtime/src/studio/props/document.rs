@@ -7,7 +7,7 @@ use crate::{
     STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioSceneError, StudioSceneRequest,
     StudioSceneResponse,
     studio_edit::{ImportedStudioMesh, StudioId, StudioName, ordered_props, studio_outliner},
-    studio_scene::build_studio_world,
+    studio_scene::{ImportedMeshes, build_studio_world},
 };
 
 use super::StudioProps;
@@ -22,7 +22,12 @@ impl StudioProps {
         match request {
             StudioSceneRequest::Snapshot => self.snapshot(world).map(StudioSceneResponse::Snapshot),
             StudioSceneRequest::Replace(document) => {
-                let candidate = build_studio_world(&document, &self.mesh, &self.material)?;
+                let candidate = build_studio_world(
+                    &document,
+                    &self.mesh,
+                    &self.material,
+                    &ImportedMeshes::new(),
+                )?;
                 let objects = studio_outliner(&candidate);
                 let next_names = next_names(document.objects());
                 *world = candidate;

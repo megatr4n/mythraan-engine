@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeMap,
     error::Error,
     fs::File,
     io::{self, Read},
@@ -9,7 +8,7 @@ use std::{
 use mythraan_assets::import_glb_asset;
 use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
 use mythraan_ecs::{Entity, World};
-use mythraan_math::{aabb::Aabb, glam::Vec3};
+use mythraan_math::glam::Vec3;
 use mythraan_render::{
     GpuError,
     scene::{MaterialRef, Mesh, MeshRef},
@@ -18,6 +17,7 @@ use mythraan_render::{
 use crate::{
     STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioProp,
     studio_edit::{ImportedStudioMesh, StudioId, StudioName, spawn_imported_prop},
+    studio_scene::ImportedMeshes,
     studio_target::identify_scene,
 };
 
@@ -33,7 +33,7 @@ pub(super) struct StudioProps {
     next: [u64; 3],
     placed: u64,
     next_id: u64,
-    imported: BTreeMap<AssetId, (MeshRef, Aabb)>,
+    imported: ImportedMeshes,
 }
 
 impl StudioProps {
@@ -66,7 +66,7 @@ impl StudioProps {
             next: [1; 3],
             placed: 0,
             next_id,
-            imported: BTreeMap::new(),
+            imported: ImportedMeshes::new(),
         })
     }
 
