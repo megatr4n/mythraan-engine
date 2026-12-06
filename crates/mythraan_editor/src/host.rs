@@ -428,6 +428,27 @@ mod tests {
     }
 
     #[test]
+    fn project_asset_open_failure_preserves_the_active_worlds_dirty_history() {
+        let mut host = Host {
+            panels: EditorPanels::new().unwrap(),
+            modifiers: StudioModifiers::default(),
+            view: None,
+            primary_down: false,
+        };
+        let (mut world, _resources) =
+            studio_world_from_document(&studio_fixture(Transform::IDENTITY)).unwrap();
+        let object = world.query::<&Transform>().next().unwrap().0;
+        host.prop_placed(&world, object);
+
+        host.scene_asset_open_failed("missing project asset");
+        assert!(host.panels.files.busy());
+        assert!(host.panels.history.is_dirty());
+        assert!(world.is_alive(object));
+        assert!(host.panels.history.undo(&mut world).unwrap());
+        assert!(!world.is_alive(object));
+    }
+
+    #[test]
     fn import_completion_reports_failures_and_records_one_undoable_placement() {
         let mut host = Host {
             panels: EditorPanels::new().unwrap(),

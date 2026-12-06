@@ -6,6 +6,28 @@ fn decide(files: &mut SceneFiles, choice: Choice, dirty: bool) {
 }
 
 #[test]
+fn project_asset_open_failure_releases_the_request_and_keeps_the_current_save_path() {
+    let mut files = SceneFiles {
+        path: Some("active.scene.ron".to_owned()),
+        pending: Some((None, Operation::Open("other.scene.ron".to_owned()))),
+        ..Default::default()
+    };
+    files.asset_open_failed("could not locate a GLB");
+    assert!(files.pending.is_none());
+    assert!(matches!(
+        &files.dialog,
+        Some(Dialog::Error(message)) if message == "other.scene.ron: could not locate a GLB"
+    ));
+    decide(&mut files, Choice::Cancel, true);
+    files.save(None);
+    assert!(matches!(
+        &files.pending,
+        Some((Some(StudioSceneRequest::Snapshot), Operation::Save(path, None)))
+            if path == "active.scene.ron"
+    ));
+}
+
+#[test]
 fn glb_dialog_queues_a_relative_path_on_the_same_mount_without_leaving_the_scene() {
     let mount = Arc::new(DirVfs::new(".").unwrap());
     let mut files = SceneFiles {
