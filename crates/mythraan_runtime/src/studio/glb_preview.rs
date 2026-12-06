@@ -104,6 +104,7 @@ mod tests {
     use mythraan_render::scene::{MaterialRef, MeshRef};
 
     const FIXTURE: &[u8] = include_bytes!("../../../mythraan_assets/tests/data/asymmetric.glb");
+    const CANTILEVER: &[u8] = include_bytes!("../../examples/walkthrough/data/cantilever.glb");
 
     #[test]
     fn packs_renderer_vertices_and_preserves_triangle_winding() {
@@ -167,6 +168,40 @@ mod tests {
             let fit = PreviewFit::new(Aabb { min, max }).unwrap();
             assert_eq!(fit.position(min), Vec3::new(-1.5, 0.0, -1.5));
             assert_eq!(fit.position(max), Vec3::new(1.5, 3.0, 1.5));
+        }
+    }
+
+    #[test]
+    fn builds_every_part_of_the_cantilever_preview_with_outward_normals() {
+        let model = mythraan_assets::decode_static_model_glb(CANTILEVER).unwrap();
+        let source: Vec<_> = model
+            .parts
+            .iter()
+            .map(|part| (part.node_index, part.mesh_index, part.primitive_index))
+            .collect();
+        assert_eq!(
+            source,
+            [(0, 0, 0), (0, 0, 1), (1, 1, 0), (1, 1, 1), (2, 2, 0)]
+        );
+        let (world, resources, _) = build(&model).unwrap();
+        let mesh_count = world
+            .query::<&MeshRef>()
+            .inspect(|(_, mesh)| {
+                let mesh = resources.mesh(mesh).unwrap();
+                assert_eq!(mesh.indices.len(), 36 * size_of::<u16>());
+                assert_eq!(mesh.vertices.len(), 24 * 32);
+            })
+            .count();
+        assert_eq!(mesh_count, source.len());
+        for part in &model.parts {
+            let mesh = &part.geometry;
+            for triangle in mesh.indices.chunks_exact(3) {
+                let vertex = |corner: usize| mesh.vertices[triangle[corner] as usize];
+                let [a, b, c] =
+                    std::array::from_fn(|corner| Vec3::from_array(vertex(corner).position));
+                let normal = (b - a).cross(c - a).normalize();
+                assert!(normal.dot(Vec3::from_array(vertex(0).normal)) > 0.999_9);
+            }
         }
     }
 }
