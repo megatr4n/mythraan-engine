@@ -81,6 +81,38 @@ fn assigns_an_id_only_on_first_import() {
 }
 
 #[test]
+fn keeps_the_id_and_sidecar_bytes_after_moving_and_renaming_the_source() {
+    let directory = TestDirectory::new();
+    fs::create_dir(directory.0.join("models")).unwrap();
+    fs::write(directory.0.join(PATH), FIXTURE).unwrap();
+    let mount = DirVfs::new(&directory.0).unwrap();
+    let expected = import_glb_asset(&mount, PATH, ASSET_ID).unwrap();
+    let bytes = fs::read(directory.0.join(SIDECAR)).unwrap();
+    drop(mount);
+
+    let moved = "models/renamed.GLB";
+    let moved_sidecar = "models/renamed.GLB.meta";
+    fs::rename(directory.0.join(PATH), directory.0.join(moved)).unwrap();
+    fs::rename(directory.0.join(SIDECAR), directory.0.join(moved_sidecar)).unwrap();
+    let mount = DirVfs::new(&directory.0).unwrap();
+    assert!(matches!(
+        load_glb_metadata(&mount, PATH),
+        Err(GlbMetadataError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound
+    ));
+    let distinct_id = AssetId::from_bytes([2; 16]);
+    let after = import_glb_asset(&mount, moved, distinct_id).unwrap();
+    assert_eq!(after.metadata, expected.metadata);
+    assert_eq!(after.model, expected.model);
+    assert_eq!(fs::read(directory.0.join(moved_sidecar)).unwrap(), bytes);
+
+    // A source-only copy is a new asset despite its identical contents.
+    fs::copy(directory.0.join(moved), directory.0.join(PATH)).unwrap();
+    let copy = import_glb_asset(&mount, PATH, distinct_id).unwrap();
+    assert_eq!(copy.metadata.asset_id(), distinct_id);
+    assert_eq!(copy.model, after.model);
+}
+
+#[test]
 fn loads_a_model_under_the_mount_and_rejects_parent_traversal() {
     let directory = TestDirectory::new();
     fs::create_dir(directory.0.join("project")).unwrap();
