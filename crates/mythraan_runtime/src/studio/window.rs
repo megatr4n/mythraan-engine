@@ -10,7 +10,7 @@ use mythraan_ecs::{Entity, Schedule, World};
 use mythraan_math::{camera::Camera, glam::Vec2};
 use mythraan_render::{
     FrameOutcome, PresentMode, Renderer, UiPainter,
-    scene::{SceneOptions, SceneRenderer, scene_projection},
+    scene::{SceneOptions, SceneRenderer, SceneResources, scene_projection},
 };
 use winit::{
     application::ApplicationHandler,
@@ -99,6 +99,35 @@ struct EditorWindow {
     presented: Option<StudioView>,
 }
 
+async fn prepare_scene(
+    renderer: &mut Renderer<Window>,
+    resources: SceneResources,
+    mode: &Mode,
+    msaa4: bool,
+) -> Result<SceneRenderer, mythraan_render::GpuError> {
+    let mut scene = renderer.prepare_scene(resources).await?;
+    renderer
+        .enable_scene_shadows(&mut scene, SHADOW_DISTANCE, true)
+        .await?;
+    match mode {
+        Mode::Studio(daylight) => scene.set_editor_daylight(daylight.direction())?,
+        Mode::Editor | Mode::LayoutPreview | Mode::GlbPreview(_) => {
+            scene.set_editor_daylight(super::scene::Daylight::Side.direction())?;
+        }
+        Mode::Courtyard => {}
+    }
+    if matches!(mode, Mode::Editor | Mode::LayoutPreview) {
+        renderer.enable_scene_layout_preview(&mut scene).await?;
+    } else if msaa4 {
+        renderer
+            .enable_scene_editor_viewport_msaa4(&mut scene)
+            .await?;
+    } else {
+        renderer.enable_scene_editor_viewport(&mut scene).await?;
+    }
+    Ok(scene)
+}
+
 impl Active {
     fn open(
         event_loop: &ActiveEventLoop,
@@ -138,26 +167,7 @@ impl Active {
                 PresentMode::Vsync,
             )
             .await?;
-            let mut scene = renderer.prepare_scene(resources).await?;
-            renderer
-                .enable_scene_shadows(&mut scene, SHADOW_DISTANCE, true)
-                .await?;
-            match mode {
-                Mode::Studio(daylight) => scene.set_editor_daylight(daylight.direction())?,
-                Mode::Editor | Mode::LayoutPreview | Mode::GlbPreview(_) => {
-                    scene.set_editor_daylight(super::scene::Daylight::Side.direction())?;
-                }
-                Mode::Courtyard => {}
-            }
-            if matches!(mode, Mode::Editor | Mode::LayoutPreview) {
-                renderer.enable_scene_layout_preview(&mut scene).await?;
-            } else if msaa4 {
-                renderer
-                    .enable_scene_editor_viewport_msaa4(&mut scene)
-                    .await?;
-            } else {
-                renderer.enable_scene_editor_viewport(&mut scene).await?;
-            }
+            let scene = prepare_scene(&mut renderer, resources, mode, msaa4).await?;
             Ok::<_, mythraan_render::GpuError>((renderer, scene))
         })?;
         let editor = if editor {
