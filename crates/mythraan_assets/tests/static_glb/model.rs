@@ -1,7 +1,7 @@
 use mythraan_assets::{GlbError, decode_static_glb, decode_static_model_glb};
 use mythraan_math::glam::Vec3;
 
-use crate::support::{FIXTURE, fixture_parts, glb};
+use crate::support::{FIXTURE, fixture_parts, glb, scene_fixture};
 
 #[test]
 fn imports_primitives_in_source_order_and_keeps_the_single_mesh_api_strict() {
@@ -51,15 +51,6 @@ fn validates_the_position_reference_of_every_primitive() {
         decode_static_model_glb(&glb(&json, data)),
         Err(GlbError::Document(message)) if message == "missing or invalid POSITION reference"
     ));
-}
-
-fn scene_fixture(scenes: &str, nodes: &str) -> String {
-    let (json, _) = fixture_parts();
-    json.replace(
-        "\"scenes\":[{\"nodes\":[0]}]",
-        &format!("\"scenes\":[{scenes}]"),
-    )
-    .replace("\"nodes\":[{\"mesh\":0}]", &format!("\"nodes\":[{nodes}]"))
 }
 
 #[test]

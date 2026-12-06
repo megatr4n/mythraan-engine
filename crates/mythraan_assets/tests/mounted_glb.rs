@@ -6,13 +6,15 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use mythraan_assets::{GlbError, GlbLoadError, decode_static_glb, load_static_glb};
+use mythraan_assets::{
+    GlbError, GlbLoadError, decode_static_glb, load_static_glb, load_static_model_glb,
+};
 use mythraan_core::vfs::DirVfs;
 use mythraan_math::{aabb::Aabb, glam::Vec3};
 
 mod support;
 
-use support::{FIXTURE, with_node};
+use support::{FIXTURE, fixture_parts, glb, scene_fixture, with_node};
 
 const PATH: &str = "model.glb";
 
@@ -96,4 +98,37 @@ fn mounts_a_translated_and_reflected_model() {
             max: Vec3::new(1.0, 1.0, 0.0)
         },
     );
+}
+
+#[test]
+fn loads_multiple_model_parts_and_reports_errors_with_the_mounted_path() {
+    let directory = TestDirectory::new();
+    let (_, data) = fixture_parts();
+    let scene = scene_fixture(
+        r#"{"nodes":[0]}"#,
+        r#"{"mesh":0,"children":[1],"translation":[2,0,0]},
+           {"mesh":0,"translation":[3,0,0]}"#,
+    );
+    fs::write(directory.0.join(PATH), glb(&scene, data)).unwrap();
+    let mount = DirVfs::new(&directory.0).unwrap();
+    let model = load_static_model_glb(&mount, PATH).unwrap();
+    assert_eq!(model.parts.len(), 2);
+    assert_eq!(
+        model.parts[0].geometry.vertices[0].position,
+        [3.0, 2.0, -3.0]
+    );
+    assert_eq!(
+        model.parts[1].geometry.vertices[0].position,
+        [6.0, 2.0, -3.0]
+    );
+    assert!(matches!(
+        load_static_model_glb(&mount, "../model.glb"),
+        Err(GlbLoadError::Read { path, source })
+            if path == "../model.glb" && source.kind() == io::ErrorKind::InvalidInput
+    ));
+    fs::write(directory.0.join(PATH), &FIXTURE[..12]).unwrap();
+    assert!(matches!(
+        load_static_model_glb(&mount, PATH),
+        Err(GlbLoadError::Decode { path, source: GlbError::Container(_) }) if path == PATH
+    ));
 }

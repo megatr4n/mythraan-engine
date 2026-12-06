@@ -35,3 +35,12 @@ pub(crate) fn with_node(fields: &str) -> Vec<u8> {
     let (json, data) = fixture_parts();
     glb(&node_json(json, fields), data)
 }
+
+pub(crate) fn scene_fixture(scenes: &str, nodes: &str) -> String {
+    let (json, _) = fixture_parts();
+    json.replace(
+        "\"scenes\":[{\"nodes\":[0]}]",
+        &format!("\"scenes\":[{scenes}]"),
+    )
+    .replace("\"nodes\":[{\"mesh\":0}]", &format!("\"nodes\":[{nodes}]"))
+}
