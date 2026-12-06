@@ -1,5 +1,6 @@
+use mythraan_core::asset_id::AssetId;
 use mythraan_ecs::{CommandBuffer, Entity, World};
-use mythraan_math::transform::Transform;
+use mythraan_math::{aabb::Aabb, transform::Transform};
 use mythraan_render::scene::{MaterialRef, MeshRef};
 use mythraan_scene::LocalTransformRecord;
 
@@ -7,6 +8,12 @@ use crate::StudioTarget;
 
 /// Label of a prop in the example studio.
 pub(crate) struct StudioName(pub(crate) String);
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct ImportedStudioMesh {
+    pub(crate) id: AssetId,
+    pub(crate) bounds: Aabb,
+}
 
 /// Stable identifier within one authored studio scene.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,6 +55,7 @@ struct PropState {
     transform: Transform,
     mesh: MeshRef,
     material: MaterialRef,
+    imported_mesh: Option<ImportedStudioMesh>,
 }
 
 impl DeleteStudioProp {
@@ -94,6 +102,7 @@ impl PropState {
             transform: *world.get::<Transform>(entity)?,
             mesh: world.get::<MeshRef>(entity)?.clone(),
             material: world.get::<MaterialRef>(entity)?.clone(),
+            imported_mesh: world.get::<ImportedStudioMesh>(entity).copied(),
         })
     }
 
@@ -103,6 +112,7 @@ impl PropState {
                 == Some(self.name.as_str())
             && world.parent(entity).is_none()
             && world.children(entity).is_none()
+            && world.get::<ImportedStudioMesh>(entity).copied() == self.imported_mesh
     }
 
     fn remove(&mut self, world: &mut World, entity: Entity) -> bool {
@@ -136,6 +146,9 @@ impl PropState {
         commands.insert(&prop, self.transform);
         commands.insert(&prop, self.mesh.clone());
         commands.insert(&prop, self.material.clone());
+        if let Some(mesh) = self.imported_mesh {
+            commands.insert(&prop, mesh);
+        }
         let report = commands.flush(world);
         let entity = report.resolve(&prop)?;
         if !report.failures().is_empty() {
@@ -149,7 +162,7 @@ impl PropState {
 /// The authored state needed to remove or restore a prop through history.
 ///
 /// The snapshot follows the stable ID within one scene and retains the name,
-/// outliner order, transform and built-in resource handles.
+/// outliner order, transform, resource handles, and any imported asset ID.
 pub struct StudioPropSnapshot {
     target: StudioTarget,
     prop: PropState,
@@ -351,5 +364,27 @@ mod tests {
         assert!(!snapshot.is_absent(&replacement));
         assert!(snapshot.restore(&mut replacement).is_none());
         assert_eq!(replacement.query::<&StudioId>().count(), 0);
+    }
+
+    #[test]
+    fn history_prop_snapshot_retains_the_imported_asset_id() {
+        let (mut world, entity, _) = fixture();
+        identify_scene(&mut world);
+        let asset = AssetId::from_bytes([8; 16]);
+        let bounds = Aabb {
+            min: Vec3::ZERO,
+            max: Vec3::splat(2.0),
+        };
+        world
+            .insert(entity, ImportedStudioMesh { id: asset, bounds })
+            .unwrap();
+        let mut snapshot = StudioPropSnapshot::capture(&world, entity).unwrap();
+        assert!(snapshot.remove(&mut world));
+        let restored = snapshot.restore(&mut world).unwrap();
+        assert_eq!(world.get::<ImportedStudioMesh>(restored).unwrap().id, asset);
+        assert_eq!(
+            world.get::<ImportedStudioMesh>(restored).unwrap().bounds,
+            bounds
+        );
     }
 }

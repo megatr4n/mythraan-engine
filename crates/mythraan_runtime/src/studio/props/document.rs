@@ -6,7 +6,7 @@ use mythraan_scene::{SceneDocument, SceneObject};
 use crate::{
     STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioSceneError, StudioSceneRequest,
     StudioSceneResponse,
-    studio_edit::{StudioId, StudioName, ordered_props, studio_outliner},
+    studio_edit::{ImportedStudioMesh, StudioId, StudioName, ordered_props, studio_outliner},
     studio_scene::build_studio_world,
 };
 
@@ -39,6 +39,9 @@ impl StudioProps {
         let ordered = ordered_props(world);
         let mut objects = Vec::with_capacity(ordered.len());
         for (entity, StudioId { local: id, .. }) in ordered {
+            if let Some(mesh) = world.get::<ImportedStudioMesh>(entity) {
+                return Err(StudioSceneError::UnknownMesh { id, asset: mesh.id });
+            }
             if world.parent(entity).is_some() || world.children(entity).is_some() {
                 return Err(StudioSceneError::Hierarchy(id));
             }
