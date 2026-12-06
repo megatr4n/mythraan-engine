@@ -3,18 +3,18 @@ use gltf::{
     accessor::{DataType, Dimensions},
     json::{self, validation::Checked},
     mesh::{Mode, Primitive},
-    scene::Transform,
 };
-use mythraan_math::{
-    aabb::Aabb,
-    glam::{Mat4, Vec3},
-};
+use mythraan_math::{aabb::Aabb, glam::Vec3};
 use thiserror::Error;
+
+mod node;
+
+use node::NodeTransform;
 
 pub(crate) const MAX_GLB_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MESH_BYTES: usize = 64 * 1024 * 1024;
 
-/// A static vertex in the source model's local coordinates.
+/// A static vertex with the source root node's transform applied.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StaticVertex {
     /// Right-handed, Y-up position in metres.
@@ -56,9 +56,10 @@ pub enum GlbError {
     Geometry(&'static str),
 }
 
-/// Decodes a self-contained GLB 2.0 scene with one identity mesh node and one
-/// indexed triangle primitive. Materials are left for the caller. Normals must
-/// have unit squared length within 0.001.
+/// Decodes a self-contained GLB 2.0 scene with one mesh node and one indexed
+/// triangle primitive. The node's translation is baked into the vertices.
+/// Materials are left for the caller. Source normals must have unit squared
+/// length within 0.001.
 ///
 /// # Errors
 /// Returns an error for malformed data, unsupported geometry, or data above the
@@ -95,7 +96,8 @@ pub fn decode_static_glb(bytes: &[u8]) -> Result<StaticMesh, GlbError> {
             ));
         }
     }
-    decode_primitive(only_primitive(&document)?, data)
+    let (primitive, transform) = only_primitive(&document)?;
+    decode_primitive(primitive, data, transform)
 }
 
 fn split_glb(bytes: &[u8]) -> Result<(&[u8], &[u8]), GlbError> {
@@ -184,26 +186,15 @@ fn check_document(root: &json::Root) -> Result<(), GlbError> {
     Ok(())
 }
 
-fn only_primitive(document: &Document) -> Result<Primitive<'_>, GlbError> {
+fn only_primitive(document: &Document) -> Result<(Primitive<'_>, NodeTransform), GlbError> {
     let node = document
         .nodes()
         .next()
         .ok_or(GlbError::Unsupported("missing mesh node"))?;
-    let identity = match node.transform() {
-        Transform::Matrix { matrix } => Mat4::from_cols_array_2d(&matrix) == Mat4::IDENTITY,
-        Transform::Decomposed {
-            translation,
-            rotation: [x, y, z, w],
-            scale,
-        } => {
-            translation == [0.0; 3] && [x, y, z] == [0.0; 3] && w.abs() == 1.0 && scale == [1.0; 3]
-        }
-    };
-    if node.children().len() != 0 || node.skin().is_some() || !identity {
-        return Err(GlbError::Unsupported(
-            "expected a flat, unskinned identity node",
-        ));
+    if node.children().len() != 0 || node.skin().is_some() {
+        return Err(GlbError::Unsupported("expected a flat, unskinned node"));
     }
+    let transform = NodeTransform::prepare(node.transform())?;
     let mesh = node
         .mesh()
         .ok_or(GlbError::Unsupported("node has no mesh"))?;
@@ -216,10 +207,14 @@ fn only_primitive(document: &Document) -> Result<Primitive<'_>, GlbError> {
             "expected triangle geometry without morph targets",
         ));
     }
-    Ok(primitive)
+    Ok((primitive, transform))
 }
 
-fn decode_primitive(primitive: Primitive<'_>, data: &[u8]) -> Result<StaticMesh, GlbError> {
+fn decode_primitive(
+    primitive: Primitive<'_>,
+    data: &[u8],
+    transform: NodeTransform,
+) -> Result<StaticMesh, GlbError> {
     use DataType::{F32, U8, U16, U32};
     use Dimensions::{Scalar, Vec2, Vec3 as Triple};
 
@@ -304,10 +299,11 @@ fn decode_primitive(primitive: Primitive<'_>, data: &[u8]) -> Result<StaticMesh,
         if !normal_squared.is_finite() || (normal_squared - 1.0).abs() > 0.001 {
             return Err(GlbError::Geometry("NORMAL must be a finite unit vector"));
         }
+        let p = transform.position(p)?;
         bounds.min = bounds.min.min(p);
         bounds.max = bounds.max.max(p);
         vertices.push(StaticVertex {
-            position,
+            position: p.to_array(),
             normal,
             uv,
         });

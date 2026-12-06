@@ -3,6 +3,9 @@
 use mythraan_assets::{GlbError, StaticVertex, decode_static_glb};
 use mythraan_math::{aabb::Aabb, glam::Vec3};
 
+#[path = "static_glb/transforms.rs"]
+mod transforms;
+
 const FIXTURE: &[u8] = include_bytes!("data/asymmetric.glb");
 
 fn fixture_parts() -> (&'static str, &'static [u8]) {
@@ -237,10 +240,6 @@ fn rejects_static_geometry_outside_the_supported_subset() {
         (
             "\"scene\":0",
             "\"scene\":0,\"extensionsRequired\":[\"KHR_draco_mesh_compression\"]",
-        ),
-        (
-            "\"nodes\":[{\"mesh\":0}]",
-            "\"nodes\":[{\"mesh\":0,\"translation\":[1,0,0]}]",
         ),
         (
             "\"nodes\":[{\"mesh\":0}]",
