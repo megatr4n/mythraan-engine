@@ -263,3 +263,23 @@ fn identifies_distinct_source_meshes_even_when_node_order_is_reversed() {
     assert_eq!(first.geometry.vertices[1].uv, [0.0; 2]);
     assert_eq!(second.geometry.vertices[1].uv, [0.0, 1.0]);
 }
+
+#[test]
+fn normalizes_extreme_composed_normals_and_rejects_overflow() {
+    let (_, data) = fixture_parts();
+    let bytes = |depth| {
+        let nodes = (1..=depth)
+            .map(|child| format!(r#"{{"children":[{child}],"scale":[1,1e-30,1]}},"#))
+            .chain([r#"{"mesh":0}"#.to_owned()])
+            .collect::<String>();
+        glb(&scene_fixture(r#"{"nodes":[0]}"#, &nodes), data)
+    };
+    let model = decode_static_model_glb(&bytes(8)).unwrap();
+    let mesh = &model.parts[0].geometry;
+    assert_eq!(mesh.vertices[0].position, [1.0, 0.0, -3.0]);
+    assert_eq!(mesh.vertices[0].normal, [0.0, 1.0, 0.0]);
+    assert!(matches!(
+        decode_static_model_glb(&bytes(11)),
+        Err(GlbError::Geometry("non-finite composed node transform"))
+    ));
+}
