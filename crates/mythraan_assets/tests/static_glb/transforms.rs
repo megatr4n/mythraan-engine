@@ -207,9 +207,10 @@ fn rejects_sheared_projective_singular_and_mixed_node_matrices() {
 #[test]
 fn handles_scales_with_determinants_outside_the_f32_range() {
     let source = decode_static_glb(FIXTURE).unwrap();
+    // Build exact powers of two from the IEEE 754 exponent for the comparison.
     for (magnitude, encoded) in [
-        (2.0_f32.powi(-80), "8.271806125530277e-25"),
-        (2.0_f32.powi(80), "1.2089258196146292e24"),
+        (f32::from_bits((127 - 80) << 23), "8.271806125530277e-25"),
+        (f32::from_bits((127 + 80) << 23), "1.2089258196146292e24"),
     ] {
         let node = format!(r#""scale":[-{encoded},{encoded},{encoded}]"#);
         let mesh = decode_static_glb(&with_node(&node)).unwrap();
