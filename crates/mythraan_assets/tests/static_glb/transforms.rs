@@ -214,3 +214,75 @@ fn rejects_sheared_projective_singular_and_mixed_node_matrices() {
         ))
     ));
 }
+
+#[test]
+fn handles_scales_with_determinants_outside_the_f32_range() {
+    let source = decode_static_glb(FIXTURE).unwrap();
+    for (magnitude, encoded) in [
+        (2.0_f32.powi(-80), "8.271806125530277e-25"),
+        (2.0_f32.powi(80), "1.2089258196146292e24"),
+    ] {
+        let node = format!(r#""scale":[-{encoded},{encoded},{encoded}]"#);
+        let mesh = decode_static_glb(&with_node(&node)).unwrap();
+        let matrix =
+            format!(r#""matrix":[-{encoded},0,0,0, 0,{encoded},0,0, 0,0,{encoded},0, 0,0,0,1]"#);
+        assert_eq!(decode_static_glb(&with_node(&matrix)).unwrap(), mesh);
+        let scale = Vec3::new(-magnitude, magnitude, magnitude);
+        assert_eq!(mesh.indices, [0, 2, 1]);
+        assert_eq!(mesh.vertices.len(), source.vertices.len());
+        for (before, after) in source.vertices.iter().zip(mesh.vertices) {
+            assert_eq!(
+                Vec3::from_array(after.position),
+                Vec3::from_array(before.position) * scale
+            );
+            assert!(
+                Vec3::from_array(after.normal).abs_diff_eq(Vec3::from_array(before.normal), 1.0e-6)
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_transformed_positions_that_overflow_output_coordinates() {
+    let glb = with_node(r#""scale":[3e38,1,1]"#);
+    assert!(matches!(
+        decode_static_glb(&glb),
+        Err(GlbError::Geometry(
+            "transformed position exceeds the finite f32 range"
+        ))
+    ));
+}
+
+#[test]
+fn preserves_identity_geometry_and_accepts_rounded_unit_quaternions() {
+    let source = decode_static_glb(FIXTURE).unwrap();
+    for identity in [
+        r#""matrix":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]"#,
+        r#""rotation":[0,0,0,-1],"scale":[1,1,1],"translation":[0,0,0]"#,
+    ] {
+        let mesh = decode_static_glb(&with_node(identity)).unwrap();
+        assert_eq!(mesh, source);
+        for (after, before) in mesh.vertices.iter().zip(&source.vertices) {
+            assert_eq!(
+                after.position.map(f32::to_bits),
+                before.position.map(f32::to_bits)
+            );
+            assert_eq!(
+                after.normal.map(f32::to_bits),
+                before.normal.map(f32::to_bits)
+            );
+        }
+    }
+    let rotated = decode_static_glb(&with_node(r#""rotation":[0,-0.7071,0,-0.7071]"#)).unwrap();
+    assert_eq!(rotated.indices, source.indices);
+    assert!(
+        rotated
+            .vertices
+            .iter()
+            .zip(source.vertices)
+            .all(|(after, before)| {
+                let [x, y, z] = before.position;
+                Vec3::from_array(after.position).abs_diff_eq(Vec3::new(z, y, -x), 1.0e-6)
+            })
+    );
+}
