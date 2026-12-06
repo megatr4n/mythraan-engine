@@ -69,6 +69,12 @@ pub enum GlbError {
 /// Returns an error for malformed data, unsupported geometry, or data above the
 /// 16 MiB source or 64 MiB decoded mesh budget.
 pub fn decode_static_glb(bytes: &[u8]) -> Result<StaticMesh, GlbError> {
+    let (document, data) = parse_glb(bytes)?;
+    let (primitive, transform) = only_primitive(&document)?;
+    decode_primitive(primitive, data, transform)
+}
+
+fn parse_glb(bytes: &[u8]) -> Result<(Document, &[u8]), GlbError> {
     if bytes.len() > MAX_GLB_BYTES {
         return Err(GlbError::TooLarge(MAX_GLB_BYTES, "source"));
     }
@@ -100,8 +106,7 @@ pub fn decode_static_glb(bytes: &[u8]) -> Result<StaticMesh, GlbError> {
             ));
         }
     }
-    let (primitive, transform) = only_primitive(&document)?;
-    decode_primitive(primitive, data, transform)
+    Ok((document, data))
 }
 
 fn split_glb(bytes: &[u8]) -> Result<(&[u8], &[u8]), GlbError> {
@@ -151,6 +156,11 @@ fn check_document(root: &json::Root) -> Result<(), GlbError> {
     if !matches!(root.buffers.as_slice(), [buffer] if buffer.uri.is_none()) {
         return Err(GlbError::Unsupported("one embedded buffer is required"));
     }
+    check_single_shape(root)?;
+    check_accessors(root)
+}
+
+fn check_single_shape(root: &json::Root) -> Result<(), GlbError> {
     let ([scene], [node], [mesh]) = (
         root.scenes.as_slice(),
         root.nodes.as_slice(),
@@ -160,9 +170,9 @@ fn check_document(root: &json::Root) -> Result<(), GlbError> {
             "expected one scene, one mesh node, and one primitive",
         ));
     };
-    let [primitive] = mesh.primitives.as_slice() else {
+    if mesh.primitives.len() != 1 {
         return Err(GlbError::Unsupported("expected one primitive"));
-    };
+    }
     if scene.nodes.len() != 1
         || (node.matrix.is_some()
             && (node.translation.is_some() || node.rotation.is_some() || node.scale.is_some()))
@@ -171,14 +181,20 @@ fn check_document(root: &json::Root) -> Result<(), GlbError> {
             "expected one root with one transform representation",
         ));
     }
+    Ok(())
+}
+
+fn check_accessors(root: &json::Root) -> Result<(), GlbError> {
     // The upstream POSITION validation hook indexes this reference before it checks it.
-    let position = primitive
-        .attributes
-        .get(&Checked::Valid(Semantic::Positions));
-    if position.is_none_or(|index| index.value() >= root.accessors.len()) {
-        return Err(GlbError::Document(
-            "missing or invalid POSITION reference".into(),
-        ));
+    for primitive in root.meshes.iter().flat_map(|mesh| &mesh.primitives) {
+        let position = primitive
+            .attributes
+            .get(&Checked::Valid(Semantic::Positions));
+        if position.is_none_or(|index| index.value() >= root.accessors.len()) {
+            return Err(GlbError::Document(
+                "missing or invalid POSITION reference".into(),
+            ));
+        }
     }
     if root
         .accessors
@@ -206,11 +222,6 @@ fn only_primitive(document: &Document) -> Result<(Primitive<'_>, NodeTransform),
         .primitives()
         .next()
         .ok_or(GlbError::Unsupported("mesh has no primitive"))?;
-    if primitive.mode() != Mode::Triangles || primitive.morph_targets().len() != 0 {
-        return Err(GlbError::Unsupported(
-            "expected triangle geometry without morph targets",
-        ));
-    }
     Ok((primitive, transform))
 }
 
@@ -219,6 +230,11 @@ fn decode_primitive(
     data: &[u8],
     transform: NodeTransform,
 ) -> Result<StaticMesh, GlbError> {
+    if primitive.mode() != Mode::Triangles || primitive.morph_targets().len() != 0 {
+        return Err(GlbError::Unsupported(
+            "expected triangle geometry without morph targets",
+        ));
+    }
     use DataType::{F32, U8, U16, U32};
     use Dimensions::{Scalar, Vec2, Vec3 as Triple};
 
