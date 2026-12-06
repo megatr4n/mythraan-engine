@@ -1,17 +1,19 @@
 use gltf::{
     Accessor, Document, Semantic,
     accessor::{DataType, Dimensions},
-    json::{self, validation::Checked},
+    json,
     mesh::{Mode, Primitive},
 };
 use mythraan_math::{aabb::Aabb, glam::Vec3};
 use thiserror::Error;
 
 mod budget;
+mod document;
 mod model;
 mod node;
 
 use budget::MeshBudget;
+use document::{ShapeCheck, parse_document};
 pub use model::{StaticModel, StaticPart, decode_static_model_glb};
 use node::NodeTransform;
 
@@ -77,18 +79,18 @@ pub fn decode_static_glb(bytes: &[u8]) -> Result<StaticMesh, GlbError> {
     decode_primitive(primitive, &[data], &transform, &mut MeshBudget::default())
 }
 
-type ShapeCheck = fn(&json::Root) -> Result<(), GlbError>;
-
 fn parse_glb(bytes: &[u8], check_shape: Option<ShapeCheck>) -> Result<(Document, &[u8]), GlbError> {
     if bytes.len() > MAX_GLB_BYTES {
         return Err(GlbError::TooLarge(MAX_GLB_BYTES, "source"));
     }
     let (manifest, binary) = split_glb(bytes)?;
-    let root: json::Root = json::deserialize::from_slice(manifest)
-        .map_err(|error| GlbError::Document(error.to_string()))?;
-    check_document(&root, check_shape)?;
-    let document =
-        Document::from_json(root).map_err(|error| GlbError::Document(error.to_string()))?;
+    let document = parse_document(manifest, check_shape, |root| {
+        if matches!(root.buffers.as_slice(), [buffer] if buffer.uri.is_none()) {
+            Ok(())
+        } else {
+            Err(GlbError::Unsupported("one embedded buffer is required"))
+        }
+    })?;
     let buffer = document
         .buffers()
         .next()
@@ -149,36 +151,6 @@ fn chunk<'a>(data: &'a [u8], tag: &[u8; 4]) -> Result<(&'a [u8], &'a [u8]), GlbE
         .ok_or(GlbError::Container("truncated chunk"))
 }
 
-fn check_document(root: &json::Root, check_shape: Option<ShapeCheck>) -> Result<(), GlbError> {
-    if root.asset.version != "2.0"
-        || root
-            .asset
-            .min_version
-            .as_deref()
-            .is_some_and(|version| version != "2.0")
-    {
-        return Err(GlbError::Unsupported("expected glTF 2.0 asset"));
-    }
-    if !root.extensions_required.is_empty() {
-        return Err(GlbError::Unsupported("required extensions"));
-    }
-    if !matches!(root.buffers.as_slice(), [buffer] if buffer.uri.is_none()) {
-        return Err(GlbError::Unsupported("one embedded buffer is required"));
-    }
-    if let Some(check) = check_shape {
-        check(root)?;
-    }
-    if root.nodes.iter().any(|node| {
-        node.matrix.is_some()
-            && (node.translation.is_some() || node.rotation.is_some() || node.scale.is_some())
-    }) {
-        return Err(GlbError::Unsupported(
-            "expected one root with one transform representation",
-        ));
-    }
-    check_accessors(root)
-}
-
 fn check_single_shape(root: &json::Root) -> Result<(), GlbError> {
     let ([scene], [_], [mesh]) = (
         root.scenes.as_slice(),
@@ -196,28 +168,6 @@ fn check_single_shape(root: &json::Root) -> Result<(), GlbError> {
         return Err(GlbError::Unsupported(
             "expected one root with one transform representation",
         ));
-    }
-    Ok(())
-}
-
-fn check_accessors(root: &json::Root) -> Result<(), GlbError> {
-    // The upstream POSITION validation hook indexes this reference before it checks it.
-    for primitive in root.meshes.iter().flat_map(|mesh| &mesh.primitives) {
-        let position = primitive
-            .attributes
-            .get(&Checked::Valid(Semantic::Positions));
-        if position.is_none_or(|index| index.value() >= root.accessors.len()) {
-            return Err(GlbError::Document(
-                "missing or invalid POSITION reference".into(),
-            ));
-        }
-    }
-    if root
-        .accessors
-        .iter()
-        .any(|accessor| accessor.sparse.is_some())
-    {
-        return Err(GlbError::Unsupported("sparse accessors"));
     }
     Ok(())
 }
