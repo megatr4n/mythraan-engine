@@ -12,5 +12,8 @@ pub use glb::{
     decode_static_model_glb,
 };
 pub use metadata::{AssetImport, AssetMetadata, AssetMetadataError};
-pub use metadata_source::{GlbMetadataError, ImportedGlb, import_glb_asset, load_glb_metadata};
+pub use metadata_source::{
+    GlbCatalogError, GlbMetadataError, ImportedGlb, import_glb_asset, load_glb_metadata,
+    locate_glb_assets,
+};
 pub use source::{GlbLoadError, load_static_glb, load_static_model_glb};

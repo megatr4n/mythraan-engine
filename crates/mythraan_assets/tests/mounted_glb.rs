@@ -1,14 +1,16 @@
 //! Native filesystem tests for the directory mount.
 
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
 use mythraan_assets::{
-    AssetImport, AssetMetadata, AssetMetadataError, GlbError, GlbLoadError, GlbMetadataError,
-    decode_static_glb, import_glb_asset, load_glb_metadata, load_static_glb, load_static_model_glb,
+    AssetImport, AssetMetadata, AssetMetadataError, GlbCatalogError, GlbError, GlbLoadError,
+    GlbMetadataError, decode_static_glb, import_glb_asset, load_glb_metadata, load_static_glb,
+    load_static_model_glb, locate_glb_assets,
 };
 use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
 use mythraan_math::{aabb::Aabb, glam::Vec3};
@@ -59,6 +61,50 @@ fn reads_metadata_through_the_mount_without_loading_the_source() {
         Err(GlbMetadataError::Read { path, source })
             if path == "other.glb.meta" && source.kind() == io::ErrorKind::NotFound
     ));
+}
+
+#[test]
+fn locates_moved_glb_metadata_and_excludes_private_directories() {
+    let directory = TestDirectory::new();
+    let mount = DirVfs::new(&directory.0).unwrap();
+    let present = AssetMetadata::new(ASSET_ID, AssetImport::StaticGlb)
+        .unwrap()
+        .to_ron()
+        .unwrap();
+    fs::create_dir(directory.0.join("models")).unwrap();
+    fs::create_dir(directory.0.join(".planning")).unwrap();
+    fs::write(directory.0.join("models/renamed.GLB.meta"), &present).unwrap();
+    fs::write(directory.0.join(".planning/ignored.glb.meta"), &present).unwrap();
+    fs::write(directory.0.join("broken.glb.meta"), b"bad RON").unwrap();
+    fs::write(directory.0.join("image.png.meta"), &present).unwrap();
+    let missing = AssetId::from_bytes([2; 16]);
+    let paths = locate_glb_assets(&mount, &BTreeSet::from([ASSET_ID, missing])).unwrap();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths.get(&ASSET_ID).unwrap(), "models/renamed.GLB");
+}
+
+#[test]
+fn rejects_ambiguous_requested_ids_in_virtual_path_order() {
+    let directory = TestDirectory::new();
+    let mount = DirVfs::new(&directory.0).unwrap();
+    let metadata = AssetMetadata::new(ASSET_ID, AssetImport::StaticGlb)
+        .unwrap()
+        .to_ron()
+        .unwrap();
+    for path in ["z.glb.meta", "a.glb.meta"] {
+        fs::write(directory.0.join(path), &metadata).unwrap();
+    }
+    let wanted = BTreeSet::from([ASSET_ID]);
+    assert!(matches!(
+        locate_glb_assets(&mount, &wanted),
+        Err(GlbCatalogError::Duplicate { id, first, second })
+            if id == ASSET_ID && first == "a.glb" && second == "z.glb"
+    ));
+    assert!(
+        locate_glb_assets(&mount, &BTreeSet::from([AssetId::from_bytes([2; 16])]))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

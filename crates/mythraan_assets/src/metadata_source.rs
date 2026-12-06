@@ -1,4 +1,8 @@
-use std::{io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    io,
+    path::Path,
+};
 
 use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
 use thiserror::Error;
@@ -9,6 +13,70 @@ use crate::{
 };
 
 const MAX_METADATA_BYTES: usize = 4096;
+
+/// Finds project-relative GLB paths for the requested stable asset IDs.
+///
+/// Discovery uses regular sidecars and skips the private project directories
+/// `.git`, `.planning`, `.agents`, and `.codex`. Invalid sidecars are ignored.
+/// Missing IDs are absent from the result. Callers still validate the source file.
+///
+/// # Errors
+/// Returns an error if the mount cannot be listed or a requested ID is ambiguous.
+pub fn locate_glb_assets(
+    mount: &DirVfs,
+    wanted: &BTreeSet<AssetId>,
+) -> Result<BTreeMap<AssetId, String>, GlbCatalogError> {
+    let mut assets = BTreeMap::new();
+    if wanted.is_empty() {
+        return Ok(assets);
+    }
+    for sidecar in mount.files_with_suffix(".meta", &[".git", ".planning", ".agents", ".codex"])? {
+        let Some(path) = sidecar.strip_suffix(".meta") else {
+            continue;
+        };
+        if metadata_path(path).is_err() {
+            continue;
+        }
+        let Ok(metadata) = read_metadata(mount, &sidecar) else {
+            continue;
+        };
+        let id = metadata.asset_id();
+        if !wanted.contains(&id) {
+            continue;
+        }
+        match assets.entry(id) {
+            Entry::Vacant(entry) => {
+                entry.insert(path.to_owned());
+            }
+            Entry::Occupied(entry) => {
+                return Err(GlbCatalogError::Duplicate {
+                    id,
+                    first: entry.get().clone(),
+                    second: path.to_owned(),
+                });
+            }
+        }
+    }
+    Ok(assets)
+}
+
+/// A GLB asset lookup could not produce an unambiguous source path.
+#[derive(Debug, Error)]
+pub enum GlbCatalogError {
+    /// The project directory could not be listed.
+    #[error("could not list the project's asset metadata: {0}")]
+    List(#[from] io::Error),
+    /// Two sidecars claim the same requested ID.
+    #[error("GLB asset {id} is ambiguous: '{first}' and '{second}'")]
+    Duplicate {
+        /// Requested asset ID.
+        id: AssetId,
+        /// First candidate in virtual path order.
+        first: String,
+        /// Second candidate in virtual path order.
+        second: String,
+    },
+}
 
 /// Validated static geometry and its persistent identity.
 #[derive(Debug)]
