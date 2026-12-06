@@ -81,6 +81,31 @@ fn assigns_an_id_only_on_first_import() {
 }
 
 #[test]
+fn concurrent_imports_agree_on_one_persisted_id() {
+    use std::{sync::Barrier, thread};
+
+    let directory = TestDirectory::new();
+    fs::write(directory.0.join(PATH), FIXTURE).unwrap();
+    let gate = Barrier::new(2);
+    let other_id = AssetId::from_bytes([2; 16]);
+    let (first, second) = thread::scope(|scope| {
+        let import = |id| {
+            let mount = DirVfs::new(&directory.0).unwrap();
+            gate.wait();
+            import_glb_asset(&mount, PATH, id).unwrap().metadata
+        };
+        let first = scope.spawn(move || import(ASSET_ID));
+        let second = scope.spawn(move || import(other_id));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    let mount = DirVfs::new(&directory.0).unwrap();
+    assert!([ASSET_ID, other_id].contains(&first.asset_id()));
+    assert_eq!(second, first);
+    assert_eq!(load_glb_metadata(&mount, PATH).unwrap(), first);
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 2);
+}
+
+#[test]
 fn keeps_the_id_and_sidecar_bytes_after_moving_and_renaming_the_source() {
     let directory = TestDirectory::new();
     fs::create_dir(directory.0.join("models")).unwrap();
