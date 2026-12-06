@@ -18,6 +18,14 @@ impl AssetId {
         Self(Uuid::from_bytes(bytes))
     }
 
+    /// Creates a version 4 identifier from caller-supplied random bytes.
+    ///
+    /// Supply bytes from the operating system's random source for new assets.
+    #[must_use]
+    pub const fn from_random_bytes(bytes: [u8; 16]) -> Self {
+        Self(uuid::Builder::from_random_bytes(bytes).into_uuid())
+    }
+
     /// Returns the UUID bytes in network byte order.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 16] {
@@ -81,5 +89,13 @@ mod tests {
         let id = AssetId::from_bytes(BYTES);
         assert_tokens(&id.readable(), &[Token::Str(TEXT)]);
         assert_tokens(&id.compact(), &[Token::Bytes(&BYTES)]);
+    }
+
+    #[test]
+    fn random_bytes_receive_the_uuid_version_and_variant() {
+        assert_eq!(
+            AssetId::from_random_bytes([0xff; 16]).to_string(),
+            "ffffffff-ffff-4fff-bfff-ffffffffffff"
+        );
     }
 }
