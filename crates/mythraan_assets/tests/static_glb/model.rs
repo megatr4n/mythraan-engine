@@ -105,3 +105,69 @@ fn selects_the_declared_default_or_the_only_scene() {
         ))
     ));
 }
+
+#[test]
+fn walks_children_depth_first_and_applies_parent_transform_before_baking() {
+    let (_, data) = fixture_parts();
+    let json = scene_fixture(
+        r#"{"nodes":[3,0]}"#,
+        r#"{"translation":[10,-2,4],"scale":[2,3,4],"children":[2,1]},
+           {"mesh":0,"translation":[0,1,0]},
+           {"mesh":0,"rotation":[0,0.70710678,0,0.70710678],"translation":[1,0,0],"children":[4]},
+           {"mesh":0,"translation":[-4,0,0]},
+           {"mesh":0,"translation":[0,0,1]}"#,
+    );
+    let model = decode_static_model_glb(&glb(&json, data)).unwrap();
+    let [root, first_child, grandchild, last_child] = model.parts.as_slice() else {
+        panic!("expected four parts in depth-first order");
+    };
+    assert_eq!(
+        [
+            root.node_index,
+            first_child.node_index,
+            grandchild.node_index,
+            last_child.node_index
+        ],
+        [3, 2, 4, 1],
+    );
+    let first = first_child.geometry.vertices[0];
+    assert!(Vec3::from_array(first.position).abs_diff_eq(Vec3::new(6.0, 4.0, 0.0), 1.0e-6));
+    assert!(
+        Vec3::from_array(first.normal).abs_diff_eq(Vec3::new(-3.0, 4.0, 0.0).normalize(), 1.0e-6)
+    );
+    assert!(
+        Vec3::from_array(grandchild.geometry.vertices[0].position)
+            .abs_diff_eq(Vec3::new(8.0, 4.0, 0.0), 1.0e-6)
+    );
+    assert!(
+        model
+            .bounds
+            .min
+            .abs_diff_eq(Vec3::new(-3.0, 2.0, -16.0), 1.0e-6)
+    );
+    assert!(
+        model
+            .bounds
+            .max
+            .abs_diff_eq(Vec3::new(20.0, 10.0, 0.0), 1.0e-6)
+    );
+}
+
+#[test]
+fn keeps_normal_orthogonality_when_valid_local_transforms_compose_to_shear() {
+    let (_, data) = fixture_parts();
+    let json = scene_fixture(
+        r#"{"nodes":[0]}"#,
+        r#"{"children":[1],"scale":[2,3,4]},
+           {"mesh":0,"rotation":[0,0,0.38268343,0.92387953]}"#,
+    );
+    let model = decode_static_model_glb(&glb(&json, data)).unwrap();
+    let mesh = &model.parts[0].geometry;
+    let [a, b, c] = std::array::from_fn(|i| Vec3::from_array(mesh.vertices[i].position));
+    let diagonal = std::f32::consts::SQRT_2;
+    assert!(a.abs_diff_eq(Vec3::new(-diagonal, 9.0 / diagonal, -12.0), 1.0e-6));
+    assert!(
+        Vec3::from_array(mesh.vertices[0].normal)
+            .abs_diff_eq((b - a).cross(c - a).normalize(), 1.0e-6)
+    );
+}

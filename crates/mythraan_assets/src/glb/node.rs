@@ -64,6 +64,22 @@ impl NodeTransform {
         Ok((linear, translation))
     }
 
+    pub(super) fn compose(&self, child: Self) -> Result<Self, GlbError> {
+        let linear = self.linear * child.linear;
+        // The inverse transpose of parent * child is parent^-T * child^-T.
+        let normal = self.normal * child.normal;
+        let translation = self.linear * child.translation + self.translation;
+        if !linear.is_finite() || !normal.is_finite() || !translation.is_finite() {
+            return Err(GlbError::Geometry("non-finite composed node transform"));
+        }
+        Ok(Self {
+            linear,
+            normal,
+            translation,
+            reflected: self.reflected ^ child.reflected,
+        })
+    }
+
     pub(super) fn position(&self, source: Vec3) -> Result<Vec3, GlbError> {
         if self.linear == DMat3::IDENTITY && self.translation == DVec3::ZERO {
             return Ok(source);
@@ -77,11 +93,20 @@ impl NodeTransform {
             ))
     }
 
-    pub(super) fn normal(&self, source: Vec3) -> Vec3 {
+    pub(super) fn normal(&self, source: Vec3) -> Result<Vec3, GlbError> {
         if self.linear == DMat3::IDENTITY {
-            return source;
+            return Ok(source);
         }
-        (self.normal * source.as_dvec3()).normalize().as_vec3()
+        let normal = self.normal * source.as_dvec3();
+        if let Some(unit) = normal.try_normalize() {
+            return Ok(unit.as_vec3());
+        }
+        let magnitude = normal.abs().max_element();
+        if !normal.is_finite() || magnitude == 0.0 {
+            return Err(GlbError::Geometry("transformed normal is invalid"));
+        }
+        // Scaling before normalization keeps length calculations finite at deep scales.
+        Ok((normal / magnitude).normalize().as_vec3())
     }
 
     pub(super) fn preserve_winding(&self, indices: &mut [u32]) {

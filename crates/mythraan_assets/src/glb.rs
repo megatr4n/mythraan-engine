@@ -16,7 +16,7 @@ use node::NodeTransform;
 pub(crate) const MAX_GLB_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MESH_BYTES: usize = 64 * 1024 * 1024;
 
-/// A static vertex with the source root node's transform applied.
+/// A static vertex with the source node's scene transform applied.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StaticVertex {
     /// Right-handed, Y-up position in metres.
@@ -331,7 +331,7 @@ fn decode_primitive(
         bounds.max = bounds.max.max(p);
         vertices.push(StaticVertex {
             position: p.to_array(),
-            normal: transform.normal(n).to_array(),
+            normal: transform.normal(n)?.to_array(),
             uv,
         });
     }

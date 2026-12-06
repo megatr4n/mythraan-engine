@@ -6,7 +6,7 @@ use super::{GlbError, MeshBudget, NodeTransform, StaticMesh, decode_primitive, p
 /// Baked static geometry from one glTF scene.
 #[derive(Debug, PartialEq)]
 pub struct StaticModel {
-    /// Parts in scene root order, then source primitive order within each node.
+    /// Parts in depth-first scene order, then source primitive order at each node.
     pub parts: Vec<StaticPart>,
     /// Bounds around all the baked parts.
     pub bounds: Aabb,
@@ -35,16 +35,44 @@ pub struct StaticPart {
 pub fn decode_static_model_glb(bytes: &[u8]) -> Result<StaticModel, GlbError> {
     let (document, data) = parse_glb(bytes, None)?;
     let scene = select_scene(&document)?;
+    let source = document.as_json();
+    let roots = &source
+        .scenes
+        .get(scene.index())
+        .ok_or_else(|| GlbError::Document("invalid scene index".into()))?
+        .nodes;
     let mut budget = MeshBudget::default();
     let mut parts = Vec::new();
     let mut visited = vec![false; document.nodes().len()];
-    for node in scene.nodes() {
-        mark_visited(&mut visited, node.index())?;
-        if node.children().len() != 0 || node.skin().is_some() {
-            return Err(GlbError::Unsupported("expected flat, unskinned nodes"));
+    let mut levels = vec![(roots.iter(), None::<NodeTransform>)];
+    while let Some((siblings, parent)) = levels.last_mut() {
+        let Some(id) = siblings.next() else {
+            levels.pop();
+            continue;
+        };
+        let index = id.value();
+        mark_visited(&mut visited, index)?;
+        let node = document
+            .nodes()
+            .nth(index)
+            .ok_or_else(|| GlbError::Document("invalid scene node index".into()))?;
+        if node.skin().is_some() {
+            return Err(GlbError::Unsupported("skinned nodes"));
         }
-        let transform = NodeTransform::prepare(node.transform())?;
+        let local = NodeTransform::prepare(node.transform())?;
+        let transform = match parent {
+            Some(parent) => parent.compose(local)?,
+            None => local,
+        };
         append_node_parts(&node, &transform, data, &mut budget, &mut parts)?;
+        if let Some(children) = source
+            .nodes
+            .get(index)
+            .and_then(|node| node.children.as_deref())
+            && !children.is_empty()
+        {
+            levels.push((children.iter(), Some(transform)));
+        }
     }
     let bounds = parts
         .iter()
