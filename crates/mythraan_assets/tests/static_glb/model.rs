@@ -171,3 +171,81 @@ fn keeps_normal_orthogonality_when_valid_local_transforms_compose_to_shear() {
             .abs_diff_eq((b - a).cross(c - a).normalize(), 1.0e-6)
     );
 }
+
+#[test]
+fn rejects_cycles_duplicate_roots_and_nodes_reached_twice() {
+    let (_, data) = fixture_parts();
+    for (scene, nodes) in [
+        (r#"{"nodes":[0,0]}"#, r#"{"mesh":0}"#),
+        (r#"{"nodes":[0]}"#, r#"{"children":[1,1]},{"mesh":0}"#),
+        (
+            r#"{"nodes":[0]}"#,
+            r#"{"children":[1]},{"children":[2]},{"mesh":0,"children":[1]}"#,
+        ),
+        (
+            r#"{"nodes":[0]}"#,
+            r#"{"children":[1,2]},{"children":[3]},{"children":[3]},{"mesh":0}"#,
+        ),
+    ] {
+        let json = scene_fixture(scene, nodes);
+        assert!(matches!(
+            decode_static_model_glb(&glb(&json, data)),
+            Err(GlbError::Document(message)) if message == "scene references a node more than once"
+        ));
+    }
+}
+
+#[test]
+fn rejects_a_scene_root_parented_by_a_node_outside_the_scene() {
+    let (_, data) = fixture_parts();
+    let json = scene_fixture(r#"{"nodes":[1]}"#, r#"{"children":[1]},{"mesh":0}"#);
+    assert!(matches!(
+        decode_static_model_glb(&glb(&json, data)),
+        Err(GlbError::Document(message)) if message == "scene lists a child as a root node"
+    ));
+}
+
+#[test]
+fn traverses_deep_hierarchies_without_recursive_stack_growth() {
+    let (_, data) = fixture_parts();
+    let depth = if cfg!(miri) { 16 } else { 2048 };
+    let nodes = (1..depth)
+        .map(|child| format!(r#"{{"children":[{child}],"translation":[1,0,0]}},"#))
+        .chain([r#"{"mesh":0}"#.to_owned()])
+        .collect::<String>();
+    let json = scene_fixture(r#"{"nodes":[0]}"#, &nodes);
+    let model = decode_static_model_glb(&glb(&json, data)).unwrap();
+    assert_eq!(model.parts.len(), 1);
+    assert_eq!(model.parts[0].node_index, depth - 1);
+    assert_eq!(
+        model.parts[0].geometry.vertices[0].position,
+        [depth as f32, 2.0, -3.0]
+    );
+}
+
+#[test]
+fn winding_depends_on_all_ancestor_reflections() {
+    let (_, data) = fixture_parts();
+    let json = scene_fixture(
+        r#"{"nodes":[0]}"#,
+        r#"{"children":[1],"scale":[-1,1,1]},
+           {"mesh":0,"children":[2],"scale":[1,1,-1]},
+           {"mesh":0,"scale":[1,-1,1]}"#,
+    );
+    let model = decode_static_model_glb(&glb(&json, data)).unwrap();
+    let [even, odd] = model.parts.as_slice() else {
+        panic!("expected two parts");
+    };
+    assert_eq!(even.geometry.indices, [0, 1, 2]);
+    assert_eq!(odd.geometry.indices, [0, 2, 1]);
+    for part in [even, odd] {
+        let mesh = &part.geometry;
+        let [a, b, c] = std::array::from_fn(|i| {
+            Vec3::from_array(mesh.vertices[mesh.indices[i] as usize].position)
+        });
+        assert!(
+            Vec3::from_array(mesh.vertices[0].normal)
+                .abs_diff_eq((b - a).cross(c - a).normalize(), 1.0e-6)
+        );
+    }
+}

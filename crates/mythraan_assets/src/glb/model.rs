@@ -44,6 +44,20 @@ pub fn decode_static_model_glb(bytes: &[u8]) -> Result<StaticModel, GlbError> {
     let mut budget = MeshBudget::default();
     let mut parts = Vec::new();
     let mut visited = vec![false; document.nodes().len()];
+    for id in roots {
+        mark_visited(&mut visited, id.value())?;
+    }
+    if source
+        .nodes
+        .iter()
+        .flat_map(|node| node.children.iter().flatten())
+        .any(|child| visited.get(child.value()).copied().unwrap_or(false))
+    {
+        return Err(GlbError::Document(
+            "scene lists a child as a root node".into(),
+        ));
+    }
+    visited.fill(false);
     let mut levels = vec![(roots.iter(), None::<NodeTransform>)];
     while let Some((siblings, parent)) = levels.last_mut() {
         let Some(id) = siblings.next() else {
