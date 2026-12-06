@@ -7,6 +7,7 @@ pub(super) struct NodeTransform {
     linear: DMat3,
     normal: DMat3,
     translation: DVec3,
+    reflected: bool,
 }
 
 impl NodeTransform {
@@ -42,14 +43,12 @@ impl NodeTransform {
         if !scale.is_finite() || scale.cmpeq(DVec3::ZERO).any() {
             return Err(GlbError::Geometry("node scale must be finite and nonzero"));
         }
-        if scale.min_element() < 0.0 {
-            return Err(GlbError::Unsupported("negative node scale"));
-        }
         let linear = DMat3::from_quat(rotation.normalize()) * DMat3::from_diagonal(scale);
         Ok(Self {
             linear,
             normal: linear.inverse().transpose(),
             translation: translation.as_dvec3(),
+            reflected: linear.determinant() < 0.0,
         })
     }
 
@@ -71,5 +70,13 @@ impl NodeTransform {
             return source;
         }
         (self.normal * source.as_dvec3()).normalize().as_vec3()
+    }
+
+    pub(super) fn preserve_winding(&self, indices: &mut [u32]) {
+        if self.reflected {
+            for [_, second, third] in indices.as_chunks_mut::<3>().0 {
+                std::mem::swap(second, third);
+            }
+        }
     }
 }

@@ -30,7 +30,7 @@ pub struct StaticVertex {
 pub struct StaticMesh {
     /// Vertices in source accessor order.
     pub vertices: Vec<StaticVertex>,
-    /// Triangle indices in source winding order.
+    /// Triangle indices with source winding preserved through node reflections.
     pub indices: Vec<u32>,
     /// Bounds computed from the decoded positions.
     pub bounds: Aabb,
@@ -310,7 +310,7 @@ fn decode_primitive(
             uv,
         });
     }
-    let indices: Vec<_> = reader
+    let mut indices: Vec<_> = reader
         .read_indices()
         .ok_or(GlbError::Geometry("unreadable indices"))?
         .into_u32()
@@ -324,6 +324,7 @@ fn decode_primitive(
             "triangle index outside the vertex range",
         ));
     }
+    transform.preserve_winding(&mut indices);
     Ok(StaticMesh {
         vertices,
         indices,

@@ -131,3 +131,41 @@ fn rejects_singular_trs_scale() {
         Err(GlbError::Geometry("node scale must be finite and nonzero"))
     ));
 }
+
+#[test]
+fn repairs_every_face_winding_only_for_an_odd_number_of_negative_axes() {
+    let (json, data) = fixture_parts();
+    let json = json
+        .replace("\"byteLength\":99", "\"byteLength\":102")
+        .replace(
+            "\"byteOffset\":96,\"byteLength\":3",
+            "\"byteOffset\":96,\"byteLength\":6",
+        )
+        .replace(
+            "\"componentType\":5121,\"count\":3",
+            "\"componentType\":5121,\"count\":6",
+        );
+    let mut data = data.to_vec();
+    data.extend([1, 2, 0]);
+    for (scale, expected, y) in [
+        (r#""scale":[2,3,-4]"#, [0, 2, 1, 1, 0, 2], 8.0),
+        (r#""scale":[2,-3,-4]"#, [0, 1, 2, 1, 2, 0], -8.0),
+    ] {
+        let mesh = decode_static_glb(&glb(&node_json(&json, scale), &data)).unwrap();
+        let normal = Vec3::new(0.0, y, 3.0).normalize();
+        assert_eq!(mesh.indices, expected);
+        for triangle in mesh.indices.chunks_exact(3) {
+            let [a, b, c] = std::array::from_fn(|i| {
+                Vec3::from_array(mesh.vertices[triangle[i] as usize].position)
+            });
+            let face = (b - a).cross(c - a).normalize();
+            assert!(face.abs_diff_eq(normal, 1.0e-6));
+            for &index in triangle {
+                assert!(
+                    Vec3::from_array(mesh.vertices[index as usize].normal)
+                        .abs_diff_eq(face, 1.0e-6)
+                );
+            }
+        }
+    }
+}
