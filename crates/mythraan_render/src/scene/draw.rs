@@ -17,8 +17,8 @@ use mythraan_math::{
 
 use super::shadow_resources::{LIGHT_BYTES, ShadowResources, ViewportPalette};
 use super::{
-    ExtractionStats, INSTANCE_BYTES, SceneExtraction, SceneResources,
-    gpu_data::{GLOBAL_BYTES, SceneGpu, make_group},
+    ExtractionStats, INSTANCE_BYTES, Mesh, MeshRef, SceneExtraction, SceneResources,
+    gpu_data::{GLOBAL_BYTES, GpuMesh, SceneGpu, make_group},
     graph::SceneGraph,
     scene_projection,
     upload::upload_range,
@@ -209,6 +209,51 @@ impl SceneRenderer {
             rebuilt: false,
             created: true,
         })
+    }
+
+    pub(crate) async fn register_mesh(
+        &mut self,
+        gpu: &mut Gpu,
+        mesh: Mesh,
+    ) -> Result<MeshRef, GpuError> {
+        gpu.check_resource_scope(&self.gpu_data.ownership)?;
+        let upload = GpuMesh::upload(gpu, &mesh).await?;
+        let reference = self.resources.insert_mesh(mesh);
+        let slot = reference.slot();
+        let meshes = &mut self.gpu_data.meshes;
+        if slot >= meshes.len() {
+            meshes.resize_with(slot + 1, || None);
+        }
+        if let Some(entry) = meshes.get_mut(slot) {
+            *entry = Some(upload);
+        }
+        if let Some((graph, table)) = self.graph.as_ref().zip(self.table.as_ref()) {
+            match SceneGraph::new(
+                gpu,
+                &self.gpu_data,
+                table.bytes as u64,
+                graph.size,
+                self.color,
+                graph.output,
+                self.gpu_data.shadow.as_ref(),
+            )
+            .await
+            {
+                Ok(replacement) => {
+                    self.graph = Some(replacement);
+                    self.rebuilt = true;
+                }
+                Err(error) => {
+                    if let Some(entry) = self.gpu_data.meshes.get_mut(slot) {
+                        *entry = None;
+                    }
+                    self.resources.remove_mesh(&reference);
+                    return Err(error);
+                }
+            }
+        }
+        self.created = true;
+        Ok(reference)
     }
 
     /// Enables a required 2048 × 2048 map at the given camera-space distance.

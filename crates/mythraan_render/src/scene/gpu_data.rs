@@ -192,3 +192,60 @@ pub(super) async fn make_group(
     )
     .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::{SceneOptions, SceneRenderer};
+    use mythraan_ecs::World;
+    use mythraan_math::{camera::Camera, glam::Vec3, transform::Transform};
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn registers_a_mesh_after_the_first_capture_and_keeps_the_old_graph_on_bad_upload() {
+        crate::golden::block_on(async {
+            let mut gpu = Gpu::open_headless().await.unwrap();
+            let extent = [48, 48];
+            let target = gpu.create_readback_target(extent).await.unwrap();
+            let mut resources = SceneResources::default();
+            let original = resources.insert_mesh(Mesh::unit_cube());
+            let material = resources.insert_material(super::super::Material {
+                base: [0.5, 0.5, 0.5, 1.0],
+            });
+            let mut scene = SceneRenderer::new(&mut gpu, resources, ColorFormat::Rgba8Srgb)
+                .await
+                .unwrap();
+            let mut world = World::new();
+            let entity = world.spawn().unwrap();
+            world.insert(entity, original).unwrap();
+            world.insert(entity, material).unwrap();
+            world.insert(entity, Transform::IDENTITY).unwrap();
+            world.propagate_transforms().unwrap();
+            let camera = Camera::looking_at(Vec3::splat(3.0), Vec3::ZERO, 1.0).unwrap();
+            let options = SceneOptions::default();
+            let (before, _) = scene
+                .capture(&mut gpu, &target, &world, extent, camera, options)
+                .await
+                .unwrap();
+
+            let mut invalid = Mesh::unit_cube();
+            invalid.indices = Box::new([]);
+            assert!(scene.register_mesh(&mut gpu, invalid).await.is_err());
+            let (after_rejection, _) = scene
+                .capture(&mut gpu, &target, &world, extent, camera, options)
+                .await
+                .unwrap();
+            assert_eq!(after_rejection, before);
+
+            let mut larger = Mesh::unit_cube();
+            larger.vertices = larger.vertices.repeat(2).into_boxed_slice();
+            let registered = scene.register_mesh(&mut gpu, larger).await.unwrap();
+            world.insert(entity, registered).unwrap();
+            let (after_registration, _) = scene
+                .capture(&mut gpu, &target, &world, extent, camera, options)
+                .await
+                .unwrap();
+            assert_eq!(after_registration, before);
+        });
+    }
+}

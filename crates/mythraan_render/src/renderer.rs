@@ -8,7 +8,9 @@ use mythraan_gpu::{
 use mythraan_ecs::World;
 use mythraan_math::camera::Camera;
 
-use crate::scene::{SceneFrameStats, SceneOptions, SceneRenderer, SceneResources, ShadowMap};
+use crate::scene::{
+    Mesh, MeshRef, SceneFrameStats, SceneOptions, SceneRenderer, SceneResources, ShadowMap,
+};
 
 use crate::{
     cube::{Cube, CubeMode},
@@ -295,6 +297,18 @@ impl<W: WindowHandle> Renderer<W> {
         let surface = self.surface.as_ref().ok_or(GpuError::UnconfiguredSurface)?;
         let format = self.gpu.surface_color_format(surface)?;
         SceneRenderer::new(&mut self.gpu, resources, format).await
+    }
+
+    /// Adds one mesh to an active scene and updates its render graph.
+    ///
+    /// # Errors
+    /// Returns an error if the upload or graph update fails. Other meshes remain usable.
+    pub async fn register_scene_mesh(
+        &mut self,
+        scene: &mut SceneRenderer,
+        mesh: Mesh,
+    ) -> Result<MeshRef, GpuError> {
+        scene.register_mesh(&mut self.gpu, mesh).await
     }
 
     /// Enables directional shadows for a grid. A required mode reports unavailable hardware.
