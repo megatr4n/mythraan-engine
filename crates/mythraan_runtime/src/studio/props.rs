@@ -24,6 +24,8 @@ use crate::{
 use super::{glb_preview::pack_for_studio, scene::block};
 
 mod document;
+#[cfg(test)]
+mod tests;
 
 pub(super) struct StudioProps {
     mesh: MeshRef,
