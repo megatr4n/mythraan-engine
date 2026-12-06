@@ -115,7 +115,7 @@ fn save_open_and_close_on_a_mounted_directory() {
         }
     };
     let mut files = SceneFiles {
-        mount: Some(DirVfs::new(&output.0).unwrap()),
+        mount: Some(Arc::new(DirVfs::new(&output.0).unwrap())),
         ..Default::default()
     };
     let dirty = true;

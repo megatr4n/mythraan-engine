@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{error::Error, io, path::Path, sync::Arc};
 
 use mythraan_app::{App, Plugin};
 use mythraan_core::vfs::DirVfs;
@@ -42,7 +42,7 @@ pub fn run_with_scene_directory(
         .ok_or_else(|| {
             std::io::Error::other("register EditorPlugin before launching the studio")
         })??;
-    panels.files.mount = Some(mount);
+    panels.files.mount = Some(Arc::new(mount));
     run_studio(Host {
         panels,
         modifiers: StudioModifiers::default(),
@@ -89,6 +89,31 @@ impl StudioOverlay for Host {
 
     fn take_scene_request(&mut self) -> Option<StudioSceneRequest> {
         self.panels.files.take_request()
+    }
+
+    fn take_glb_import(&mut self) -> Option<(Arc<DirVfs>, String)> {
+        self.panels.files.import.take()
+    }
+
+    fn glb_import_finished(&mut self, world: &mut World, result: Result<Entity, Box<dyn Error>>) {
+        let selected = result.and_then(|entity| {
+            let edit = SceneEdit::added(world, entity)
+                .ok_or_else(|| io::Error::other("could not capture imported placement"));
+            if let Err(error) = edit.and_then(|edit| {
+                self.panels
+                    .history
+                    .record_applied(world, edit)
+                    .map_err(io::Error::other)
+            }) {
+                world.despawn(entity);
+                return Err(error.into());
+            }
+            Ok(entity)
+        });
+        match selected {
+            Ok(entity) => self.panels.select(entity),
+            Err(error) => self.panels.files.show_error(format!("GLB import: {error}")),
+        }
     }
 
     fn scene_request_finished(&mut self, result: Result<StudioSceneResponse, StudioSceneError>) {

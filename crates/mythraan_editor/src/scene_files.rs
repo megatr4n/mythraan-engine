@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use mythraan_core::vfs::DirVfs;
 use mythraan_runtime::{StudioSceneError, StudioSceneRequest, StudioSceneResponse};
 use mythraan_scene::SceneDocument;
@@ -9,6 +11,7 @@ enum Leave {
 
 enum Dialog {
     Open,
+    ImportGlb,
     Save(Option<Leave>),
     Unsaved(Leave),
     Error(String),
@@ -30,7 +33,8 @@ enum Choice {
 
 #[derive(Default)]
 pub(crate) struct SceneFiles {
-    pub(crate) mount: Option<DirVfs>,
+    pub(crate) mount: Option<Arc<DirVfs>>,
+    pub(crate) import: Option<(Arc<DirVfs>, String)>,
     pub(crate) close_requested: bool,
     pub(crate) close: bool,
     path: Option<String>,
@@ -42,7 +46,7 @@ pub(crate) struct SceneFiles {
 
 impl SceneFiles {
     pub(crate) fn busy(&self) -> bool {
-        self.dialog.is_some() || self.pending.is_some()
+        self.dialog.is_some() || self.pending.is_some() || self.import.is_some()
     }
 
     pub(crate) fn menu(&mut self, ui: &mut egui::Ui, allow: bool) {
@@ -50,6 +54,10 @@ impl SceneFiles {
             ui.menu_button("File", |ui| {
                 if ui.button("Open Scene…").clicked() {
                     self.ask_path(Dialog::Open);
+                    ui.close();
+                }
+                if ui.button("Import GLB…").clicked() {
+                    self.ask_path(Dialog::ImportGlb);
                     ui.close();
                 }
                 if ui.button("Save Scene").clicked() {
@@ -78,14 +86,26 @@ impl SceneFiles {
         };
         let modal =
             egui::Modal::new(egui::Id::unique("scene files")).show(ctx, |ui| match &dialog {
-                Dialog::Open | Dialog::Save(_) => {
-                    let action = if matches!(dialog, Dialog::Open) {
-                        "Open"
-                    } else {
-                        "Save"
+                Dialog::Open | Dialog::Save(_) | Dialog::ImportGlb => {
+                    let (action, title, prompt) = match dialog {
+                        Dialog::Open => (
+                            "Open",
+                            "Open Scene",
+                            "Enter a .scene.ron path relative to the scene directory.",
+                        ),
+                        Dialog::Save(_) => (
+                            "Save",
+                            "Save Scene",
+                            "Enter a .scene.ron path relative to the scene directory.",
+                        ),
+                        _ => (
+                            "Import",
+                            "Import GLB",
+                            "Enter a .glb path relative to the scene directory.",
+                        ),
                     };
-                    ui.heading(format!("{action} Scene"));
-                    ui.label("Enter a .scene.ron path relative to the scene directory.");
+                    ui.heading(title);
+                    ui.label(prompt);
                     let entry = ui.text_edit_singleline(&mut self.filename);
                     if std::mem::take(&mut self.focus_filename) {
                         entry.request_focus();
@@ -148,6 +168,13 @@ impl SceneFiles {
             (Dialog::Save(then), Choice::Confirm) => {
                 self.queue_save(self.filename.trim().to_owned(), then)
             }
+            (Dialog::ImportGlb, Choice::Confirm) => {
+                if let Some(mount) = &self.mount {
+                    self.import = Some((Arc::clone(mount), self.filename.trim().to_owned()));
+                } else {
+                    self.show_error("The scene directory is unavailable.".to_owned());
+                }
+            }
             (Dialog::Unsaved(leave), Choice::Save) => self.save(Some(leave)),
             (Dialog::Unsaved(leave), Choice::Discard) => self.proceed(leave),
             _ => {}
@@ -155,7 +182,11 @@ impl SceneFiles {
     }
 
     fn ask_path(&mut self, dialog: Dialog) {
-        self.filename = self.path.clone().unwrap_or_default();
+        self.filename = if matches!(dialog, Dialog::ImportGlb) {
+            String::new()
+        } else {
+            self.path.clone().unwrap_or_default()
+        };
         self.focus_filename = true;
         self.dialog = Some(dialog);
     }
@@ -238,6 +269,11 @@ impl SceneFiles {
                     Err(error) => self.dialog = Some(Dialog::Error(error)),
                 }
             }
+            (Err(StudioSceneError::UnknownMesh { .. }), Operation::Save(path, _)) => {
+                self.show_error(format!(
+                    "{path}: saving a scene with imported models is not supported yet."
+                ));
+            }
             (Err(error), Operation::Open(path) | Operation::Save(path, _)) => {
                 self.dialog = Some(Dialog::Error(format!("{path}: {error}")));
             }
@@ -248,8 +284,12 @@ impl SceneFiles {
 
     fn mounted(&self) -> Result<&DirVfs, String> {
         self.mount
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| "The scene directory is unavailable.".to_owned())
+    }
+
+    pub(crate) fn show_error(&mut self, error: String) {
+        self.dialog = Some(Dialog::Error(error));
     }
 }
 
