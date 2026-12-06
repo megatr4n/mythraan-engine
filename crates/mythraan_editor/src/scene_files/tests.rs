@@ -6,6 +6,27 @@ fn decide(files: &mut SceneFiles, choice: Choice, dirty: bool) {
 }
 
 #[test]
+fn glb_dialog_queues_a_relative_path_on_the_same_mount_without_leaving_the_scene() {
+    let mount = Arc::new(DirVfs::new(".").unwrap());
+    let mut files = SceneFiles {
+        mount: Some(Arc::clone(&mount)),
+        path: Some("active.scene.ron".to_owned()),
+        ..Default::default()
+    };
+    files.ask_path(Dialog::ImportGlb);
+    assert!(files.filename.is_empty());
+    files.filename = "  models/asset.GLB  ".to_owned();
+    decide(&mut files, Choice::Confirm, true);
+    assert!(files.busy());
+    let (queued, path) = files.import.take().unwrap();
+    assert!(Arc::ptr_eq(&queued, &mount));
+    assert_eq!(path, "models/asset.GLB");
+    assert_eq!(files.path.as_deref(), Some("active.scene.ron"));
+    assert!(files.take_request().is_none());
+    assert!(!files.busy());
+}
+
+#[test]
 fn decision_cancel_then_discard_dirty_close() {
     let mut files = SceneFiles::default();
     files.handle_close(true);

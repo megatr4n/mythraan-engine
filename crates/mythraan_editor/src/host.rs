@@ -420,6 +420,37 @@ mod tests {
     }
 
     #[test]
+    fn import_completion_reports_failures_and_records_one_undoable_placement() {
+        let mut host = Host {
+            panels: EditorPanels::new().unwrap(),
+            modifiers: StudioModifiers::default(),
+            view: None,
+            primary_down: false,
+        };
+        let (mut world, _resources) =
+            studio_world_from_document(&studio_fixture(Transform::IDENTITY)).unwrap();
+        let original = world.query::<&Transform>().next().unwrap().0;
+        host.glb_import_finished(&mut world, Err(io::Error::other("missing GLB").into()));
+        assert!(host.panels.files.busy());
+        assert!(!host.panels.history.is_dirty());
+        assert!(world.is_alive(original));
+
+        let partial = world.spawn().unwrap();
+        host.glb_import_finished(&mut world, Ok(partial));
+        assert!(!world.is_alive(partial));
+        assert!(!host.panels.history.can_undo());
+
+        host.glb_import_finished(&mut world, Ok(original));
+        assert!(host.panels.history.is_dirty());
+        assert!(host.panels.history.undo(&mut world).unwrap());
+        assert!(!host.panels.history.can_undo());
+        assert!(!world.is_alive(original));
+        assert!(host.panels.history.redo(&mut world).unwrap());
+        let restored = world.query::<&Transform>().next().unwrap().0;
+        assert_ne!(restored, original);
+    }
+
+    #[test]
     fn live_history_shortcuts_refresh_outliner_and_reach_the_saved_revision() {
         let mut host = Host {
             panels: EditorPanels::new().unwrap(),
