@@ -34,12 +34,12 @@ pub struct StaticPart {
 /// primitives, or data above 16 MiB of source or 64 MiB of decoded geometry.
 pub fn decode_static_model_glb(bytes: &[u8]) -> Result<StaticModel, GlbError> {
     let (document, data) = parse_glb(bytes, None)?;
-    bake_scene(&document, data, &mut MeshBudget::default())
+    bake_scene(&document, &[data], &mut MeshBudget::default())
 }
 
-fn bake_scene(
+pub(super) fn bake_scene(
     document: &Document,
-    data: &[u8],
+    buffers: &[impl AsRef<[u8]>],
     budget: &mut MeshBudget,
 ) -> Result<StaticModel, GlbError> {
     let scene = select_scene(document)?;
@@ -85,7 +85,7 @@ fn bake_scene(
             Some(parent) => parent.compose(local)?,
             None => local,
         };
-        append_node_parts(&node, &transform, data, budget, &mut parts)?;
+        append_node_parts(&node, &transform, buffers, budget, &mut parts)?;
         if let Some(children) = source
             .nodes
             .get(index)
@@ -128,7 +128,7 @@ fn mark_visited(visited: &mut [bool], index: usize) -> Result<(), GlbError> {
 fn append_node_parts(
     node: &Node<'_>,
     transform: &NodeTransform,
-    data: &[u8],
+    buffers: &[impl AsRef<[u8]>],
     budget: &mut MeshBudget,
     parts: &mut Vec<StaticPart>,
 ) -> Result<(), GlbError> {
@@ -137,7 +137,7 @@ fn append_node_parts(
     };
     for primitive in mesh.primitives() {
         let primitive_index = primitive.index();
-        let geometry = decode_primitive(primitive, data, transform, budget)?;
+        let geometry = decode_primitive(primitive, buffers, transform, budget)?;
         parts.push(StaticPart {
             node_index: node.index(),
             mesh_index: mesh.index(),
@@ -174,12 +174,13 @@ mod tests {
         assert!(matches!(
             bake_scene(
                 &document,
-                bin,
+                &[bin],
                 &mut MeshBudget::with_remaining(required - 1)
             ),
             Err(GlbError::TooLarge(_, "decoded mesh"))
         ));
-        let model = bake_scene(&document, bin, &mut MeshBudget::with_remaining(required)).unwrap();
+        let model =
+            bake_scene(&document, &[bin], &mut MeshBudget::with_remaining(required)).unwrap();
         assert_eq!(model.parts.len(), 2);
     }
 }

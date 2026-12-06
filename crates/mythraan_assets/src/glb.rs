@@ -74,7 +74,7 @@ pub enum GlbError {
 pub fn decode_static_glb(bytes: &[u8]) -> Result<StaticMesh, GlbError> {
     let (document, data) = parse_glb(bytes, Some(check_single_shape))?;
     let (primitive, transform) = only_primitive(&document)?;
-    decode_primitive(primitive, data, &transform, &mut MeshBudget::default())
+    decode_primitive(primitive, &[data], &transform, &mut MeshBudget::default())
 }
 
 type ShapeCheck = fn(&json::Root) -> Result<(), GlbError>;
@@ -99,19 +99,23 @@ fn parse_glb(bytes: &[u8], check_shape: Option<ShapeCheck>) -> Result<(Document,
         .ok_or(GlbError::Geometry(
             "BIN length disagrees with buffer.byteLength",
         ))?;
-    for view in document.views() {
-        if view.length() == 0
-            || data
-                .get(view.offset()..)
-                .and_then(|tail| tail.get(..view.length()))
-                .is_none()
-        {
-            return Err(GlbError::Geometry(
-                "buffer view outside the embedded buffer",
-            ));
-        }
+    if !buffer_views_fit(&document, &[data]) {
+        return Err(GlbError::Geometry(
+            "buffer view outside the embedded buffer",
+        ));
     }
     Ok((document, data))
+}
+
+fn buffer_views_fit(document: &Document, buffers: &[impl AsRef<[u8]>]) -> bool {
+    document.views().all(|view| {
+        view.length() != 0
+            && buffers
+                .get(view.buffer().index())
+                .and_then(|buffer| buffer.as_ref().get(view.offset()..))
+                .and_then(|tail| tail.get(..view.length()))
+                .is_some()
+    })
 }
 
 fn split_glb(bytes: &[u8]) -> Result<(&[u8], &[u8]), GlbError> {
@@ -239,7 +243,7 @@ fn only_primitive(document: &Document) -> Result<(Primitive<'_>, NodeTransform),
 
 fn decode_primitive(
     primitive: Primitive<'_>,
-    data: &[u8],
+    buffers: &[impl AsRef<[u8]>],
     transform: &NodeTransform,
     budget: &mut MeshBudget,
 ) -> Result<StaticMesh, GlbError> {
@@ -283,7 +287,7 @@ fn decode_primitive(
 
     budget.reserve(vertex_count, index.count())?;
 
-    let reader = primitive.reader(|_| Some(data));
+    let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(AsRef::as_ref));
     let mut positions = reader
         .read_positions()
         .ok_or(GlbError::Geometry("unreadable POSITION"))?;
