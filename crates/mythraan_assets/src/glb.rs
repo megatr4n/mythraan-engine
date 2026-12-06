@@ -71,15 +71,14 @@ pub enum GlbError {
 /// Returns an error for malformed data, unsupported geometry, or data above the
 /// 16 MiB source or 64 MiB decoded mesh budget.
 pub fn decode_static_glb(bytes: &[u8]) -> Result<StaticMesh, GlbError> {
-    let (document, data) = parse_glb(bytes, check_single_shape)?;
+    let (document, data) = parse_glb(bytes, Some(check_single_shape))?;
     let (primitive, transform) = only_primitive(&document)?;
     decode_primitive(primitive, data, &transform, &mut MeshBudget::default())
 }
 
-fn parse_glb(
-    bytes: &[u8],
-    check_shape: fn(&json::Root) -> Result<(), GlbError>,
-) -> Result<(Document, &[u8]), GlbError> {
+type ShapeCheck = fn(&json::Root) -> Result<(), GlbError>;
+
+fn parse_glb(bytes: &[u8], check_shape: Option<ShapeCheck>) -> Result<(Document, &[u8]), GlbError> {
     if bytes.len() > MAX_GLB_BYTES {
         return Err(GlbError::TooLarge(MAX_GLB_BYTES, "source"));
     }
@@ -145,10 +144,7 @@ fn chunk<'a>(data: &'a [u8], tag: &[u8; 4]) -> Result<(&'a [u8], &'a [u8]), GlbE
         .ok_or(GlbError::Container("truncated chunk"))
 }
 
-fn check_document(
-    root: &json::Root,
-    check_shape: fn(&json::Root) -> Result<(), GlbError>,
-) -> Result<(), GlbError> {
+fn check_document(root: &json::Root, check_shape: Option<ShapeCheck>) -> Result<(), GlbError> {
     if root.asset.version != "2.0"
         || root
             .asset
@@ -164,7 +160,9 @@ fn check_document(
     if !matches!(root.buffers.as_slice(), [buffer] if buffer.uri.is_none()) {
         return Err(GlbError::Unsupported("one embedded buffer is required"));
     }
-    check_shape(root)?;
+    if let Some(check) = check_shape {
+        check(root)?;
+    }
     if root.nodes.iter().any(|node| {
         node.matrix.is_some()
             && (node.translation.is_some() || node.rotation.is_some() || node.scale.is_some())
