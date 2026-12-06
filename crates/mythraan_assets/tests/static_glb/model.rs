@@ -240,3 +240,26 @@ fn winding_depends_on_all_ancestor_reflections() {
         );
     }
 }
+
+#[test]
+fn identifies_distinct_source_meshes_even_when_node_order_is_reversed() {
+    let (_, data) = fixture_parts();
+    let json = scene_fixture(r#"{"nodes":[1,0]}"#, r#"{"mesh":0},{"mesh":1}"#).replace(
+        "\"indices\":3}]}]",
+        "\"indices\":3}]},{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1},\"indices\":3}]}]",
+    );
+    let model = decode_static_model_glb(&glb(&json, data)).unwrap();
+    let [first, second] = model.parts.as_slice() else {
+        panic!("expected one part per mesh");
+    };
+    assert_eq!(
+        (first.node_index, first.mesh_index, first.primitive_index),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        (second.node_index, second.mesh_index, second.primitive_index),
+        (0, 0, 0)
+    );
+    assert_eq!(first.geometry.vertices[1].uv, [0.0; 2]);
+    assert_eq!(second.geometry.vertices[1].uv, [0.0, 1.0]);
+}
