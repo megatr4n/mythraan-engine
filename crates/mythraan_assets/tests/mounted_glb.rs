@@ -7,8 +7,8 @@ use std::{
 };
 
 use mythraan_assets::{
-    AssetImport, AssetMetadata, GlbError, GlbLoadError, GlbMetadataError, decode_static_glb,
-    import_glb_asset, load_glb_metadata, load_static_glb, load_static_model_glb,
+    AssetImport, AssetMetadata, AssetMetadataError, GlbError, GlbLoadError, GlbMetadataError,
+    decode_static_glb, import_glb_asset, load_glb_metadata, load_static_glb, load_static_model_glb,
 };
 use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
 use mythraan_math::{aabb::Aabb, glam::Vec3};
@@ -78,6 +78,52 @@ fn assigns_an_id_only_on_first_import() {
     let reimported = import_glb_asset(&mount, PATH, AssetId::from_bytes([2; 16])).unwrap();
     assert_eq!(reimported.metadata, first.metadata);
     assert_eq!(fs::read(directory.0.join(SIDECAR)).unwrap(), sidecar);
+}
+
+#[test]
+fn an_invalid_source_cannot_create_a_sidecar() {
+    let directory = TestDirectory::new();
+    let mount = DirVfs::new(&directory.0).unwrap();
+    assert!(matches!(
+        import_glb_asset(&mount, PATH, ASSET_ID),
+        Err(GlbMetadataError::Source(GlbLoadError::Read { source, .. }))
+            if source.kind() == io::ErrorKind::NotFound
+    ));
+    fs::write(directory.0.join(PATH), &FIXTURE[..12]).unwrap();
+    assert!(matches!(
+        import_glb_asset(&mount, PATH, ASSET_ID),
+        Err(GlbMetadataError::Source(GlbLoadError::Decode { .. }))
+    ));
+    assert!(!directory.0.join(SIDECAR).exists());
+}
+
+#[test]
+fn reimport_preserves_an_existing_invalid_or_future_sidecar() {
+    let directory = TestDirectory::new();
+    let mount = DirVfs::new(&directory.0).unwrap();
+    fs::write(directory.0.join(PATH), FIXTURE).unwrap();
+    let sidecar = directory.0.join(SIDECAR);
+    let invalid = b"this is not metadata";
+    fs::write(&sidecar, invalid).unwrap();
+    assert!(matches!(
+        import_glb_asset(&mount, PATH, ASSET_ID),
+        Err(GlbMetadataError::Decode {
+            source: AssetMetadataError::Parse(_),
+            ..
+        })
+    ));
+    assert_eq!(fs::read(&sidecar).unwrap(), invalid);
+
+    let future = b"(format_version: 2, data: ())";
+    fs::write(&sidecar, future).unwrap();
+    assert!(matches!(
+        import_glb_asset(&mount, PATH, ASSET_ID),
+        Err(GlbMetadataError::Decode {
+            source: AssetMetadataError::UnsupportedVersion(2),
+            ..
+        })
+    ));
+    assert_eq!(fs::read(&sidecar).unwrap(), future);
 }
 
 #[test]
