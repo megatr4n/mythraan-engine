@@ -1,18 +1,7 @@
 use mythraan_assets::{GlbError, decode_static_glb};
 use mythraan_math::glam::Vec3;
 
-use super::{FIXTURE, fixture_parts, glb};
-
-fn node_json(json: &str, fields: &str) -> String {
-    let original = "\"nodes\":[{\"mesh\":0}]";
-    assert!(json.contains(original));
-    json.replace(original, &format!("\"nodes\":[{{\"mesh\":0,{fields}}}]"))
-}
-
-fn with_node(fields: &str) -> Vec<u8> {
-    let (json, data) = fixture_parts();
-    glb(&node_json(json, fields), data)
-}
+use crate::support::{FIXTURE, fixture_parts, glb, node_json, with_node};
 
 #[test]
 fn translation_moves_vertices_and_bounds_and_preserves_normals_and_uvs() {

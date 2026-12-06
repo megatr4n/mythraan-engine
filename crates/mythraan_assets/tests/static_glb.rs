@@ -3,35 +3,11 @@
 use mythraan_assets::{GlbError, StaticVertex, decode_static_glb};
 use mythraan_math::{aabb::Aabb, glam::Vec3};
 
+mod support;
 #[path = "static_glb/transforms.rs"]
 mod transforms;
 
-const FIXTURE: &[u8] = include_bytes!("data/asymmetric.glb");
-
-fn fixture_parts() -> (&'static str, &'static [u8]) {
-    let json_len = u32::from_le_bytes(FIXTURE[12..16].try_into().unwrap()) as usize;
-    let binary_header = 20 + json_len;
-    (
-        std::str::from_utf8(&FIXTURE[20..binary_header])
-            .unwrap()
-            .trim_end(),
-        &FIXTURE[binary_header + 8..][..99],
-    )
-}
-
-fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
-    let mut bytes = b"glTF\x02\0\0\0\0\0\0\0".to_vec();
-    for (tag, data, padding) in [(b"JSON", json.as_bytes(), b' '), (b"BIN\0", bin, 0)] {
-        let padded = data.len().next_multiple_of(4);
-        bytes.extend(u32::try_from(padded).unwrap().to_le_bytes());
-        bytes.extend(tag);
-        bytes.extend(data);
-        bytes.resize(bytes.len() + padded - data.len(), padding);
-    }
-    let length = u32::try_from(bytes.len()).unwrap();
-    bytes[8..12].copy_from_slice(&length.to_le_bytes());
-    bytes
-}
+use support::{FIXTURE, fixture_parts, glb};
 
 #[test]
 fn decodes_asymmetric_geometry_in_its_source_coordinates() {

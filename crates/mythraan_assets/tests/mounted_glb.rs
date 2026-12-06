@@ -8,8 +8,12 @@ use std::{
 
 use mythraan_assets::{GlbError, GlbLoadError, decode_static_glb, load_static_glb};
 use mythraan_core::vfs::DirVfs;
+use mythraan_math::{aabb::Aabb, glam::Vec3};
 
-const FIXTURE: &[u8] = include_bytes!("data/asymmetric.glb");
+mod support;
+
+use support::{FIXTURE, with_node};
+
 const PATH: &str = "model.glb";
 
 struct TestDirectory(PathBuf);
@@ -74,4 +78,22 @@ fn reports_size_and_decode_errors_with_the_virtual_path() {
         load_static_glb(&mount, PATH),
         Err(GlbLoadError::Decode { path, source: GlbError::Container(_) }) if path == PATH
     ));
+}
+
+#[test]
+fn mounts_a_translated_and_reflected_model() {
+    let directory = TestDirectory::new();
+    let bytes = with_node(r#""translation":[3,-2,1],"scale":[-2,1,1]"#);
+    fs::write(directory.0.join(PATH), bytes).unwrap();
+    let mount = DirVfs::new(&directory.0).unwrap();
+    let mesh = load_static_glb(&mount, PATH).unwrap();
+    assert_eq!(mesh.indices, [0, 2, 1]);
+    assert_eq!(mesh.vertices[0].position, [1.0, 0.0, -2.0]);
+    assert_eq!(
+        mesh.bounds,
+        Aabb {
+            min: Vec3::new(-7.0, 0.0, -2.0),
+            max: Vec3::new(1.0, 1.0, 0.0)
+        },
+    );
 }
