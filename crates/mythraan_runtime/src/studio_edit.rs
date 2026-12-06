@@ -15,6 +15,14 @@ pub(crate) struct ImportedStudioMesh {
     pub(crate) bounds: Aabb,
 }
 
+/// Returns the local bounds of an imported studio prop.
+#[must_use]
+pub fn studio_imported_bounds(world: &World, entity: Entity) -> Option<Aabb> {
+    world
+        .get::<ImportedStudioMesh>(entity)
+        .map(|mesh| mesh.bounds)
+}
+
 /// Stable identifier within one authored studio scene.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StudioId {

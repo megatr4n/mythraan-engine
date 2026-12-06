@@ -348,8 +348,8 @@ impl EditorPanels {
             if let Some(ViewportInput { view, .. }) = presented {
                 let painter = ui.painter().with_clip_rect(viewport);
                 let scale = ui.ctx().pixels_per_point();
-                if let Some(model) = self.selected.and_then(|entity| {
-                    if world.parent(entity).is_none() {
+                if let Some((entity, model)) = self.selected.and_then(|entity| {
+                    let model = if world.parent(entity).is_none() {
                         world
                             .get::<Transform>(entity)
                             .map(|transform| transform.to_matrix())
@@ -357,9 +357,10 @@ impl EditorPanels {
                         world
                             .get::<GlobalTransform>(entity)
                             .map(|transform| transform.0)
-                    }
+                    };
+                    model.map(|model| (entity, model))
                 }) {
-                    for edge in picking::outline(view, model) {
+                    for edge in picking::outline(view, model, picking::bounds(world, entity)) {
                         painter.line_segment(
                             edge.map(|point| pos2(point.x / scale, point.y / scale)),
                             Stroke::new(1.25, ACCENT),

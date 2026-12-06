@@ -5,14 +5,18 @@ use mythraan_math::{
     ray::Ray,
     transform::{GlobalTransform, Transform},
 };
-use mythraan_runtime::StudioView;
+use mythraan_runtime::{StudioView, studio_imported_bounds};
 
 const CUBE: Aabb = Aabb {
     min: Vec3::splat(-0.5),
     max: Vec3::splat(0.5),
 };
 
-/// Resolves a click against the studio's named unit-cube props.
+pub(super) fn bounds(world: &World, entity: Entity) -> Aabb {
+    studio_imported_bounds(world, entity).unwrap_or(CUBE)
+}
+
+/// Resolves a click against the studio's named props.
 pub(super) fn pick(
     view: StudioView,
     pixel: Vec2,
@@ -55,7 +59,7 @@ pub(super) fn pick(
         .filter_map(|&(entity, _)| {
             world.get::<Transform>(entity)?;
             let model = *world.get::<GlobalTransform>(entity)?;
-            let distance = prop_hit(ray, model)?;
+            let distance = prop_hit(ray, model, bounds(world, entity))?;
             (distance < visible_until).then_some((distance, entity))
         })
         .min_by(|(a, first), (b, second)| {
@@ -66,18 +70,18 @@ pub(super) fn pick(
         .map(|(_, entity)| entity)
 }
 
-fn prop_hit(ray: Ray, model: GlobalTransform) -> Option<f32> {
+fn prop_hit(ray: Ray, model: GlobalTransform, bounds: Aabb) -> Option<f32> {
     let inverse = model.inverse()?.0;
     let local = Ray {
         origin: inverse.transform_point3(ray.origin),
         direction: inverse.transform_vector3(ray.direction),
     };
-    let entry = local.intersects_aabb(&CUBE)?;
+    let entry = local.intersects_aabb(&bounds)?;
     if entry > 0.0 {
         return Some(entry);
     }
     // When the near plane cuts the box, the visible surface is the exit face.
-    let far_face = Vec3::select(local.direction.cmpge(Vec3::ZERO), CUBE.max, CUBE.min);
+    let far_face = Vec3::select(local.direction.cmpge(Vec3::ZERO), bounds.max, bounds.min);
     let exit_times = (far_face - local.origin) / local.direction;
     let exit = Vec3::select(
         local.direction.cmpeq(Vec3::ZERO),
@@ -89,11 +93,21 @@ fn prop_hit(ray: Ray, model: GlobalTransform) -> Option<f32> {
 }
 
 /// Projects the box edges, clipping in homogeneous space before dividing by W.
-pub(super) fn outline(view: StudioView, model: Mat4) -> impl Iterator<Item = [Vec2; 2]> {
+pub(super) fn outline(
+    view: StudioView,
+    model: Mat4,
+    bounds: Aabb,
+) -> impl Iterator<Item = [Vec2; 2]> {
     let transform = view.projection * view.camera.view() * model;
     let corners: [Vec4; 8] = std::array::from_fn(|index| {
-        let side = |axis: usize| if index & (1 << axis) == 0 { -0.5 } else { 0.5 };
-        transform * Vec4::new(side(0), side(1), side(2), 1.0)
+        let side = |bit, min, max| if index & bit == 0 { min } else { max };
+        transform
+            * Vec4::new(
+                side(1, bounds.min.x, bounds.max.x),
+                side(2, bounds.min.y, bounds.max.y),
+                side(4, bounds.min.z, bounds.max.z),
+                1.0,
+            )
     });
     let size = Vec2::from_array(view.viewport.size.map(|value| value as f32));
     let origin = Vec2::from_array(view.viewport.origin.map(|value| value as f32));
@@ -233,16 +247,40 @@ mod tests {
     fn box_edges_are_clipped_before_projection() {
         let view = view(Vec3::ZERO, Vec3::NEG_Z);
         assert_eq!(
-            outline(view, Mat4::from_translation(Vec3::NEG_Z * 3.0)).count(),
+            outline(view, Mat4::from_translation(Vec3::NEG_Z * 3.0), CUBE).count(),
             12
         );
-        assert_eq!(outline(view, Mat4::from_translation(Vec3::Z)).count(), 0);
-        let cut: Vec<_> =
-            outline(view, Mat4::from_translation(Vec3::new(0.35, 0.0, -0.4))).collect();
+        assert_eq!(
+            outline(view, Mat4::from_translation(Vec3::Z), CUBE).count(),
+            0
+        );
+        let cut: Vec<_> = outline(
+            view,
+            Mat4::from_translation(Vec3::new(0.35, 0.0, -0.4)),
+            CUBE,
+        )
+        .collect();
         assert!(!cut.is_empty());
         for point in cut.into_iter().flatten() {
             assert!((100.999..=501.001).contains(&point.x), "{point:?}");
             assert!((52.999..=253.001).contains(&point.y), "{point:?}");
         }
+    }
+
+    #[test]
+    fn non_cube_bounds_can_be_picked_outside_the_builtin_cube() {
+        let ray = Ray {
+            origin: Vec3::new(2.0, 0.5, 3.0),
+            direction: Vec3::NEG_Z,
+        };
+        let wide_model = Aabb {
+            min: Vec3::new(-2.5, 0.0, -0.5),
+            max: Vec3::new(2.5, 1.0, 0.5),
+        };
+        assert_eq!(prop_hit(ray, GlobalTransform(Mat4::IDENTITY), CUBE), None);
+        assert_eq!(
+            prop_hit(ray, GlobalTransform(Mat4::IDENTITY), wide_model),
+            Some(2.5)
+        );
     }
 }
