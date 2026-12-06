@@ -81,6 +81,19 @@ fn assigns_an_id_only_on_first_import() {
 }
 
 #[test]
+fn reimport_updates_geometry_without_changing_the_asset_id() {
+    let directory = TestDirectory::new();
+    let mount = DirVfs::new(&directory.0).unwrap();
+    let source = directory.0.join(PATH);
+    fs::write(&source, FIXTURE).unwrap();
+    let before = import_glb_asset(&mount, PATH, ASSET_ID).unwrap();
+    fs::write(&source, with_node(r#""translation":[2,0,0]"#)).unwrap();
+    let after = import_glb_asset(&mount, PATH, AssetId::from_bytes([2; 16])).unwrap();
+    assert_ne!(after.model, before.model);
+    assert_eq!(after.metadata, before.metadata);
+}
+
+#[test]
 fn an_invalid_source_cannot_create_a_sidecar() {
     let directory = TestDirectory::new();
     let mount = DirVfs::new(&directory.0).unwrap();
