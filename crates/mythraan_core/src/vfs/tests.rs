@@ -71,7 +71,7 @@ fn atomic_write_creates_and_replaces_a_file() {
     let path = "scenes/main.ron";
 
     vfs.write_atomic(path, b"original scene").unwrap();
-    vfs.write_atomic_with(path, |file| {
+    vfs.write_atomic_with(path, Publish::Replace, |file| {
         file.write_all(b"new")?;
         assert_eq!(vfs.read(path)?, b"original scene");
         Ok(())
@@ -89,7 +89,7 @@ fn interrupted_atomic_write_keeps_the_old_file_and_removes_the_temporary() {
     vfs.write_atomic(path, b"original").unwrap();
 
     let error = vfs
-        .write_atomic_with(path, |file| {
+        .write_atomic_with(path, Publish::Replace, |file| {
             file.write_all(b"incomplete")?;
             Err(io::Error::other("injected write failure"))
         })
@@ -109,7 +109,7 @@ fn overlapping_saves_with_two_mounts_use_distinct_temporary_files() {
     let second = DirVfs::new(&root.0).unwrap();
 
     first
-        .write_atomic_with(path, |file| {
+        .write_atomic_with(path, Publish::Replace, |file| {
             file.write_all(b"first")?;
             second.write_atomic(path, b"second")?;
             assert_eq!(first.read(path)?, b"second");
@@ -127,7 +127,7 @@ fn rename_failure_removes_the_temporary_file() {
     let vfs = DirVfs::new(&root.0).unwrap();
     let path = "main.ron";
     let conflicting_directory = root.0.join(path);
-    let result = vfs.write_atomic_with(path, |file| {
+    let result = vfs.write_atomic_with(path, Publish::Replace, |file| {
         file.write_all(b"new scene")?;
         fs::create_dir(&conflicting_directory)
     });
@@ -148,6 +148,27 @@ fn atomic_write_rejects_parent_and_absolute_paths_and_directories() {
             io::ErrorKind::InvalidInput
         );
     }
+    assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+}
+
+#[test]
+fn atomic_creation_cannot_replace_a_concurrent_winner() {
+    let root = TestDir::new();
+    let first = DirVfs::new(&root.0).unwrap();
+    let second = DirVfs::new(&root.0).unwrap();
+    let path = "model.glb.meta";
+
+    let result = first.write_atomic_with(path, Publish::Create, |file| {
+        file.write_all(b"first candidate")?;
+        assert_eq!(
+            first.read(path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        second.write_new_atomic(path, b"winner")
+    });
+
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(first.read(path).unwrap(), b"winner");
     assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
 }
 

@@ -69,21 +69,35 @@ impl DirVfs {
     /// or a failed write, sync, or rename. Before publication, the old file remains
     /// intact and the temporary file is removed if the directory permits cleanup.
     pub fn write_atomic(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
-        self.write_atomic_with(path, |file| file.write_all(bytes))
+        self.write_atomic_with(path, Publish::Replace, |file| file.write_all(bytes))
+    }
+
+    /// Atomically publishes a new regular file under this root.
+    /// The destination directory must exist and support hard links. The new contents
+    /// are synced before publication. An existing destination is left intact.
+    ///
+    /// # Errors
+    /// Returns an I/O error for an invalid path, an existing destination, or a
+    /// failure to write, sync, or publish the file.
+    pub fn write_new_atomic(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        self.write_atomic_with(path, Publish::Create, |file| file.write_all(bytes))
     }
 
     fn write_atomic_with(
         &self,
         path: &str,
+        publish: Publish,
         write: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<()> {
         require_virtual_path(path)?;
         let (directory, name) = path.rsplit_once('/').unwrap_or((".", path));
         let directory = self.root.open_dir(directory)?;
-        match directory.symlink_metadata(name) {
-            Ok(metadata) => require_regular_file(metadata.is_file())?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        if matches!(publish, Publish::Replace) {
+            match directory.symlink_metadata(name) {
+                Ok(metadata) => require_regular_file(metadata.is_file())?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
 
         let (pending, file) = self.open_temporary(&directory, name)?;
@@ -92,7 +106,10 @@ impl DirVfs {
             write(&mut file)?;
             file.sync_all()?;
         }
-        pending.publish(name)
+        match publish {
+            Publish::Replace => pending.replace(name),
+            Publish::Create => pending.link(name),
+        }
     }
 
     fn open_temporary<'dir>(
@@ -136,6 +153,11 @@ impl DirVfs {
     }
 }
 
+enum Publish {
+    Replace,
+    Create,
+}
+
 struct PendingWrite<'dir> {
     directory: &'dir Dir,
     name: String,
@@ -143,11 +165,17 @@ struct PendingWrite<'dir> {
 }
 
 impl PendingWrite<'_> {
-    fn publish(mut self, destination: &str) -> io::Result<()> {
+    fn replace(mut self, destination: &str) -> io::Result<()> {
         self.directory
             .rename(&self.name, self.directory, destination)?;
         self.published = true;
         Ok(())
+    }
+
+    fn link(self, destination: &str) -> io::Result<()> {
+        // Drop unlinks the temporary name. The destination owns its own link on success.
+        self.directory
+            .hard_link(&self.name, self.directory, destination)
     }
 }
 
