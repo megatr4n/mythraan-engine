@@ -4,6 +4,7 @@
 
 mod glb;
 mod metadata;
+mod metadata_source;
 mod source;
 
 pub use glb::{
@@ -11,4 +12,5 @@ pub use glb::{
     decode_static_model_glb,
 };
 pub use metadata::{AssetImport, AssetMetadata, AssetMetadataError};
+pub use metadata_source::{GlbMetadataError, load_glb_metadata};
 pub use source::{GlbLoadError, load_static_glb, load_static_model_glb};

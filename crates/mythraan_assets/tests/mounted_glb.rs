@@ -7,7 +7,8 @@ use std::{
 };
 
 use mythraan_assets::{
-    GlbError, GlbLoadError, decode_static_glb, load_static_glb, load_static_model_glb,
+    AssetImport, AssetMetadata, GlbError, GlbLoadError, GlbMetadataError, decode_static_glb,
+    load_glb_metadata, load_static_glb, load_static_model_glb,
 };
 use mythraan_core::vfs::DirVfs;
 use mythraan_math::{aabb::Aabb, glam::Vec3};
@@ -17,6 +18,9 @@ mod support;
 use support::{FIXTURE, fixture_parts, glb, scene_fixture, with_node};
 
 const PATH: &str = "model.glb";
+const SIDECAR: &str = "model.glb.meta";
+const ASSET_ID: mythraan_core::asset_id::AssetId =
+    mythraan_core::asset_id::AssetId::from_bytes([1; 16]);
 
 struct TestDirectory(PathBuf);
 
@@ -42,6 +46,20 @@ impl Drop for TestDirectory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn reads_metadata_through_the_mount_without_loading_the_source() {
+    let directory = TestDirectory::new();
+    let mount = DirVfs::new(&directory.0).unwrap();
+    let expected = AssetMetadata::new(ASSET_ID, AssetImport::StaticGlb).unwrap();
+    fs::write(directory.0.join(SIDECAR), expected.to_ron().unwrap()).unwrap();
+    assert_eq!(load_glb_metadata(&mount, PATH).unwrap(), expected);
+    assert!(matches!(
+        load_glb_metadata(&mount, "other.glb"),
+        Err(GlbMetadataError::Read { path, source })
+            if path == "other.glb.meta" && source.kind() == io::ErrorKind::NotFound
+    ));
 }
 
 #[test]
