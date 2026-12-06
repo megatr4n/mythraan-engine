@@ -15,6 +15,8 @@ use mythraan_assets::{
 use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
 use mythraan_math::{aabb::Aabb, glam::Vec3};
 
+#[path = "mounted_glb/gltf.rs"]
+mod external_gltf;
 mod support;
 
 use support::{FIXTURE, fixture_parts, glb, scene_fixture, with_node};

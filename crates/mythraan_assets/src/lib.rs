@@ -8,8 +8,8 @@ mod metadata_source;
 mod source;
 
 pub use glb::{
-    GlbError, StaticMesh, StaticModel, StaticPart, StaticVertex, decode_static_glb,
-    decode_static_model_glb,
+    GlbError, GltfLoadError, StaticMesh, StaticModel, StaticPart, StaticVertex, decode_static_glb,
+    decode_static_model_glb, load_static_model_gltf,
 };
 pub use metadata::{AssetImport, AssetMetadata, AssetMetadataError};
 pub use metadata_source::{
