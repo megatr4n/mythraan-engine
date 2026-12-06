@@ -7,14 +7,15 @@ use gltf::{
 use mythraan_math::{aabb::Aabb, glam::Vec3};
 use thiserror::Error;
 
+mod budget;
 mod model;
 mod node;
 
+use budget::MeshBudget;
 pub use model::{StaticModel, StaticPart, decode_static_model_glb};
 use node::NodeTransform;
 
 pub(crate) const MAX_GLB_BYTES: usize = 16 * 1024 * 1024;
-const MAX_MESH_BYTES: usize = 64 * 1024 * 1024;
 
 /// A static vertex with the source node's scene transform applied.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -355,26 +356,6 @@ fn decode_primitive(
         indices,
         bounds,
     })
-}
-
-struct MeshBudget(usize);
-
-impl Default for MeshBudget {
-    fn default() -> Self {
-        Self(MAX_MESH_BYTES)
-    }
-}
-
-impl MeshBudget {
-    fn reserve(&mut self, vertex_count: usize, index_count: usize) -> Result<(), GlbError> {
-        let remaining = vertex_count
-            .checked_mul(size_of::<StaticVertex>())
-            .zip(index_count.checked_mul(size_of::<u32>()))
-            .and_then(|(vertices, indices)| vertices.checked_add(indices))
-            .and_then(|bytes| self.0.checked_sub(bytes));
-        self.0 = remaining.ok_or(GlbError::TooLarge(MAX_MESH_BYTES, "decoded mesh"))?;
-        Ok(())
-    }
 }
 
 fn check_layout(

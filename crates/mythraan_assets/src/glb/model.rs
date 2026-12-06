@@ -34,14 +34,21 @@ pub struct StaticPart {
 /// primitives, or data above 16 MiB of source or 64 MiB of decoded geometry.
 pub fn decode_static_model_glb(bytes: &[u8]) -> Result<StaticModel, GlbError> {
     let (document, data) = parse_glb(bytes, None)?;
-    let scene = select_scene(&document)?;
+    bake_scene(&document, data, &mut MeshBudget::default())
+}
+
+fn bake_scene(
+    document: &Document,
+    data: &[u8],
+    budget: &mut MeshBudget,
+) -> Result<StaticModel, GlbError> {
+    let scene = select_scene(document)?;
     let source = document.as_json();
     let roots = &source
         .scenes
         .get(scene.index())
         .ok_or_else(|| GlbError::Document("invalid scene index".into()))?
         .nodes;
-    let mut budget = MeshBudget::default();
     let mut parts = Vec::new();
     let mut visited = vec![false; document.nodes().len()];
     for id in roots {
@@ -78,7 +85,7 @@ pub fn decode_static_model_glb(bytes: &[u8]) -> Result<StaticModel, GlbError> {
             Some(parent) => parent.compose(local)?,
             None => local,
         };
-        append_node_parts(&node, &transform, data, &mut budget, &mut parts)?;
+        append_node_parts(&node, &transform, data, budget, &mut parts)?;
         if let Some(children) = source
             .nodes
             .get(index)
@@ -139,4 +146,40 @@ fn append_node_parts(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::StaticVertex;
+
+    #[test]
+    fn the_geometry_limit_counts_every_baked_instance() {
+        let fixture = include_bytes!("../../tests/data/asymmetric.glb");
+        let mut binary = gltf::binary::Glb::from_slice(fixture).unwrap();
+        let json = std::str::from_utf8(&binary.json)
+            .unwrap()
+            .replace(
+                "\"scenes\":[{\"nodes\":[0]}]",
+                "\"scenes\":[{\"nodes\":[0,1]}]",
+            )
+            .replace(
+                "\"nodes\":[{\"mesh\":0}]",
+                "\"nodes\":[{\"mesh\":0},{\"mesh\":0}]",
+            );
+        binary.json = json.into_bytes().into();
+        let bytes = binary.to_vec().unwrap();
+        let (document, bin) = parse_glb(&bytes, None).unwrap();
+        let required = 2 * (3 * size_of::<StaticVertex>() + 3 * size_of::<u32>());
+        assert!(matches!(
+            bake_scene(
+                &document,
+                bin,
+                &mut MeshBudget::with_remaining(required - 1)
+            ),
+            Err(GlbError::TooLarge(_, "decoded mesh"))
+        ));
+        let model = bake_scene(&document, bin, &mut MeshBudget::with_remaining(required)).unwrap();
+        assert_eq!(model.parts.len(), 2);
+    }
 }
