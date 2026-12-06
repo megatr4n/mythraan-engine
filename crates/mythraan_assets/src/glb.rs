@@ -7,8 +7,10 @@ use gltf::{
 use mythraan_math::{aabb::Aabb, glam::Vec3};
 use thiserror::Error;
 
+mod model;
 mod node;
 
+pub use model::{StaticModel, StaticPart, decode_static_model_glb};
 use node::NodeTransform;
 
 pub(crate) const MAX_GLB_BYTES: usize = 16 * 1024 * 1024;
@@ -69,19 +71,22 @@ pub enum GlbError {
 /// Returns an error for malformed data, unsupported geometry, or data above the
 /// 16 MiB source or 64 MiB decoded mesh budget.
 pub fn decode_static_glb(bytes: &[u8]) -> Result<StaticMesh, GlbError> {
-    let (document, data) = parse_glb(bytes)?;
+    let (document, data) = parse_glb(bytes, check_single_shape)?;
     let (primitive, transform) = only_primitive(&document)?;
-    decode_primitive(primitive, data, transform)
+    decode_primitive(primitive, data, &transform, &mut MeshBudget::default())
 }
 
-fn parse_glb(bytes: &[u8]) -> Result<(Document, &[u8]), GlbError> {
+fn parse_glb(
+    bytes: &[u8],
+    check_shape: fn(&json::Root) -> Result<(), GlbError>,
+) -> Result<(Document, &[u8]), GlbError> {
     if bytes.len() > MAX_GLB_BYTES {
         return Err(GlbError::TooLarge(MAX_GLB_BYTES, "source"));
     }
     let (manifest, binary) = split_glb(bytes)?;
     let root: json::Root = json::deserialize::from_slice(manifest)
         .map_err(|error| GlbError::Document(error.to_string()))?;
-    check_document(&root)?;
+    check_document(&root, check_shape)?;
     let document =
         Document::from_json(root).map_err(|error| GlbError::Document(error.to_string()))?;
     let buffer = document
@@ -140,7 +145,10 @@ fn chunk<'a>(data: &'a [u8], tag: &[u8; 4]) -> Result<(&'a [u8], &'a [u8]), GlbE
         .ok_or(GlbError::Container("truncated chunk"))
 }
 
-fn check_document(root: &json::Root) -> Result<(), GlbError> {
+fn check_document(
+    root: &json::Root,
+    check_shape: fn(&json::Root) -> Result<(), GlbError>,
+) -> Result<(), GlbError> {
     if root.asset.version != "2.0"
         || root
             .asset
@@ -156,12 +164,20 @@ fn check_document(root: &json::Root) -> Result<(), GlbError> {
     if !matches!(root.buffers.as_slice(), [buffer] if buffer.uri.is_none()) {
         return Err(GlbError::Unsupported("one embedded buffer is required"));
     }
-    check_single_shape(root)?;
+    check_shape(root)?;
+    if root.nodes.iter().any(|node| {
+        node.matrix.is_some()
+            && (node.translation.is_some() || node.rotation.is_some() || node.scale.is_some())
+    }) {
+        return Err(GlbError::Unsupported(
+            "expected one root with one transform representation",
+        ));
+    }
     check_accessors(root)
 }
 
 fn check_single_shape(root: &json::Root) -> Result<(), GlbError> {
-    let ([scene], [node], [mesh]) = (
+    let ([scene], [_], [mesh]) = (
         root.scenes.as_slice(),
         root.nodes.as_slice(),
         root.meshes.as_slice(),
@@ -173,10 +189,7 @@ fn check_single_shape(root: &json::Root) -> Result<(), GlbError> {
     if mesh.primitives.len() != 1 {
         return Err(GlbError::Unsupported("expected one primitive"));
     }
-    if scene.nodes.len() != 1
-        || (node.matrix.is_some()
-            && (node.translation.is_some() || node.rotation.is_some() || node.scale.is_some()))
-    {
+    if scene.nodes.len() != 1 {
         return Err(GlbError::Unsupported(
             "expected one root with one transform representation",
         ));
@@ -228,7 +241,8 @@ fn only_primitive(document: &Document) -> Result<(Primitive<'_>, NodeTransform),
 fn decode_primitive(
     primitive: Primitive<'_>,
     data: &[u8],
-    transform: NodeTransform,
+    transform: &NodeTransform,
+    budget: &mut MeshBudget,
 ) -> Result<StaticMesh, GlbError> {
     if primitive.mode() != Mode::Triangles || primitive.morph_targets().len() != 0 {
         return Err(GlbError::Unsupported(
@@ -268,13 +282,7 @@ fn decode_primitive(
     }
     check_layout(&index, Scalar, &[U8, U16, U32])?;
 
-    let mesh_bytes = vertex_count
-        .checked_mul(size_of::<StaticVertex>())
-        .zip(index.count().checked_mul(size_of::<u32>()))
-        .and_then(|(vertices, indices)| vertices.checked_add(indices));
-    if mesh_bytes.is_none_or(|bytes| bytes > MAX_MESH_BYTES) {
-        return Err(GlbError::TooLarge(MAX_MESH_BYTES, "decoded mesh"));
-    }
+    budget.reserve(vertex_count, index.count())?;
 
     let reader = primitive.reader(|_| Some(data));
     let mut positions = reader
@@ -349,6 +357,26 @@ fn decode_primitive(
         indices,
         bounds,
     })
+}
+
+struct MeshBudget(usize);
+
+impl Default for MeshBudget {
+    fn default() -> Self {
+        Self(MAX_MESH_BYTES)
+    }
+}
+
+impl MeshBudget {
+    fn reserve(&mut self, vertex_count: usize, index_count: usize) -> Result<(), GlbError> {
+        let remaining = vertex_count
+            .checked_mul(size_of::<StaticVertex>())
+            .zip(index_count.checked_mul(size_of::<u32>()))
+            .and_then(|(vertices, indices)| vertices.checked_add(indices))
+            .and_then(|bytes| self.0.checked_sub(bytes));
+        self.0 = remaining.ok_or(GlbError::TooLarge(MAX_MESH_BYTES, "decoded mesh"))?;
+        Ok(())
+    }
 }
 
 fn check_layout(

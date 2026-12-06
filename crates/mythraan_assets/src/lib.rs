@@ -5,5 +5,8 @@
 mod glb;
 mod source;
 
-pub use glb::{GlbError, StaticMesh, StaticVertex, decode_static_glb};
+pub use glb::{
+    GlbError, StaticMesh, StaticModel, StaticPart, StaticVertex, decode_static_glb,
+    decode_static_model_glb,
+};
 pub use source::{GlbLoadError, load_static_glb};

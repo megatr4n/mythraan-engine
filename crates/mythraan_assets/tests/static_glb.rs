@@ -3,6 +3,8 @@
 use mythraan_assets::{GlbError, StaticVertex, decode_static_glb};
 use mythraan_math::{aabb::Aabb, glam::Vec3};
 
+#[path = "static_glb/model.rs"]
+mod model;
 mod support;
 #[path = "static_glb/transforms.rs"]
 mod transforms;
