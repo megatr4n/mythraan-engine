@@ -89,3 +89,45 @@ fn rejects_invalid_node_quaternions() {
         ));
     }
 }
+
+#[test]
+fn nonuniform_scale_precedes_rotation_and_preserves_normal_orthogonality() {
+    let source = decode_static_glb(FIXTURE).unwrap();
+    let result = decode_static_glb(&with_node(
+        r#""translation":[10,-2,4],"rotation":[0,0.70710678,0,0.70710678],"scale":[2,3,4]"#,
+    ))
+    .unwrap();
+    let expected_normal = Vec3::new(-3.0, 8.0, 0.0).normalize();
+    assert_eq!(result.indices, [0, 1, 2]);
+    assert_eq!(result.vertices.len(), source.vertices.len());
+    for (original, transformed) in source.vertices.iter().zip(&result.vertices) {
+        let [x, y, z] = original.position;
+        let expected = Vec3::new(4.0 * z + 10.0, 3.0 * y - 2.0, 4.0 - 2.0 * x);
+        assert!(Vec3::from_array(transformed.position).abs_diff_eq(expected, 1.0e-6));
+        assert!(Vec3::from_array(transformed.normal).abs_diff_eq(expected_normal, 1.0e-6));
+        assert_eq!(
+            transformed.uv.map(f32::to_bits),
+            original.uv.map(f32::to_bits)
+        );
+    }
+    assert!(
+        result
+            .bounds
+            .min
+            .abs_diff_eq(Vec3::new(-2.0, 4.0, -6.0), 1.0e-6)
+    );
+    assert!(
+        result
+            .bounds
+            .max
+            .abs_diff_eq(Vec3::new(6.0, 7.0, 2.0), 1.0e-6)
+    );
+}
+
+#[test]
+fn rejects_singular_trs_scale() {
+    assert!(matches!(
+        decode_static_glb(&with_node(r#""scale":[1,0,2]"#)),
+        Err(GlbError::Geometry("node scale must be finite and nonzero"))
+    ));
+}

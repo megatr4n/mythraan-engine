@@ -5,25 +5,29 @@ use super::GlbError;
 
 pub(super) struct NodeTransform {
     linear: DMat3,
+    normal: DMat3,
     translation: DVec3,
 }
 
 impl NodeTransform {
     pub(super) fn prepare(transform: Transform) -> Result<Self, GlbError> {
-        let (translation, rotation) = match transform {
+        let (translation, rotation, scale) = match transform {
             Transform::Matrix { matrix } if Mat4::from_cols_array_2d(&matrix) == Mat4::IDENTITY => {
-                (Vec3::ZERO, DQuat::IDENTITY)
+                (Vec3::ZERO, DQuat::IDENTITY, DVec3::ONE)
             }
             Transform::Decomposed {
                 translation,
                 rotation,
                 scale,
-            } if scale == [1.0; 3] => (
+            } => (
                 Vec3::from_array(translation),
                 DQuat::from_array(rotation.map(f64::from)),
+                DVec3::from_array(scale.map(f64::from)),
             ),
             _ => {
-                return Err(GlbError::Unsupported("expected a rigid node transform"));
+                return Err(GlbError::Unsupported(
+                    "expected a decomposed node transform",
+                ));
             }
         };
         if !translation.is_finite() {
@@ -35,8 +39,16 @@ impl NodeTransform {
                 "node rotation must be a finite unit quaternion",
             ));
         }
+        if !scale.is_finite() || scale.cmpeq(DVec3::ZERO).any() {
+            return Err(GlbError::Geometry("node scale must be finite and nonzero"));
+        }
+        if scale.min_element() < 0.0 {
+            return Err(GlbError::Unsupported("negative node scale"));
+        }
+        let linear = DMat3::from_quat(rotation.normalize()) * DMat3::from_diagonal(scale);
         Ok(Self {
-            linear: DMat3::from_quat(rotation.normalize()),
+            linear,
+            normal: linear.inverse().transpose(),
             translation: translation.as_dvec3(),
         })
     }
@@ -58,6 +70,6 @@ impl NodeTransform {
         if self.linear == DMat3::IDENTITY {
             return source;
         }
-        (self.linear * source.as_dvec3()).normalize().as_vec3()
+        (self.normal * source.as_dvec3()).normalize().as_vec3()
     }
 }

@@ -57,8 +57,8 @@ pub enum GlbError {
 }
 
 /// Decodes a self-contained GLB 2.0 scene with one mesh node and one indexed
-/// triangle primitive. The node's rotation and translation are baked into the
-/// vertices.
+/// triangle primitive. The node's scale, rotation, and translation are baked
+/// into the vertices.
 /// Materials are left for the caller. Source normals must have unit squared
 /// length within 0.001.
 ///
