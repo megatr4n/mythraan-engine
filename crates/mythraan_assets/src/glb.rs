@@ -57,7 +57,8 @@ pub enum GlbError {
 }
 
 /// Decodes a self-contained GLB 2.0 scene with one mesh node and one indexed
-/// triangle primitive. The node's translation is baked into the vertices.
+/// triangle primitive. The node's rotation and translation are baked into the
+/// vertices.
 /// Materials are left for the caller. Source normals must have unit squared
 /// length within 0.001.
 ///
@@ -292,7 +293,8 @@ fn decode_primitive(
             None => [0.0; 2],
         };
         let p = Vec3::from_array(position);
-        let normal_squared = Vec3::from_array(normal).length_squared();
+        let n = Vec3::from_array(normal);
+        let normal_squared = n.length_squared();
         if !p.is_finite() || !uv.into_iter().all(f32::is_finite) {
             return Err(GlbError::Geometry("non-finite vertex coordinates"));
         }
@@ -304,7 +306,7 @@ fn decode_primitive(
         bounds.max = bounds.max.max(p);
         vertices.push(StaticVertex {
             position: p.to_array(),
-            normal,
+            normal: transform.normal(n).to_array(),
             uv,
         });
     }

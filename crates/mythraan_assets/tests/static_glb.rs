@@ -241,10 +241,6 @@ fn rejects_static_geometry_outside_the_supported_subset() {
             "\"scene\":0",
             "\"scene\":0,\"extensionsRequired\":[\"KHR_draco_mesh_compression\"]",
         ),
-        (
-            "\"nodes\":[{\"mesh\":0}]",
-            "\"nodes\":[{\"mesh\":0,\"rotation\":[0,0,0,0]}]",
-        ),
         ("\"indices\":3", "\"indices\":3,\"mode\":5"),
         (
             "\"indices\":3",
