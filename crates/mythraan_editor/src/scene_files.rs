@@ -240,6 +240,14 @@ impl SceneFiles {
         self.pending.as_mut()?.0.take()
     }
 
+    pub(crate) fn asset_open_failed(&mut self, error: &str) {
+        let message = match self.pending.take() {
+            Some((_, Operation::Open(path))) => format!("{path}: {error}"),
+            _ => error.to_owned(),
+        };
+        self.show_error(message);
+    }
+
     /// Returns true after a save or a scene replacement succeeds.
     pub(crate) fn complete(
         &mut self,

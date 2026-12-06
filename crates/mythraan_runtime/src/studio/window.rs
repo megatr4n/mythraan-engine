@@ -6,12 +6,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use mythraan_core::vfs::DirVfs;
 use mythraan_ecs::{Entity, Schedule, World};
 use mythraan_math::{camera::Camera, glam::Vec2};
 use mythraan_render::{
     FrameOutcome, PresentMode, Renderer, UiPainter,
     scene::{SceneOptions, SceneRenderer, SceneResources, scene_projection},
 };
+use mythraan_scene::SceneDocument;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalSize},
@@ -21,7 +23,10 @@ use winit::{
     window::{CursorGrabMode, Window, WindowId},
 };
 
-use crate::{StudioInput, StudioOverlay, StudioSceneResponse, StudioView, studio_outliner};
+use crate::{
+    STUDIO_CUBE_MESH_ID, StudioInput, StudioOverlay, StudioSceneRequest, StudioSceneResponse,
+    StudioView, studio_outliner,
+};
 
 use super::{
     events::{Events, Fps, cursor},
@@ -86,6 +91,7 @@ struct Active {
     look: Vec2,
     occluded: bool,
     retry_at: Option<Instant>,
+    grid_visible: bool,
     editor: Option<EditorWindow>,
 }
 
@@ -126,6 +132,16 @@ async fn prepare_scene(
         renderer.enable_scene_editor_viewport(&mut scene).await?;
     }
     Ok(scene)
+}
+
+async fn prepare_project_scene(
+    renderer: &mut Renderer<Window>,
+    mount: &DirVfs,
+    document: &SceneDocument,
+) -> Result<(World, SceneRenderer, StudioProps), Box<dyn Error>> {
+    let (world, resources, props) = StudioProps::load_project_document(mount, document)?;
+    let scene = prepare_scene(renderer, resources, &Mode::Editor, false).await?;
+    Ok((world, scene, props))
 }
 
 impl Active {
@@ -197,6 +213,7 @@ impl Active {
             look: Vec2::ZERO,
             occluded: false,
             retry_at: None,
+            grid_visible: true,
             editor,
         })
     }
@@ -221,14 +238,42 @@ impl Active {
         let outcome = if let (Some(editor), Some(overlay)) = (&mut self.editor, overlay) {
             let size = self.window.inner_size();
             if let Some(request) = overlay.take_scene_request() {
-                let result =
-                    editor
-                        .props
-                        .document_request(&mut self.world, &mut editor.objects, request);
-                if matches!(result, Ok(StudioSceneResponse::Replaced)) {
-                    editor.presented = None;
+                let result = if let StudioSceneRequest::Replace(document) = &request
+                    && let Some(mount) = overlay.scene_project()
+                    && document
+                        .objects()
+                        .iter()
+                        .any(|object| object.mesh != STUDIO_CUBE_MESH_ID)
+                {
+                    match block_on(prepare_project_scene(&mut self.renderer, mount, document)) {
+                        Ok((world, mut scene, props)) => {
+                            if !self.grid_visible {
+                                scene.toggle_editor_grid();
+                            }
+                            editor.objects = studio_outliner(&world);
+                            editor.props = props;
+                            self.scene = scene;
+                            self.world = world;
+                            Some(Ok(StudioSceneResponse::Replaced))
+                        }
+                        Err(error) => {
+                            overlay.scene_asset_open_failed(&error.to_string());
+                            None
+                        }
+                    }
+                } else {
+                    Some(editor.props.document_request(
+                        &mut self.world,
+                        &mut editor.objects,
+                        request,
+                    ))
+                };
+                if let Some(result) = result {
+                    if matches!(result, Ok(StudioSceneResponse::Replaced)) {
+                        editor.presented = None;
+                    }
+                    overlay.scene_request_finished(result);
                 }
-                overlay.scene_request_finished(result);
             }
             if let Some((mount, path)) = overlay.take_glb_import() {
                 let result = editor
@@ -273,6 +318,7 @@ impl Active {
             }
             walk_camera(&mut self.camera, self.keys, &mut self.look, elapsed);
             if frame.toggle_grid {
+                self.grid_visible = !self.grid_visible;
                 self.scene.toggle_editor_grid();
             }
             if let Some(prop) = frame.add_prop {
@@ -483,6 +529,7 @@ impl ApplicationHandler for App {
                             .as_ref()
                             .is_none_or(|editor| !editor.events.wants_keyboard))
                 {
+                    active.grid_visible = !active.grid_visible;
                     active.scene.toggle_editor_grid();
                 } else if event.physical_key == PhysicalKey::Code(KeyCode::Escape) && pressed {
                     if let Some(editor) = &mut active.editor {

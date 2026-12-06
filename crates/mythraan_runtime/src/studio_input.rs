@@ -176,6 +176,16 @@ pub trait StudioOverlay {
         None
     }
 
+    /// Provides the project mount used to resolve imported model references on open.
+    fn scene_project(&self) -> Option<&DirVfs> {
+        None
+    }
+
+    /// Reports a project asset or GPU preparation failure while the current scene remains active.
+    fn scene_asset_open_failed(&mut self, error: &str) {
+        eprintln!("could not open studio assets: {error}");
+    }
+
     /// Takes a project mount and relative GLB path for import before the next frame.
     fn take_glb_import(&mut self) -> Option<(Arc<DirVfs>, String)> {
         None

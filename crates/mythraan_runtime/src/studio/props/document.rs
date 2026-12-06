@@ -1,18 +1,60 @@
+use std::{collections::BTreeSet, error::Error, io};
+
+use mythraan_assets::{load_glb_metadata, load_static_model_glb, locate_glb_assets};
+use mythraan_core::vfs::DirVfs;
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
-use mythraan_render::scene::{MaterialRef, MeshRef};
+use mythraan_render::scene::{MaterialRef, MeshRef, SceneResources};
 use mythraan_scene::{SceneDocument, SceneObject};
 
 use crate::{
     STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioSceneError, StudioSceneRequest,
     StudioSceneResponse,
     studio_edit::{ImportedStudioMesh, StudioId, StudioName, ordered_props, studio_outliner},
-    studio_scene::{ImportedMeshes, build_studio_world},
+    studio_scene::{EDITOR_STUDIO_SRGB, ImportedMeshes, build_studio_world, studio_catalog},
 };
 
 use super::StudioProps;
+use crate::studio::glb_preview::pack_for_studio;
 
 impl StudioProps {
+    pub(in crate::studio) fn load_project_document(
+        mount: &DirVfs,
+        document: &SceneDocument,
+    ) -> Result<(World, SceneResources, Self), Box<dyn Error>> {
+        let wanted: BTreeSet<_> = document
+            .objects()
+            .iter()
+            .map(|object| object.mesh)
+            .filter(|id| ![STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID].contains(id))
+            .collect();
+        let mut imported = ImportedMeshes::new();
+        let (mut resources, mesh, material) = studio_catalog(EDITOR_STUDIO_SRGB);
+        for (id, path) in locate_glb_assets(mount, &wanted)? {
+            let model = load_static_model_glb(mount, &path)?;
+            if load_glb_metadata(mount, &path)?.asset_id() != id {
+                return Err(io::Error::other(format!(
+                    "asset metadata for '{path}' changed while opening the scene"
+                ))
+                .into());
+            }
+            let packed = pack_for_studio(&model)
+                .map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))?;
+            let bounds = packed.bounds;
+            imported.insert(id, (resources.insert_mesh(packed), bounds));
+        }
+        let world = build_studio_world(document, &mesh, &material, &imported)?;
+        let props = Self {
+            mesh,
+            material,
+            imported,
+            next: next_names(document.objects()),
+            placed: document.objects().len() as u64,
+            next_id: document.next_local_id(),
+        };
+        Ok((world, resources, props))
+    }
+
     pub(in crate::studio) fn document_request(
         &mut self,
         world: &mut World,

@@ -91,6 +91,14 @@ impl StudioOverlay for Host {
         self.panels.files.take_request()
     }
 
+    fn scene_project(&self) -> Option<&DirVfs> {
+        self.panels.files.mount.as_deref()
+    }
+
+    fn scene_asset_open_failed(&mut self, error: &str) {
+        self.panels.files.asset_open_failed(error);
+    }
+
     fn take_glb_import(&mut self) -> Option<(Arc<DirVfs>, String)> {
         self.panels.files.import.take()
     }
