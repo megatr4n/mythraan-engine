@@ -220,6 +220,18 @@ impl Active {
                 }
                 overlay.scene_request_finished(result);
             }
+            if let Some((mount, path)) = overlay.take_glb_import() {
+                let result = editor
+                    .props
+                    .import_glb(&mut self.world, &mount, &path, |mesh| {
+                        block_on(self.renderer.register_scene_mesh(&mut self.scene, mesh))
+                    });
+                if result.is_ok() {
+                    editor.presented = None;
+                }
+                overlay.glb_import_finished(&mut self.world, result);
+                editor.objects = studio_outliner(&self.world);
+            }
             self.world.advance_change_tick()?;
             editor
                 .objects

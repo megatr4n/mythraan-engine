@@ -14,6 +14,32 @@ use crate::studio_scene::{EDITOR_STUDIO_SRGB, studio_material};
 
 const PREVIEW_SPAN: f64 = 3.0;
 
+pub(super) fn pack_for_studio(model: &StaticModel) -> io::Result<Mesh> {
+    let fit = PreviewFit::new(model.bounds)?;
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for part in &model.parts {
+        let base = vertices.len() / 32;
+        let mesh = pack_mesh(&part.geometry, &fit)?;
+        for bytes in mesh.indices.as_chunks::<2>().0 {
+            let index = base + usize::from(u16::from_le_bytes(*bytes));
+            let index = u16::try_from(index).map_err(|_| {
+                io::Error::other("the combined GLB mesh exceeds the 16-bit index range")
+            })?;
+            indices.extend(index.to_le_bytes());
+        }
+        vertices.extend_from_slice(&mesh.vertices);
+    }
+    Ok(Mesh {
+        vertices: vertices.into_boxed_slice(),
+        indices: indices.into_boxed_slice(),
+        bounds: Aabb {
+            min: fit.position(model.bounds.min),
+            max: fit.position(model.bounds.max),
+        },
+    })
+}
+
 pub(super) fn build(
     model: &StaticModel,
 ) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {

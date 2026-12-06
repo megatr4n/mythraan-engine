@@ -159,6 +159,29 @@ impl PropState {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn spawn_imported_prop(
+    world: &mut World,
+    name: String,
+    local: u64,
+    mesh: MeshRef,
+    material: MaterialRef,
+    imported: ImportedStudioMesh,
+) -> Option<Entity> {
+    PropState {
+        name,
+        id: Some(StudioId {
+            local,
+            order: local,
+        }),
+        transform: Transform::IDENTITY,
+        mesh,
+        material,
+        imported_mesh: Some(imported),
+    }
+    .spawn(world)
+}
+
 /// The authored state needed to remove or restore a prop through history.
 ///
 /// The snapshot follows the stable ID within one scene and retains the name,

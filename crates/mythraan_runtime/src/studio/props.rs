@@ -1,16 +1,27 @@
-use std::{error::Error, io};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    fs::File,
+    io::{self, Read},
+    path::Path,
+};
 
+use mythraan_assets::import_glb_asset;
+use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
 use mythraan_ecs::{Entity, World};
-use mythraan_math::glam::Vec3;
-use mythraan_render::scene::{MaterialRef, MeshRef};
+use mythraan_math::{aabb::Aabb, glam::Vec3};
+use mythraan_render::{
+    GpuError,
+    scene::{MaterialRef, Mesh, MeshRef},
+};
 
 use crate::{
-    StudioProp,
-    studio_edit::{StudioId, StudioName},
+    STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioProp,
+    studio_edit::{ImportedStudioMesh, StudioId, StudioName, spawn_imported_prop},
     studio_target::identify_scene,
 };
 
-use super::scene::block;
+use super::{glb_preview::pack_for_studio, scene::block};
 
 mod document;
 
@@ -20,6 +31,7 @@ pub(super) struct StudioProps {
     next: [u64; 3],
     placed: u64,
     next_id: u64,
+    imported: BTreeMap<AssetId, (MeshRef, Aabb)>,
 }
 
 impl StudioProps {
@@ -52,6 +64,7 @@ impl StudioProps {
             next: [1; 3],
             placed: 0,
             next_id,
+            imported: BTreeMap::new(),
         })
     }
 
@@ -99,5 +112,49 @@ impl StudioProps {
         self.placed = placed;
         self.next_id = next_id;
         Ok((entity, name))
+    }
+
+    pub(super) fn import_glb(
+        &mut self,
+        world: &mut World,
+        mount: &DirVfs,
+        path: &str,
+        upload: impl FnOnce(Mesh) -> Result<MeshRef, GpuError>,
+    ) -> Result<Entity, Box<dyn Error>> {
+        let next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("studio object identifiers exhausted"))?;
+        let name = Path::new(path)
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| io::Error::other("expected a relative GLB filename"))?;
+        let mut bytes = [0; 16];
+        File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        let asset = import_glb_asset(mount, path, AssetId::from_random_bytes(bytes))?;
+        let id = asset.metadata.asset_id();
+        if [STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID].contains(&id) {
+            return Err(io::Error::other("GLB metadata uses a reserved studio asset ID").into());
+        }
+        let (reference, bounds) = if let Some(cached) = self.imported.get(&id) {
+            cached.clone()
+        } else {
+            let mesh = pack_for_studio(&asset.model)?;
+            let bounds = mesh.bounds;
+            let reference = upload(mesh)?;
+            self.imported.insert(id, (reference.clone(), bounds));
+            (reference, bounds)
+        };
+        let entity = spawn_imported_prop(
+            world,
+            format!("{name} {}", self.next_id),
+            self.next_id,
+            reference,
+            self.material.clone(),
+            ImportedStudioMesh { id, bounds },
+        )
+        .ok_or_else(|| io::Error::other("could not place the imported GLB"))?;
+        self.next_id = next_id;
+        Ok(entity)
     }
 }

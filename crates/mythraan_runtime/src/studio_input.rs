@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use mythraan_core::vfs::DirVfs;
 use mythraan_ecs::{Entity, World};
 use mythraan_math::{camera::Camera, glam::Mat4};
 pub use mythraan_render::{PixelRect, UiFrame, UiMesh, UiTextureUpdate, UiVertex};
@@ -171,6 +174,19 @@ pub trait StudioOverlay {
     /// Takes a pending document operation before the next frame's edits and draw.
     fn take_scene_request(&mut self) -> Option<StudioSceneRequest> {
         None
+    }
+
+    /// Takes a project mount and relative GLB path for import before the next frame.
+    fn take_glb_import(&mut self) -> Option<(Arc<DirVfs>, String)> {
+        None
+    }
+
+    /// Receives a placement or recoverable import failure before editing the scene.
+    fn glb_import_finished(
+        &mut self,
+        _world: &mut World,
+        _result: Result<Entity, Box<dyn std::error::Error>>,
+    ) {
     }
 
     /// Receives the result before editing the world again.
