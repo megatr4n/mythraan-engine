@@ -62,6 +62,31 @@ fn reads_metadata_through_the_mount_without_loading_the_source() {
 }
 
 #[test]
+fn limits_sidecar_reads_and_rejects_non_glb_and_out_of_mount_paths() {
+    let directory = TestDirectory::new();
+    let mount = DirVfs::new(&directory.0).unwrap();
+    fs::write(directory.0.join(SIDECAR), [b' '; 4097]).unwrap();
+    assert!(matches!(
+        load_glb_metadata(&mount, PATH),
+        Err(GlbMetadataError::Read { path, source })
+            if path == SIDECAR && source.kind() == io::ErrorKind::FileTooLarge
+    ));
+    for path in ["model.gltf", "model.glb/", "model.glb/."] {
+        assert!(matches!(
+            load_glb_metadata(&mount, path),
+            Err(GlbMetadataError::NotGlb(invalid)) if invalid == path
+        ));
+    }
+    for path in ["../model.glb", "/model.glb"] {
+        assert!(matches!(
+            load_glb_metadata(&mount, path),
+            Err(GlbMetadataError::Read { source, .. })
+                if source.kind() == io::ErrorKind::InvalidInput
+        ));
+    }
+}
+
+#[test]
 fn assigns_an_id_only_on_first_import() {
     let directory = TestDirectory::new();
     let mount = DirVfs::new(&directory.0).unwrap();
