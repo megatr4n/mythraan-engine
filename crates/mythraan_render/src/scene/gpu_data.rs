@@ -5,7 +5,7 @@ use mythraan_gpu::{
     VertexFormat, VertexLayout, Visibility,
 };
 
-use super::SceneResources;
+use super::{Mesh, SceneResources};
 
 pub(super) const GLOBAL_BYTES: usize = 160;
 
@@ -14,6 +14,55 @@ pub(super) struct GpuMesh {
     pub(super) indices: BufferHandle,
     pub(super) vertex_bytes: u64,
     pub(super) index_count: u32,
+    _ownership: ResourceScope,
+}
+
+impl GpuMesh {
+    pub(super) async fn upload(gpu: &mut Gpu, mesh: &Mesh) -> Result<Self, GpuError> {
+        let mut ownership = gpu.resource_scope()?;
+        if mesh.vertices.is_empty()
+            || !mesh.vertices.len().is_multiple_of(32)
+            || mesh.indices.is_empty()
+            || !mesh.indices.len().is_multiple_of(6)
+        {
+            return Err(GpuError::InvalidDescriptor(
+                "invalid scene mesh vertex or index size",
+            ));
+        }
+        let index_count = u32::try_from(mesh.indices.len() / 2)
+            .map_err(|_| GpuError::InvalidDescriptor("scene mesh exceeds the index range"))?;
+        let vertices = gpu
+            .create_buffer(mesh.vertices.len() as u64, BufferKind::Vertex)
+            .await?;
+        ownership.track(ScopedResource::Buffer(vertices.clone()));
+        // GPU copies require four-byte alignment.
+        let mut index_bytes = mesh.indices.to_vec();
+        index_bytes.resize(index_bytes.len().next_multiple_of(4), 0);
+        let indices = gpu
+            .create_buffer(index_bytes.len() as u64, BufferKind::Index)
+            .await?;
+        ownership.track(ScopedResource::Buffer(indices.clone()));
+        gpu.write_buffers(&[
+            BufferUpload {
+                buffer: &vertices,
+                offset: 0,
+                bytes: &mesh.vertices,
+            },
+            BufferUpload {
+                buffer: &indices,
+                offset: 0,
+                bytes: &index_bytes,
+            },
+        ])
+        .await?;
+        Ok(Self {
+            vertices,
+            indices,
+            index_count,
+            vertex_bytes: mesh.vertices.len() as u64,
+            _ownership: ownership,
+        })
+    }
 }
 
 pub(super) struct SceneGpu {
@@ -83,49 +132,10 @@ impl SceneGpu {
         ownership.track(ScopedResource::RenderPipeline(pipeline.clone()));
         let mut meshes = Vec::new();
         for (slot, mesh) in resources.meshes() {
-            if mesh.vertices.is_empty()
-                || !mesh.vertices.len().is_multiple_of(32)
-                || mesh.indices.is_empty()
-                || !mesh.indices.len().is_multiple_of(6)
-            {
-                return Err(GpuError::InvalidDescriptor(
-                    "invalid scene mesh vertex or index size",
-                ));
-            }
-            let index_count = u32::try_from(mesh.indices.len() / 2)
-                .map_err(|_| GpuError::InvalidDescriptor("scene mesh exceeds the index range"))?;
-            let vertices = gpu
-                .create_buffer(mesh.vertices.len() as u64, BufferKind::Vertex)
-                .await?;
-            ownership.track(ScopedResource::Buffer(vertices.clone()));
-            // GPU copies require four-byte alignment.
-            let mut index_bytes = mesh.indices.to_vec();
-            index_bytes.resize(index_bytes.len().next_multiple_of(4), 0);
-            let indices = gpu
-                .create_buffer(index_bytes.len() as u64, BufferKind::Index)
-                .await?;
-            ownership.track(ScopedResource::Buffer(indices.clone()));
-            gpu.write_buffers(&[
-                BufferUpload {
-                    buffer: &vertices,
-                    offset: 0,
-                    bytes: &mesh.vertices,
-                },
-                BufferUpload {
-                    buffer: &indices,
-                    offset: 0,
-                    bytes: &index_bytes,
-                },
-            ])
-            .await?;
+            let mesh = GpuMesh::upload(gpu, mesh).await?;
             meshes.resize_with(slot + 1, || None);
             if let Some(entry) = meshes.get_mut(slot) {
-                *entry = Some(GpuMesh {
-                    vertices,
-                    indices,
-                    index_count,
-                    vertex_bytes: mesh.vertices.len() as u64,
-                });
+                *entry = Some(mesh);
             }
         }
         let mut materials = Vec::new();
