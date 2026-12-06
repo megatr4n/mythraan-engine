@@ -63,6 +63,26 @@ fn bounded_directory_read_checks_paths_and_file_size() {
 }
 
 #[test]
+fn prefix_read_keeps_the_same_mount_scope_and_ignores_trailing_bytes() {
+    let root = TestDir::new();
+    fs::write(root.0.join("buffer.bin"), b"0123trailing").unwrap();
+    let mount = DirVfs::new(&root.0).unwrap();
+    assert_eq!(mount.read_prefix("buffer.bin", 4).unwrap(), b"0123");
+    assert!(mount.read_prefix("buffer.bin", 0).unwrap().is_empty());
+    assert_eq!(
+        mount
+            .read_prefix("buffer.bin", usize::MAX)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    assert_eq!(
+        mount.read_prefix("../buffer.bin", 0).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
 fn lists_matching_files_in_virtual_order_with_exact_directory_exclusions() {
     let root = TestDir::new();
     fs::create_dir_all(root.0.join("models/old")).unwrap();

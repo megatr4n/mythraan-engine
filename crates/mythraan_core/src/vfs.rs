@@ -52,10 +52,29 @@ impl DirVfs {
     /// Returns [`io::ErrorKind::FileTooLarge`] if the file exceeds the limit, or
     /// an I/O error if the path is invalid, inaccessible, or fails to read.
     pub fn read_bounded(&self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
-        self.check_file_path(path)?;
-        let file = self.root.open(path)?;
-        require_regular_file(file.metadata()?.is_file())?;
-        read_up_to(file, max_bytes)
+        read_up_to(self.open_regular_file(path)?, max_bytes)
+    }
+
+    /// Reads exactly the requested prefix of a regular file under this root.
+    ///
+    /// The caller supplies the length within its resource budget. Bytes beyond
+    /// the prefix are left unread.
+    ///
+    /// # Errors
+    /// Returns an I/O error for an invalid or inaccessible path, or
+    /// [`io::ErrorKind::UnexpectedEof`] if the file is shorter than the prefix.
+    pub fn read_prefix(&self, path: &str, length: usize) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.open_regular_file(path)?
+            .take(length as u64)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() != length {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "file is shorter than the prefix",
+            ));
+        }
+        Ok(bytes)
     }
 
     /// Lists regular files whose names end in `suffix` in virtual path order.
@@ -194,6 +213,13 @@ impl DirVfs {
     fn check_file_path(&self, path: &str) -> io::Result<()> {
         require_virtual_path(path)?;
         require_regular_file(self.root.metadata(path)?.is_file())
+    }
+
+    fn open_regular_file(&self, path: &str) -> io::Result<File> {
+        self.check_file_path(path)?;
+        let file = self.root.open(path)?;
+        require_regular_file(file.metadata()?.is_file())?;
+        Ok(file)
     }
 }
 
