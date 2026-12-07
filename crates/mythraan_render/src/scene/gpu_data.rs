@@ -1,8 +1,12 @@
+use std::{collections::HashMap, sync::Arc};
+
+use mythraan_assets::{BaseColorTexture, TextureFilter, TextureRole, TextureSampler, TextureWrap};
 use mythraan_gpu::{
     BindGroupEntry, BindGroupHandle, BindGroupLayoutHandle, Binding, BindingKind, BindingLayout,
-    BufferHandle, BufferKind, BufferUpload, ColorFormat, DepthFormat, Gpu, GpuError,
-    RenderPipelineDesc, RenderPipelineHandle, ResourceScope, Sampling, ScopedResource,
-    TextureHandle, TextureKind, VertexAttribute, VertexFormat, VertexLayout, Visibility,
+    BufferHandle, BufferKind, BufferUpload, ColorFormat, ColorSamplerDesc, DepthFormat, Gpu,
+    GpuError, RenderPipelineDesc, RenderPipelineHandle, ResourceScope, SamplerAddress,
+    SamplerHandle, Sampling, ScopedResource, TextureHandle, TextureKind, VertexAttribute,
+    VertexFormat, VertexLayout, Visibility,
 };
 
 use super::{Mesh, SceneResources};
@@ -133,18 +137,18 @@ impl SceneGpu {
                 *entry = Some(mesh);
             }
         }
-        let white_extent = [1; 2];
-        let white = upload_color_image(gpu, &mut ownership, white_extent, &[255; 4]).await?;
-        let sampler = gpu.create_sampler(Sampling::Nearest).await?;
-        ownership.track(ScopedResource::Sampler(sampler.clone()));
+        let mut uploads = MaterialUploads::default();
         let mut materials = Vec::new();
         for (slot, material) in resources.materials() {
+            let (texture, sampler) = uploads
+                .bindings(gpu, &mut ownership, material.texture.as_ref())
+                .await?;
             let buffer = gpu.create_buffer(16, BufferKind::Uniform).await?;
             ownership.track(ScopedResource::Buffer(buffer.clone()));
             gpu.write_buffers(&[BufferUpload {
                 buffer: &buffer,
                 offset: 0,
-                bytes: &crate::cube_uniform::encode_vec4(material.base),
+                bytes: &crate::cube_uniform::encode_vec4(material.color.base),
             }])
             .await?;
             let group = gpu
@@ -157,7 +161,7 @@ impl SceneGpu {
                         },
                         BindGroupEntry {
                             binding: 1,
-                            resource: Binding::Texture(&white),
+                            resource: Binding::Texture(&texture),
                         },
                         BindGroupEntry {
                             binding: 2,
@@ -177,7 +181,7 @@ impl SceneGpu {
             material_layout,
             meshes,
             materials,
-            material_images: vec![white_extent],
+            material_images: uploads.extents,
             globals,
             frame,
             object_layout,
@@ -221,6 +225,76 @@ fn binding(binding: u32, kind: BindingKind) -> BindingLayout {
 async fn layout(gpu: &mut Gpu, kind: BindingKind) -> Result<BindGroupLayoutHandle, GpuError> {
     gpu.create_uncached_bind_group_layout(&[binding(0, kind)])
         .await
+}
+
+#[derive(Default)]
+struct MaterialUploads {
+    // The borrowed scene catalog keeps the Arc allocations live through setup.
+    images: HashMap<Option<usize>, TextureHandle>,
+    samplers: HashMap<ColorSamplerDesc, SamplerHandle>,
+    extents: Vec<[u32; 2]>,
+}
+
+impl MaterialUploads {
+    async fn bindings(
+        &mut self,
+        gpu: &mut Gpu,
+        ownership: &mut ResourceScope,
+        image: Option<&BaseColorTexture>,
+    ) -> Result<(TextureHandle, SamplerHandle), GpuError> {
+        let (key, extent, bytes, desc) = if let Some(image) = image {
+            if image.pixels.role() != TextureRole::Srgb {
+                return Err(GpuError::InvalidDescriptor("base color image must be sRGB"));
+            }
+            (
+                Some(Arc::as_ptr(&image.pixels) as usize),
+                image.pixels.extent(),
+                image.pixels.rgba8(),
+                color_sampler(image.sampler),
+            )
+        } else {
+            (
+                None,
+                [1; 2],
+                &[255; 4][..],
+                ColorSamplerDesc::clamped(Sampling::Nearest),
+            )
+        };
+
+        let texture = if let Some(texture) = self.images.get(&key) {
+            texture.clone()
+        } else {
+            let texture = upload_color_image(gpu, ownership, extent, bytes).await?;
+            self.images.insert(key, texture.clone());
+            self.extents.push(extent);
+            texture
+        };
+        let sampler = if let Some(sampler) = self.samplers.get(&desc) {
+            sampler.clone()
+        } else {
+            let sampler = gpu.create_color_sampler(desc).await?;
+            ownership.track(ScopedResource::Sampler(sampler.clone()));
+            self.samplers.insert(desc, sampler.clone());
+            sampler
+        };
+        Ok((texture, sampler))
+    }
+}
+
+fn color_sampler(sampler: TextureSampler) -> ColorSamplerDesc {
+    let filter = |value| match value {
+        TextureFilter::Nearest => Sampling::Nearest,
+        TextureFilter::Linear => Sampling::Linear,
+    };
+    ColorSamplerDesc {
+        address: sampler.wrap.map(|mode| match mode {
+            TextureWrap::ClampToEdge => SamplerAddress::ClampToEdge,
+            TextureWrap::Repeat => SamplerAddress::Repeat,
+            TextureWrap::MirroredRepeat => SamplerAddress::MirroredRepeat,
+        }),
+        min_filter: filter(sampler.min_filter),
+        mag_filter: filter(sampler.mag_filter),
+    }
 }
 
 async fn upload_color_image(

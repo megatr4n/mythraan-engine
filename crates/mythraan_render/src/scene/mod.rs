@@ -8,6 +8,8 @@ mod extract;
 mod gpu_data;
 mod graph;
 mod instances;
+#[cfg(test)]
+mod material_tests;
 mod shadow_resources;
 mod upload;
 

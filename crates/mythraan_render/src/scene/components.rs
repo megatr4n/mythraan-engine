@@ -1,3 +1,4 @@
+use mythraan_assets::BaseColorTexture;
 use mythraan_core::{arena::Arena, handle::Handle};
 use mythraan_math::aabb::Aabb;
 
@@ -7,7 +8,7 @@ pub struct MeshRef(Handle<Mesh>);
 
 /// ECS reference to a renderer-owned material.
 #[derive(Clone, Debug)]
-pub struct MaterialRef(Handle<Material>);
+pub struct MaterialRef(Handle<SceneMaterial>);
 
 /// Geometry and local bounds for an indexed mesh.
 pub struct Mesh {
@@ -25,11 +26,16 @@ pub struct Material {
     pub base: [f32; 4],
 }
 
+pub(super) struct SceneMaterial {
+    pub(super) color: Material,
+    pub(super) texture: Option<BaseColorTexture>,
+}
+
 /// Mesh and material registry used by ECS scene extraction.
 #[derive(Default)]
 pub struct SceneResources {
     meshes: Arena<Mesh>,
-    materials: Arena<Material>,
+    materials: Arena<SceneMaterial>,
 }
 
 impl Mesh {
@@ -54,7 +60,7 @@ impl SceneResources {
             .map(|(handle, mesh)| (handle.index(), mesh))
     }
 
-    pub(super) fn materials(&self) -> impl Iterator<Item = (usize, &Material)> {
+    pub(super) fn materials(&self) -> impl Iterator<Item = (usize, &SceneMaterial)> {
         self.materials
             .iter_borrowed()
             .map(|(handle, material)| (handle.index(), material))
@@ -69,7 +75,26 @@ impl SceneResources {
     /// Registers a material and returns the component that refers to it.
     #[must_use]
     pub fn insert_material(&mut self, material: Material) -> MaterialRef {
-        MaterialRef(self.materials.insert(material))
+        MaterialRef(self.materials.insert(SceneMaterial {
+            color: material,
+            texture: None,
+        }))
+    }
+
+    /// Registers an opaque base color factor and a shared sRGB texture.
+    ///
+    /// Scene creation uploads the texture, validates its sRGB role, and binds its
+    /// sampler. The texture affects RGB. Alpha comes from the material factor.
+    #[must_use]
+    pub fn insert_textured_material(
+        &mut self,
+        material: Material,
+        texture: BaseColorTexture,
+    ) -> MaterialRef {
+        MaterialRef(self.materials.insert(SceneMaterial {
+            color: material,
+            texture: Some(texture),
+        }))
     }
 
     /// Unregisters a mesh from this CPU catalog.
@@ -79,7 +104,7 @@ impl SceneResources {
 
     /// Unregisters a material from this CPU catalog.
     pub fn remove_material(&mut self, reference: &MaterialRef) -> Option<Material> {
-        self.materials.remove(&reference.0)
+        self.materials.remove(&reference.0).map(|entry| entry.color)
     }
 
     /// Resolves a live mesh reference from this registry.
@@ -91,7 +116,7 @@ impl SceneResources {
     /// Resolves a live material reference from this registry.
     #[must_use]
     pub fn material(&self, reference: &MaterialRef) -> Option<&Material> {
-        self.materials.get(&reference.0)
+        self.materials.get(&reference.0).map(|entry| &entry.color)
     }
 }
 
