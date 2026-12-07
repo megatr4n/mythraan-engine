@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use mythraan_core::asset_id::AssetId;
 use mythraan_ecs::{CommandBuffer, Entity, World};
 use mythraan_math::{aabb::Aabb, transform::Transform};
@@ -21,6 +23,11 @@ pub fn studio_imported_bounds(world: &World, entity: Entity) -> Option<Aabb> {
     world
         .get::<ImportedStudioMesh>(entity)
         .map(|mesh| mesh.bounds)
+        .or_else(|| {
+            world
+                .get::<StudioModel>(entity)
+                .map(|model| model.asset.bounds)
+        })
 }
 
 /// Stable identifier within one authored studio scene.
@@ -61,9 +68,22 @@ struct PropState {
     name: String,
     id: Option<StudioId>,
     transform: Transform,
-    mesh: MeshRef,
-    material: MaterialRef,
-    imported_mesh: Option<ImportedStudioMesh>,
+    geometry: PropGeometry,
+}
+
+enum PropGeometry {
+    Single(MeshRef, MaterialRef, Option<ImportedStudioMesh>),
+    Model(Arc<ModelAsset>),
+}
+
+pub(crate) struct ModelAsset {
+    pub(crate) bounds: Aabb,
+    pub(crate) parts: Vec<(MeshRef, MaterialRef)>,
+}
+
+pub(crate) struct StudioModel {
+    asset: Arc<ModelAsset>,
+    parts: Vec<Entity>,
 }
 
 impl DeleteStudioProp {
@@ -104,13 +124,20 @@ impl PropState {
         if world.parent(entity).is_some() || world.children(entity).is_some() {
             return None;
         }
+        let geometry = if let Some(model) = world.get::<StudioModel>(entity) {
+            PropGeometry::Model(Arc::clone(&model.asset))
+        } else {
+            PropGeometry::Single(
+                world.get::<MeshRef>(entity)?.clone(),
+                world.get::<MaterialRef>(entity)?.clone(),
+                world.get::<ImportedStudioMesh>(entity).copied(),
+            )
+        };
         Some(Self {
             name: world.get::<StudioName>(entity)?.0.clone(),
             id: world.get::<StudioId>(entity).copied(),
             transform: *world.get::<Transform>(entity)?,
-            mesh: world.get::<MeshRef>(entity)?.clone(),
-            material: world.get::<MaterialRef>(entity)?.clone(),
-            imported_mesh: world.get::<ImportedStudioMesh>(entity).copied(),
+            geometry,
         })
     }
 
@@ -120,50 +147,106 @@ impl PropState {
                 == Some(self.name.as_str())
             && world.parent(entity).is_none()
             && world.children(entity).is_none()
-            && world.get::<ImportedStudioMesh>(entity).copied() == self.imported_mesh
+            && match &self.geometry {
+                PropGeometry::Single(_, _, imported) => {
+                    world.get::<ImportedStudioMesh>(entity).copied() == *imported
+                        && world.get::<MeshRef>(entity).is_some()
+                        && world.get::<MaterialRef>(entity).is_some()
+                }
+                PropGeometry::Model(asset) => {
+                    world.get::<StudioModel>(entity).is_some_and(|model| {
+                        Arc::ptr_eq(asset, &model.asset)
+                            && model.parts.len() == asset.parts.len()
+                            && model.parts.iter().all(|&part| world.is_alive(part))
+                    })
+                }
+            }
     }
 
     fn remove(&mut self, world: &mut World, entity: Entity) -> bool {
         if !self.matches(world, entity) {
             return false;
         }
-        let Some(mesh) = world.get::<MeshRef>(entity).cloned() else {
-            return false;
-        };
-        let Some(material) = world.get::<MaterialRef>(entity).cloned() else {
-            return false;
-        };
         let mut commands = CommandBuffer::new();
+        if let Some(model) = world.get::<StudioModel>(entity) {
+            for &part in &model.parts {
+                commands.despawn(part);
+            }
+        } else if let (
+            PropGeometry::Single(mesh, material, _),
+            Some(live_mesh),
+            Some(live_material),
+        ) = (
+            &mut self.geometry,
+            world.get::<MeshRef>(entity),
+            world.get::<MaterialRef>(entity),
+        ) {
+            *mesh = live_mesh.clone();
+            *material = live_material.clone();
+        }
         commands.despawn(entity);
         let report = commands.flush(world);
-        if !report.failures().is_empty() || world.is_alive(entity) {
-            return false;
-        }
-        self.mesh = mesh;
-        self.material = material;
-        true
+        report.failures().is_empty() && !world.is_alive(entity)
     }
 
     fn spawn(&self, world: &mut World) -> Option<Entity> {
         let mut commands = CommandBuffer::new();
         let prop = commands.spawn();
+        let mut pending = Vec::new();
         commands.insert(&prop, StudioName(self.name.clone()));
         if let Some(id) = self.id {
             commands.insert(&prop, id);
         }
         commands.insert(&prop, self.transform);
-        commands.insert(&prop, self.mesh.clone());
-        commands.insert(&prop, self.material.clone());
-        if let Some(mesh) = self.imported_mesh {
-            commands.insert(&prop, mesh);
+        match &self.geometry {
+            PropGeometry::Single(mesh, material, imported) => {
+                commands.insert(&prop, mesh.clone());
+                commands.insert(&prop, material.clone());
+                if let Some(imported) = imported {
+                    commands.insert(&prop, *imported);
+                }
+            }
+            PropGeometry::Model(asset) => {
+                for (mesh, material) in &asset.parts {
+                    let part = commands.spawn();
+                    commands.insert(&part, self.transform);
+                    commands.insert(&part, mesh.clone());
+                    commands.insert(&part, material.clone());
+                    pending.push(part);
+                }
+            }
         }
         let report = commands.flush(world);
-        let entity = report.resolve(&prop)?;
-        if !report.failures().is_empty() {
-            world.despawn(entity);
-            return None;
+        let parts: Vec<_> = pending
+            .iter()
+            .filter_map(|part| report.resolve(part))
+            .collect();
+        let root = report.resolve(&prop);
+        if report.failures().is_empty()
+            && parts.len() == pending.len()
+            && let Some(entity) = root
+        {
+            if let PropGeometry::Model(asset) = &self.geometry {
+                if world
+                    .insert(
+                        entity,
+                        StudioModel {
+                            asset: Arc::clone(asset),
+                            parts: parts.clone(),
+                        },
+                    )
+                    .is_ok()
+                {
+                    return Some(entity);
+                }
+            } else {
+                return Some(entity);
+            }
         }
-        Some(entity)
+        for entity in parts.into_iter().chain(root) {
+            world.despawn(entity);
+        }
+        None
     }
 }
 
@@ -183,9 +266,7 @@ pub(crate) fn spawn_imported_prop(
             order: local,
         }),
         transform: Transform::IDENTITY,
-        mesh,
-        material,
-        imported_mesh: Some(imported),
+        geometry: PropGeometry::Single(mesh, material, Some(imported)),
     }
     .spawn(world)
 }
@@ -243,11 +324,8 @@ impl StudioPropSnapshot {
 
     fn matching_entity(&self, world: &World) -> Option<Entity> {
         let entity = self.target.resolve(world)?;
-        (self.prop.matches(world, entity)
-            && world.get::<StudioId>(entity).copied() == self.prop.id
-            && world.get::<MeshRef>(entity).is_some()
-            && world.get::<MaterialRef>(entity).is_some())
-        .then_some(entity)
+        (self.prop.matches(world, entity) && world.get::<StudioId>(entity).copied() == self.prop.id)
+            .then_some(entity)
     }
 }
 
@@ -417,5 +495,46 @@ mod tests {
             world.get::<ImportedStudioMesh>(restored).unwrap().bounds,
             bounds
         );
+    }
+
+    #[test]
+    fn textured_placement_history_keeps_copies_independent() {
+        let (mut world, template, _) = fixture();
+        identify_scene(&mut world);
+        let handles = (
+            world.get::<MeshRef>(template).unwrap().clone(),
+            world.get::<MaterialRef>(template).unwrap().clone(),
+        );
+        let bounds = Aabb {
+            min: Vec3::ZERO,
+            max: Vec3::splat(2.0),
+        };
+        let model = std::sync::Arc::new(ModelAsset {
+            bounds,
+            parts: vec![handles.clone(), handles],
+        });
+        let make = |local| PropState {
+            name: format!("Model {local}"),
+            id: Some(StudioId {
+                local,
+                order: local,
+            }),
+            transform: Transform::IDENTITY,
+            geometry: PropGeometry::Model(model.clone()),
+        };
+        let a = make(18).spawn(&mut world).unwrap();
+        let b = make(19).spawn(&mut world).unwrap();
+        assert_eq!(studio_outliner(&world).len(), 3);
+        assert_eq!(studio_imported_bounds(&world, a), Some(bounds));
+        assert_eq!(world.query::<&MeshRef>().count(), 5);
+        let mut edit = StudioPropSnapshot::capture(&world, a).unwrap();
+        for _ in 0..5 {
+            assert!(edit.remove(&mut world));
+            assert_eq!(world.query::<&MeshRef>().count(), 3);
+            assert!(world.is_alive(b));
+            let restored = edit.restore(&mut world).unwrap();
+            assert_ne!(restored, a);
+            assert_eq!(world.query::<&MeshRef>().count(), 5);
+        }
     }
 }
