@@ -6,6 +6,7 @@ mod glb;
 mod metadata;
 mod metadata_source;
 mod source;
+mod texture;
 
 pub use glb::{
     GlbError, GltfLoadError, StaticMesh, StaticModel, StaticPart, StaticVertex, decode_static_glb,
@@ -17,3 +18,4 @@ pub use metadata_source::{
     locate_glb_assets,
 };
 pub use source::{GlbLoadError, load_static_glb, load_static_model_glb};
+pub use texture::{DecodedTexture, TextureDecodeError, TextureRole, decode_texture};
