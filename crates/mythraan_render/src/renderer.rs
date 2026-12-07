@@ -9,7 +9,8 @@ use mythraan_ecs::World;
 use mythraan_math::camera::Camera;
 
 use crate::scene::{
-    Mesh, MeshRef, SceneFrameStats, SceneOptions, SceneRenderer, SceneResources, ShadowMap,
+    MaterialRef, Mesh, MeshRef, ModelPart, ModelUploadError, SceneFrameStats, SceneOptions,
+    SceneRenderer, SceneResources, ShadowMap,
 };
 
 use crate::{
@@ -309,6 +310,21 @@ impl<W: WindowHandle> Renderer<W> {
         mesh: Mesh,
     ) -> Result<MeshRef, GpuError> {
         scene.register_mesh(&mut self.gpu, mesh).await
+    }
+
+    /// Registers a decoded model in one batch on this renderer's device.
+    ///
+    /// Returns the mesh and material reference for each part in input order.
+    ///
+    /// # Errors
+    /// Returns the failed upload stage and its cause. The previous scene
+    /// catalog and graph remain active.
+    pub async fn register_scene_model(
+        &mut self,
+        scene: &mut SceneRenderer,
+        parts: Vec<ModelPart>,
+    ) -> Result<Vec<(MeshRef, MaterialRef)>, ModelUploadError> {
+        scene.register_model(&mut self.gpu, parts).await
     }
 
     /// Enables directional shadows for a grid. A required mode reports unavailable hardware.
