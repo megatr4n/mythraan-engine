@@ -70,7 +70,7 @@ fn quad() -> Mesh {
     }
 }
 
-fn expected_pixel(texel: usize) -> [u8; 4] {
+fn expected_pixel(texel: usize, visibility: f32) -> [u8; 4] {
     let linear = PIXELS[texel].map(|channel| {
         let srgb = f32::from(channel) / 255.0;
         if srgb <= 0.040_45 {
@@ -86,7 +86,7 @@ fn expected_pixel(texel: usize) -> [u8; 4] {
         Vec3::new(x, y, z),
         Vec3::new(r, g, b),
         ambient,
-        intensity,
+        intensity * visibility,
     );
     let [r, g, b] = lit.to_array().map(|value| {
         let srgb = if value <= 0.003_130_8 {
@@ -108,6 +108,8 @@ fn textured_scene_matches_srgb_material_samples() {
         let target = gpu.create_readback_target(extent).await.unwrap();
         let mut catalog = SceneResources::default();
         let mesh = catalog.insert_mesh(quad());
+        let occluder = catalog.insert_mesh(Mesh::unit_cube());
+        let occluder_material = catalog.insert_material(Material { base: [1.0; 4] });
         let material = catalog.insert_textured_material(
             Material { base: FACTOR },
             base_color_texture(TextureRole::Srgb),
@@ -145,7 +147,7 @@ fn textured_scene_matches_srgb_material_samples() {
             for (x, y, texel) in [(20, 20, 2), (44, 20, 3), (20, 44, 0), (44, 44, 1)] {
                 let offset = (y * 64 + x) * 4;
                 let actual = &pixels[offset..offset + 4];
-                let expected = expected_pixel(texel);
+                let expected = expected_pixel(texel, 1.0);
                 assert!(
                     actual
                         .iter()
@@ -155,5 +157,42 @@ fn textured_scene_matches_srgb_material_samples() {
                 );
             }
         }
+
+        // Center a caster upstream along the light ray through the upper-right sample.
+        let caster = world.spawn().unwrap();
+        world.insert(caster, occluder).unwrap();
+        world.insert(caster, occluder_material).unwrap();
+        world
+            .insert(
+                caster,
+                Transform {
+                    translation: Vec3::new(0.11, 1.27, 0.60),
+                    scale: Vec3::splat(0.35),
+                    ..Transform::IDENTITY
+                },
+            )
+            .unwrap();
+        world.propagate_transforms().unwrap();
+        let (pixels, _) = scene
+            .capture(
+                &mut gpu,
+                &target,
+                &world,
+                extent,
+                camera,
+                SceneOptions::default(),
+            )
+            .await
+            .unwrap();
+        let offset = (20 * 64 + 44) * 4;
+        let actual = &pixels[offset..offset + 4];
+        let expected = expected_pixel(3, 0.0);
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(&a, b)| a.abs_diff(b) <= 2),
+            "shadowed texture: expected {expected:?}, got {actual:?}"
+        );
     });
 }
