@@ -3,25 +3,32 @@ use std::{
     fs::File,
     io::{self, Read},
     path::Path,
+    sync::Arc,
 };
 
-use mythraan_assets::import_glb_asset;
+use mythraan_assets::{import_glb_asset, load_static_material_model_gltf};
 use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
 use mythraan_ecs::{Entity, World};
-use mythraan_math::glam::Vec3;
+use mythraan_math::{glam::Vec3, transform::Transform};
 use mythraan_render::{
     GpuError,
-    scene::{MaterialRef, Mesh, MeshRef},
+    scene::{MaterialRef, Mesh, MeshRef, ModelPart, ModelUploadError},
 };
 
 use crate::{
     STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioProp,
-    studio_edit::{ImportedStudioMesh, StudioId, StudioName, spawn_imported_prop},
+    studio_edit::{
+        ImportedStudioMesh, ModelAsset, StudioId, StudioName, spawn_imported_prop,
+        spawn_textured_model,
+    },
     studio_scene::ImportedMeshes,
     studio_target::identify_scene,
 };
 
-use super::{glb_preview::pack_for_studio, scene::block};
+use super::{
+    glb_preview::{pack_for_studio, pack_textured_model},
+    scene::block,
+};
 
 mod document;
 #[cfg(test)]
@@ -34,6 +41,14 @@ pub(super) struct StudioProps {
     placed: u64,
     next_id: u64,
     imported: ImportedMeshes,
+    textured: Vec<TexturedSource>,
+    textured_placements: u64,
+}
+
+struct TexturedSource {
+    mount: Arc<DirVfs>,
+    path: String,
+    asset: Arc<ModelAsset>,
 }
 
 impl StudioProps {
@@ -67,6 +82,8 @@ impl StudioProps {
             placed: 0,
             next_id,
             imported: ImportedMeshes::new(),
+            textured: Vec::new(),
+            textured_placements: 0,
         })
     }
 
@@ -157,6 +174,63 @@ impl StudioProps {
         )
         .ok_or_else(|| io::Error::other("could not place the imported GLB"))?;
         self.next_id = next_id;
+        Ok(entity)
+    }
+
+    pub(super) fn import_textured(
+        &mut self,
+        world: &mut World,
+        mount: &Arc<DirVfs>,
+        path: &str,
+        upload: impl FnOnce(Vec<ModelPart>) -> Result<Vec<(MeshRef, MaterialRef)>, ModelUploadError>,
+    ) -> Result<Entity, Box<dyn Error>> {
+        let next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("studio object identifiers exhausted"))?;
+        let name = Path::new(path)
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| io::Error::other("expected a relative glTF filename"))?;
+        let asset = if let Some(source) = self
+            .textured
+            .iter()
+            .find(|source| source.path == path && Arc::ptr_eq(&source.mount, mount))
+        {
+            Arc::clone(&source.asset)
+        } else {
+            let (bounds, packed) =
+                pack_textured_model(load_static_material_model_gltf(mount, path)?)?;
+            let parts = upload(packed).map_err(|(stage, error)| {
+                io::Error::other(format!("{path} at {stage:?}: {error}"))
+            })?;
+            let asset = Arc::new(ModelAsset { bounds, parts });
+            self.textured.push(TexturedSource {
+                mount: Arc::clone(mount),
+                path: path.to_owned(),
+                asset: Arc::clone(&asset),
+            });
+            asset
+        };
+        let placement = self.textured_placements;
+        let transform = Transform {
+            translation: Vec3::new(
+                (placement % 4) as f32 * 3.25,
+                0.0,
+                (placement / 4) as f32 * 3.25,
+            ),
+            ..Transform::IDENTITY
+        };
+        let entity = spawn_textured_model(
+            world,
+            format!("{name} {}", self.next_id),
+            self.next_id,
+            asset,
+            transform,
+        )
+        .ok_or_else(|| io::Error::other("could not place the textured model"))?;
+        self.next_id = next_id;
+        self.textured_placements += 1;
         Ok(entity)
     }
 }

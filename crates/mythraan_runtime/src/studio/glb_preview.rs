@@ -8,11 +8,46 @@ use mythraan_math::{
     glam::{DVec3, Vec3},
     transform::Transform,
 };
-use mythraan_render::scene::{Material, MaterialRef, Mesh, SceneResources};
+use mythraan_render::scene::{Material, MaterialRef, Mesh, ModelPart, SceneResources};
 
 use crate::studio_scene::{EDITOR_STUDIO_SRGB, studio_material};
 
 const PREVIEW_SPAN: f64 = 3.0;
+
+pub(super) fn pack_textured_model(
+    model: StaticMaterialModel,
+) -> io::Result<(Aabb, Vec<ModelPart>)> {
+    let fit = PreviewFit::new(model.bounds)?;
+    let bounds = Aabb {
+        min: fit.position(model.bounds.min),
+        max: fit.position(model.bounds.max),
+    };
+    let parts = model
+        .parts
+        .into_iter()
+        .map(|part| {
+            let source = part.primitive;
+            let mesh = pack_mesh(&source.geometry, &fit).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "node {}, mesh {}, primitive {}: {error}",
+                        source.node_index, source.mesh_index, source.primitive_index
+                    ),
+                )
+            })?;
+            let [r, g, b, _] = part.base_color_factor;
+            Ok(ModelPart {
+                mesh,
+                material: Material {
+                    base: [r, g, b, 1.0],
+                },
+                base_color_texture: part.base_color_texture,
+            })
+        })
+        .collect::<io::Result<_>>()?;
+    Ok((bounds, parts))
+}
 
 pub(super) fn pack_for_studio(model: &StaticModel) -> io::Result<Mesh> {
     let fit = PreviewFit::new(model.bounds)?;

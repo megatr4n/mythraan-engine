@@ -12,6 +12,70 @@ use std::{
 const MODEL: &str = "cantilever.glb";
 const FIXTURE: &[u8] = include_bytes!("../../../examples/walkthrough/data/cantilever.glb");
 
+#[test]
+fn textured_import_reuses_upload_preserves_other_placement_and_retries_failures() {
+    let directory =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/walkthrough/data");
+    let mount = Arc::new(DirVfs::new(directory).unwrap());
+    let path = "signal-panel/panel.gltf";
+    let (mut world, mut catalog, _) = super::super::scene::Mode::Editor.setup().unwrap();
+    let mut props = StudioProps::new(&mut world).unwrap();
+    let before = studio_outliner(&world);
+    assert!(
+        props
+            .import_textured(&mut world, &mount, "missing.gltf", |_| panic!(
+                "missing source uploaded"
+            ))
+            .is_err()
+    );
+    assert!(
+        props
+            .import_textured(&mut world, &mount, path, |_| {
+                Err((
+                    mythraan_render::scene::ModelUploadStage::Mesh(2),
+                    GpuError::InvalidDescriptor("test rejection"),
+                ))
+            })
+            .is_err()
+    );
+    assert_eq!(studio_outliner(&world), before);
+    let first = props
+        .import_textured(&mut world, &mount, path, |parts| {
+            assert_eq!(parts.len(), 2);
+            assert!(parts[0].base_color_texture.is_none());
+            assert!(parts[1].base_color_texture.is_some());
+            Ok(parts
+                .into_iter()
+                .map(|part| {
+                    (
+                        catalog.insert_mesh(part.mesh),
+                        catalog.insert_material(part.material),
+                    )
+                })
+                .collect())
+        })
+        .unwrap();
+    let import = |props: &mut StudioProps, world: &mut World| {
+        props
+            .import_textured(world, &mount, path, |_| panic!("cached source uploaded"))
+            .unwrap()
+    };
+    let other = import(&mut props, &mut world);
+    let other_transform = *world.get::<Transform>(other).unwrap();
+    let mut edit = StudioPropSnapshot::capture(&world, first).unwrap();
+    for _ in 0..5 {
+        assert!(edit.remove(&mut world));
+        assert_eq!(studio_outliner(&world).len(), before.len() + 1);
+        assert_eq!(world.get::<Transform>(other), Some(&other_transform));
+        assert!(edit.restore(&mut world).is_some());
+        assert_eq!(studio_outliner(&world).len(), before.len() + 2);
+    }
+    assert!(edit.remove(&mut world));
+    let third = import(&mut props, &mut world);
+    assert_ne!(world.get::<Transform>(third), Some(&other_transform));
+    assert_eq!(props.textured.len(), 1);
+}
+
 struct Project(PathBuf);
 
 impl Project {

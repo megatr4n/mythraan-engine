@@ -191,6 +191,19 @@ pub trait StudioOverlay {
         None
     }
 
+    /// Takes a mounted textured glTF import request for the next frame.
+    fn take_textured_import(&mut self) -> Option<(Arc<DirVfs>, String)> {
+        None
+    }
+
+    /// Reports completion of a textured glTF placement.
+    fn textured_import_finished(
+        &mut self,
+        _world: &mut World,
+        _result: Result<Entity, Box<dyn std::error::Error>>,
+    ) {
+    }
+
     /// Receives a placement or recoverable import failure before editing the scene.
     fn glb_import_finished(
         &mut self,

@@ -289,6 +289,19 @@ impl Active {
                 overlay.glb_import_finished(&mut self.world, result);
                 editor.objects = studio_outliner(&self.world);
             }
+            if let Some((mount, path)) = overlay.take_textured_import() {
+                let result =
+                    editor
+                        .props
+                        .import_textured(&mut self.world, &mount, &path, |parts| {
+                            block_on(self.renderer.register_scene_model(&mut self.scene, parts))
+                        });
+                if result.is_ok() {
+                    editor.presented = None;
+                }
+                overlay.textured_import_finished(&mut self.world, result);
+                editor.objects = studio_outliner(&self.world);
+            }
             self.world.advance_change_tick()?;
             editor
                 .objects

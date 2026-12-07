@@ -280,6 +280,26 @@ impl PropState {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn spawn_textured_model(
+    world: &mut World,
+    name: String,
+    local: u64,
+    asset: Arc<ModelAsset>,
+    transform: Transform,
+) -> Option<Entity> {
+    PropState {
+        name,
+        id: Some(StudioId {
+            local,
+            order: local,
+        }),
+        transform,
+        geometry: PropGeometry::Model(asset),
+    }
+    .spawn(world)
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn spawn_imported_prop(
     world: &mut World,
     name: String,

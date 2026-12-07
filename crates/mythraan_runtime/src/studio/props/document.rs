@@ -48,6 +48,8 @@ impl StudioProps {
             mesh,
             material,
             imported,
+            textured: Vec::new(),
+            textured_placements: 0,
             next: next_names(document.objects()),
             placed: document.objects().len() as u64,
             next_id: document.next_local_id(),
