@@ -196,3 +196,53 @@ fn textured_scene_matches_srgb_material_samples() {
         );
     });
 }
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn textured_materials_share_uploads_and_release_gpu_resources() {
+    use super::gpu_data::SceneGpu;
+    use mythraan_gpu::GpuError;
+
+    crate::golden::block_on(async {
+        let mut gpu = Gpu::open_headless().await.unwrap();
+        let baseline = gpu.live_resource_count().unwrap();
+        let mut catalog = SceneResources::default();
+        let image = base_color_texture(TextureRole::Srgb);
+
+        let _ = catalog.insert_textured_material(
+            Material { base: FACTOR },
+            BaseColorTexture {
+                pixels: Arc::clone(&image.pixels),
+                sampler: image.sampler,
+            },
+        );
+        let _ = catalog.insert_textured_material(
+            Material { base: [1.0; 4] },
+            BaseColorTexture {
+                pixels: image.pixels,
+                sampler: TextureSampler::default(),
+            },
+        );
+        let _ = catalog.insert_material(Material { base: [1.0; 4] });
+
+        let uploaded = SceneGpu::new(&mut gpu, &catalog, ColorFormat::Rgba8Srgb)
+            .await
+            .unwrap();
+        assert_eq!(uploaded.material_images, [[2, 2], [1; 2]]);
+        assert!(gpu.live_resource_count().unwrap() > baseline);
+        drop(uploaded);
+        gpu.wait_idle().unwrap();
+        assert_eq!(gpu.live_resource_count().unwrap(), baseline);
+
+        let _ = catalog.insert_textured_material(
+            Material { base: [1.0; 4] },
+            base_color_texture(TextureRole::Linear),
+        );
+        assert!(matches!(
+            SceneGpu::new(&mut gpu, &catalog, ColorFormat::Rgba8Srgb).await,
+            Err(GpuError::InvalidDescriptor("base color image must be sRGB"))
+        ));
+        gpu.wait_idle().unwrap();
+        assert_eq!(gpu.live_resource_count().unwrap(), baseline);
+    });
+}
