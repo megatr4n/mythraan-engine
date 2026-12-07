@@ -8,7 +8,7 @@ use crate::graph::{
     TextureDesc, TextureUse, Write,
 };
 
-use super::gpu_data::{GLOBAL_BYTES, SceneGpu};
+use super::gpu_data::{GLOBAL_BYTES, GpuMesh, SceneGpu};
 use super::shadow_resources::ShadowResources;
 
 pub(super) struct SceneGraph {
@@ -18,6 +18,13 @@ pub(super) struct SceneGraph {
     pub(super) multisampled_color: Option<TextureHandle>,
     pub(super) plan: Plan,
     _ownership: ResourceScope,
+}
+
+pub(super) struct GraphCatalog<'a> {
+    pub(super) active: &'a SceneGpu,
+    // Every added mesh has one additional material group.
+    pub(super) meshes: &'a [GpuMesh],
+    pub(super) images: &'a [[u32; 2]],
 }
 
 impl SceneGraph {
@@ -30,18 +37,46 @@ impl SceneGraph {
         output: TextureUse,
         shadow: Option<&ShadowResources>,
     ) -> Result<Self, GpuError> {
+        Self::from_catalog(
+            gpu,
+            GraphCatalog {
+                active: catalog,
+                meshes: &[],
+                images: &[],
+            },
+            object_bytes,
+            size,
+            color,
+            output,
+            shadow,
+        )
+        .await
+    }
+
+    pub(super) async fn from_catalog(
+        gpu: &mut Gpu,
+        catalog: GraphCatalog<'_>,
+        object_bytes: u64,
+        size: [u32; 2],
+        color: ColorFormat,
+        output: TextureUse,
+        shadow: Option<&ShadowResources>,
+    ) -> Result<Self, GpuError> {
         let meshes = catalog
+            .active
             .meshes
             .iter()
             .flatten()
+            .chain(catalog.meshes)
             .map(|mesh| (mesh.vertex_bytes, u64::from(mesh.index_count) * 2));
-        let materials = catalog.materials.iter().flatten().count();
+        let materials = catalog.active.materials.iter().flatten().count() + catalog.meshes.len();
+        let material_images = catalog.active.material_images.iter().chain(catalog.images);
         let invalid = |_| GpuError::InvalidDescriptor("invalid instance graph");
         let msaa4 = shadow.is_some_and(ShadowResources::msaa4);
         let (mut graph, mut operation) = Self::declare(
             meshes,
             materials,
-            &catalog.material_images,
+            material_images,
             object_bytes,
             color,
             output,
@@ -167,10 +202,10 @@ impl SceneGraph {
         Ok(())
     }
 
-    fn declare(
+    fn declare<'a>(
         meshes: impl Iterator<Item = (u64, u64)>,
         materials: usize,
-        material_images: &[[u32; 2]],
+        material_images: impl IntoIterator<Item = &'a [u32; 2]>,
         object_bytes: u64,
         color: ColorFormat,
         output: TextureUse,
