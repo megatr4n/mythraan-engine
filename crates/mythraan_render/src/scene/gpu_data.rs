@@ -9,7 +9,7 @@ use mythraan_gpu::{
     VertexFormat, VertexLayout, Visibility,
 };
 
-use super::{Mesh, SceneResources};
+use super::{Material, Mesh, SceneResources};
 
 pub(super) const GLOBAL_BYTES: usize = 160;
 
@@ -140,37 +140,15 @@ impl SceneGpu {
         let mut uploads = MaterialUploads::default();
         let mut materials = Vec::new();
         for (slot, material) in resources.materials() {
-            let (texture, sampler) = uploads
-                .bindings(gpu, &mut ownership, material.texture.as_ref())
-                .await?;
-            let buffer = gpu.create_buffer(16, BufferKind::Uniform).await?;
-            ownership.track(ScopedResource::Buffer(buffer.clone()));
-            gpu.write_buffers(&[BufferUpload {
-                buffer: &buffer,
-                offset: 0,
-                bytes: &crate::cube_uniform::encode_vec4(material.color.base),
-            }])
-            .await?;
-            let group = gpu
-                .create_bind_group(
+            let group = uploads
+                .upload(
+                    gpu,
+                    &mut ownership,
                     &material_layout,
-                    &[
-                        BindGroupEntry {
-                            binding: 0,
-                            resource: Binding::Buffer(&buffer),
-                        },
-                        BindGroupEntry {
-                            binding: 1,
-                            resource: Binding::Texture(&texture),
-                        },
-                        BindGroupEntry {
-                            binding: 2,
-                            resource: Binding::Sampler(&sampler),
-                        },
-                    ],
+                    &material.color,
+                    material.texture.as_ref(),
                 )
                 .await?;
-            ownership.track(ScopedResource::BindGroup(group.clone()));
             materials.resize_with(slot + 1, || None);
             if let Some(entry) = materials.get_mut(slot) {
                 *entry = Some(group);
@@ -236,6 +214,46 @@ struct MaterialUploads {
 }
 
 impl MaterialUploads {
+    async fn upload(
+        &mut self,
+        gpu: &mut Gpu,
+        ownership: &mut ResourceScope,
+        layout: &BindGroupLayoutHandle,
+        material: &Material,
+        image: Option<&BaseColorTexture>,
+    ) -> Result<BindGroupHandle, GpuError> {
+        let (texture, sampler) = self.bindings(gpu, ownership, image).await?;
+        let buffer = gpu.create_buffer(16, BufferKind::Uniform).await?;
+        ownership.track(ScopedResource::Buffer(buffer.clone()));
+        gpu.write_buffers(&[BufferUpload {
+            buffer: &buffer,
+            offset: 0,
+            bytes: &crate::cube_uniform::encode_vec4(material.base),
+        }])
+        .await?;
+        let group = gpu
+            .create_bind_group(
+                layout,
+                &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: Binding::Buffer(&buffer),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: Binding::Texture(&texture),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: Binding::Sampler(&sampler),
+                    },
+                ],
+            )
+            .await?;
+        ownership.track(ScopedResource::BindGroup(group.clone()));
+        Ok(group)
+    }
+
     async fn bindings(
         &mut self,
         gpu: &mut Gpu,
