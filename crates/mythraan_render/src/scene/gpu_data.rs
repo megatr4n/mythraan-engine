@@ -109,21 +109,7 @@ impl SceneGpu {
                     ],
                     vertex_entry: "vertex_main".into(),
                     fragment_entry: "fragment_main".into(),
-                    vertex_buffers: vec![VertexLayout {
-                        stride: 32,
-                        attributes: vec![
-                            VertexAttribute {
-                                offset: 0,
-                                location: 0,
-                                format: VertexFormat::Float32x3,
-                            },
-                            VertexAttribute {
-                                offset: 12,
-                                location: 1,
-                                format: VertexFormat::Float32x3,
-                            },
-                        ],
-                    }],
+                    vertex_buffers: vec![opaque_vertex_layout()],
                     target,
                 },
                 DepthFormat::Depth32Float,
@@ -166,6 +152,24 @@ impl SceneGpu {
             pipeline,
             ownership,
         })
+    }
+}
+
+pub(super) fn opaque_vertex_layout() -> VertexLayout {
+    VertexLayout {
+        stride: 32,
+        attributes: vec![
+            VertexAttribute {
+                offset: 0,
+                location: 0,
+                format: VertexFormat::Float32x3,
+            },
+            VertexAttribute {
+                offset: 12,
+                location: 1,
+                format: VertexFormat::Float32x3,
+            },
+        ],
     }
 }
 

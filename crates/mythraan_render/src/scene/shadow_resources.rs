@@ -1,9 +1,8 @@
-use super::gpu_data::SceneGpu;
+use super::gpu_data::{SceneGpu, opaque_vertex_layout};
 use mythraan_gpu::{
     BindGroupEntry, BindGroupHandle, Binding, BindingKind, BindingLayout, BufferHandle, BufferKind,
     ColorFormat, DepthFormat, DepthTextureHandle, Gpu, GpuError, RenderPipelineDesc,
-    RenderPipelineHandle, ResourceScope, ScopedResource, ShadowPipelineDesc, VertexAttribute,
-    VertexFormat, VertexLayout, Visibility,
+    RenderPipelineHandle, ResourceScope, ScopedResource, ShadowPipelineDesc, Visibility,
 };
 
 pub(super) const LIGHT_BYTES: usize = 80;
@@ -116,21 +115,7 @@ impl ShadowResources {
             .create_shader(include_str!("../../shaders/scene_shadow.wgsl"))
             .await?;
         ownership.track(ScopedResource::Shader(shader.clone()));
-        let vertices = VertexLayout {
-            stride: 32,
-            attributes: vec![
-                VertexAttribute {
-                    offset: 0,
-                    location: 0,
-                    format: VertexFormat::Float32x3,
-                },
-                VertexAttribute {
-                    offset: 12,
-                    location: 1,
-                    format: VertexFormat::Float32x3,
-                },
-            ],
-        };
+        let vertices = opaque_vertex_layout();
         let writer = gpu
             .create_shadow_pipeline(ShadowPipelineDesc {
                 shader: shader.clone(),
