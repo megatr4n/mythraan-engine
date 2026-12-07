@@ -1,6 +1,6 @@
 use std::io;
 
-use gltf::buffer::Source;
+use gltf::{Document, buffer::Source};
 use mythraan_core::vfs::DirVfs;
 use thiserror::Error;
 
@@ -66,6 +66,26 @@ pub enum GltfLoadError {
 /// Returns an error for an invalid or unsupported document, an unsafe buffer URI,
 /// a missing or truncated file, or an exceeded import budget.
 pub fn load_static_model_gltf(mount: &DirVfs, path: &str) -> Result<StaticModel, GltfLoadError> {
+    read_gltf_source(mount, path)?.bake(path)
+}
+
+pub(super) struct GltfSource {
+    pub(super) document: Document,
+    pub(super) buffers: Vec<Vec<u8>>,
+}
+
+impl GltfSource {
+    pub(super) fn bake(&self, path: &str) -> Result<StaticModel, GltfLoadError> {
+        bake_scene(&self.document, &self.buffers, &mut MeshBudget::default()).map_err(|source| {
+            GltfLoadError::Decode {
+                path: path.into(),
+                source,
+            }
+        })
+    }
+}
+
+pub(super) fn read_gltf_source(mount: &DirVfs, path: &str) -> Result<GltfSource, GltfLoadError> {
     let manifest = mount
         .read_bounded(path, MAX_SOURCE_BYTES)
         .map_err(|source| GltfLoadError::Read {
@@ -116,7 +136,7 @@ pub fn load_static_model_gltf(mount: &DirVfs, path: &str) -> Result<StaticModel,
             "buffer view outside its declared buffer",
         )));
     }
-    bake_scene(&document, &buffers, &mut MeshBudget::default()).map_err(decode)
+    Ok(GltfSource { document, buffers })
 }
 
 fn resolve_uri(manifest: &str, uri: &str) -> Option<String> {
