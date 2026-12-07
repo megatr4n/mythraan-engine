@@ -86,6 +86,26 @@ pub(crate) struct StudioModel {
     parts: Vec<Entity>,
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn sync_model_parts(world: &mut World, updates: &mut Vec<(Entity, Transform)>) {
+    updates.clear();
+    for (_, (transform, model)) in world.query::<(&Transform, &StudioModel)>() {
+        for &part in &model.parts {
+            if world
+                .get::<Transform>(part)
+                .is_some_and(|current| current != transform)
+            {
+                updates.push((part, *transform));
+            }
+        }
+    }
+    for &(part, transform) in updates.iter() {
+        if let Some(current) = world.get_mut::<Transform>(part) {
+            *current = transform;
+        }
+    }
+}
+
 impl DeleteStudioProp {
     /// Captures a live studio prop with no hierarchy links.
     #[must_use]
@@ -190,6 +210,14 @@ impl PropState {
     }
 
     fn spawn(&self, world: &mut World) -> Option<Entity> {
+        self.spawn_checked(world, |_| true)
+    }
+
+    fn spawn_checked(
+        &self,
+        world: &mut World,
+        ready: impl FnOnce(&[Entity]) -> bool,
+    ) -> Option<Entity> {
         let mut commands = CommandBuffer::new();
         let prop = commands.spawn();
         let mut pending = Vec::new();
@@ -224,6 +252,7 @@ impl PropState {
         let root = report.resolve(&prop);
         if report.failures().is_empty()
             && parts.len() == pending.len()
+            && ready(&parts)
             && let Some(entity) = root
         {
             if let PropGeometry::Model(asset) = &self.geometry {
@@ -527,6 +556,27 @@ mod tests {
         assert_eq!(studio_outliner(&world).len(), 3);
         assert_eq!(studio_imported_bounds(&world, a), Some(bounds));
         assert_eq!(world.query::<&MeshRef>().count(), 5);
+        let moved = Transform {
+            translation: Vec3::new(4.0, 2.0, -1.0),
+            scale: Vec3::new(0.5, 2.0, 1.5),
+            ..Transform::IDENTITY
+        };
+        *world.get_mut::<Transform>(a).unwrap() = moved;
+        let mut updates = Vec::new();
+        sync_model_parts(&mut world, &mut updates);
+        assert_eq!(updates.len(), 2);
+        sync_model_parts(&mut world, &mut updates);
+        assert!(updates.is_empty());
+        world.propagate_transforms().unwrap();
+        let check_parts = |world: &World, root, expected| {
+            let model = world.get::<StudioModel>(root).unwrap();
+            for &part in &model.parts {
+                assert_eq!(*world.get::<Transform>(part).unwrap(), expected);
+                assert!(world.parent(part).is_none());
+            }
+        };
+        check_parts(&world, a, moved);
+        check_parts(&world, b, Transform::IDENTITY);
         let mut edit = StudioPropSnapshot::capture(&world, a).unwrap();
         for _ in 0..5 {
             assert!(edit.remove(&mut world));
@@ -535,6 +585,15 @@ mod tests {
             let restored = edit.restore(&mut world).unwrap();
             assert_ne!(restored, a);
             assert_eq!(world.query::<&MeshRef>().count(), 5);
+            check_parts(&world, restored, moved);
+            check_parts(&world, b, Transform::IDENTITY);
         }
+        let failed = make(20).spawn_checked(&mut world, |parts| {
+            assert_eq!(parts.len(), 2);
+            false
+        });
+        assert!(failed.is_none());
+        assert_eq!(studio_outliner(&world).len(), 3);
+        assert_eq!(world.query::<&MeshRef>().count(), 5);
     }
 }

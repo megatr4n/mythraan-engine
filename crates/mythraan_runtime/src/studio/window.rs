@@ -8,7 +8,7 @@ use std::{
 
 use mythraan_core::vfs::DirVfs;
 use mythraan_ecs::{Entity, Schedule, World};
-use mythraan_math::{camera::Camera, glam::Vec2};
+use mythraan_math::{camera::Camera, glam::Vec2, transform::Transform};
 use mythraan_render::{
     FrameOutcome, PresentMode, Renderer, UiPainter,
     scene::{SceneOptions, SceneRenderer, SceneResources, scene_projection},
@@ -25,7 +25,7 @@ use winit::{
 
 use crate::{
     STUDIO_CUBE_MESH_ID, StudioInput, StudioOverlay, StudioSceneRequest, StudioSceneResponse,
-    StudioView, studio_outliner,
+    StudioView, studio_edit::sync_model_parts, studio_outliner,
 };
 
 use super::{
@@ -103,6 +103,7 @@ struct EditorWindow {
     objects: Vec<(Entity, String)>,
     props: StudioProps,
     presented: Option<StudioView>,
+    model_updates: Vec<(Entity, Transform)>,
 }
 
 async fn prepare_scene(
@@ -196,6 +197,7 @@ impl Active {
                 objects: studio_outliner(&world),
                 props,
                 presented: None,
+                model_updates: Vec::new(),
             })
         } else {
             None
@@ -330,6 +332,7 @@ impl Active {
                     Err(error) => eprintln!("could not add studio object: {error}"),
                 }
             }
+            sync_model_parts(&mut self.world, &mut editor.model_updates);
             self.world.propagate_transforms()?;
             self.window.pre_present_notify();
             let outcome = block_on(self.renderer.draw_studio(
