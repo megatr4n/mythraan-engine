@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use mythraan_assets::TextureRole;
-use mythraan_ecs::World;
+use mythraan_ecs::{Entity, World};
 use mythraan_gpu::{ColorFormat, TextureHandle};
 use mythraan_math::{camera::Camera, glam::Vec3, transform::Transform};
 
 use super::*;
+use crate::graph::{Access, Desc, Format, TextureUse};
 use crate::scene::{SceneOptions, SceneResources, ShadowMap, material_tests::base_color_texture};
 
 const SIZE: [u32; 2] = [64; 2];
@@ -31,7 +32,7 @@ fn parts(count: usize) -> Vec<ModelPart> {
         .collect()
 }
 
-fn add_instance(world: &mut World, (mesh, material): (MeshRef, MaterialRef), x: f32) {
+fn add_instance(world: &mut World, (mesh, material): (MeshRef, MaterialRef), x: f32) -> Entity {
     let entity = world.spawn().unwrap();
     world.insert(entity, mesh).unwrap();
     world.insert(entity, material).unwrap();
@@ -45,6 +46,7 @@ fn add_instance(world: &mut World, (mesh, material): (MeshRef, MaterialRef), x: 
         )
         .unwrap();
     world.propagate_transforms().unwrap();
+    entity
 }
 
 fn baseline() -> (SceneResources, World) {
@@ -86,6 +88,29 @@ fn counts(gpu: &Gpu) -> (usize, usize) {
         gpu.live_resource_count().unwrap(),
         gpu.retired_resource_count().unwrap(),
     )
+}
+
+fn sampled_images(graph: &SceneGraph) -> Vec<[u32; 2]> {
+    let mut extents = Vec::new();
+    graph
+        .plan
+        .visit::<()>(|index, pass| {
+            for &access in &pass.reads {
+                let resource = graph.plan.resource_at(access, index).unwrap();
+                if resource.name == "base color image" {
+                    let Desc::Texture(desc) = resource.desc else {
+                        panic!("base color must describe a texture");
+                    };
+                    assert_eq!(pass.name, "instanced opaque scene");
+                    assert!(matches!(access, Access::Texture(_, TextureUse::SAMPLED)));
+                    assert_eq!(desc.format, Format::Color(COLOR));
+                    extents.push(desc.dimensions(graph.size));
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    extents
 }
 
 async fn reject(
@@ -198,22 +223,23 @@ fn model_upload_renders_solid_and_textured_parts_after_retry() {
         )
         .await;
 
-        let first = scene
-            .register_model_checked(&mut gpu, parts(2), |_| Ok(()))
-            .await
-            .unwrap();
-        let second = scene
-            .register_model_checked(&mut gpu, parts(2), |_| Ok(()))
-            .await
-            .unwrap();
+        let old_depth = scene.graph.as_ref().unwrap().depth.clone();
+        let first = scene.register_model(&mut gpu, parts(2)).await.unwrap();
+        let graph = scene.graph.as_ref().unwrap();
+        assert_ne!(graph.depth, old_depth);
+        assert_eq!(sampled_images(graph), [[1; 2], [1; 2], [2; 2]]);
+
+        let second = scene.register_model(&mut gpu, parts(2)).await.unwrap();
         assert_eq!((first.len(), second.len()), (2, 2));
-        for (old, new) in first.iter().zip(second) {
+        for (old, new) in first.iter().zip(&second) {
             assert_ne!(old.0.slot(), new.0.slot());
             assert_ne!(old.1.slot(), new.1.slot());
         }
-        for (index, pair) in first.into_iter().enumerate() {
-            add_instance(&mut world, pair, [-1.5, 1.5][index]);
-        }
+        let entities: Vec<_> = first
+            .into_iter()
+            .zip([-1.5, 1.5])
+            .map(|(pair, x)| add_instance(&mut world, pair, x))
+            .collect();
         let (mut reference_resources, mut reference_world) = baseline();
         for (index, part) in parts(2).into_iter().enumerate() {
             let mesh = reference_resources.insert_mesh(part.mesh);
@@ -226,12 +252,73 @@ fn model_upload_renders_solid_and_textured_parts_after_retry() {
             add_instance(&mut reference_world, (mesh, material), [-1.5, 1.5][index]);
         }
         let mut reference = shadowed_scene(&mut gpu, reference_resources).await;
+        let expected = capture(&mut reference, &mut gpu, &target, &reference_world).await;
         assert_eq!(
             capture(&mut scene, &mut gpu, &target, &world).await,
-            capture(&mut reference, &mut gpu, &target, &reference_world).await
+            expected
+        );
+        for (entity, (mesh, material)) in entities.into_iter().zip(second) {
+            world.insert(entity, mesh).unwrap();
+            world.insert(entity, material).unwrap();
+        }
+        assert_eq!(
+            capture(&mut scene, &mut gpu, &target, &world).await,
+            expected
         );
         drop((scene, reference));
         gpu.wait_idle().unwrap();
         assert_eq!(counts(&gpu), device_baseline);
+    });
+}
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn model_upload_before_first_frame_declares_one_shared_image() {
+    crate::golden::block_on(async {
+        let mut gpu = Gpu::open_headless().await.unwrap();
+        let target = gpu.create_readback_target(SIZE).await.unwrap();
+        let baseline = counts(&gpu);
+        let mut scene = shadowed_scene(&mut gpu, SceneResources::default()).await;
+        let references = scene.register_model(&mut gpu, parts(3)).await.unwrap();
+        assert!(scene.graph.is_none());
+        let mut world = World::new();
+        for (pair, x) in references.into_iter().zip([-1.5, 0.0, 1.5]) {
+            add_instance(&mut world, pair, x);
+        }
+        let placed = capture(&mut scene, &mut gpu, &target, &world).await;
+        assert_eq!(
+            sampled_images(scene.graph.as_ref().unwrap()),
+            [[1; 2], [2; 2]]
+        );
+        assert_ne!(
+            placed,
+            capture(&mut scene, &mut gpu, &target, &World::new()).await
+        );
+        drop(scene);
+        gpu.wait_idle().unwrap();
+        assert_eq!(counts(&gpu), baseline);
+    });
+}
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn model_upload_rejects_a_scene_owned_by_another_device() {
+    crate::golden::block_on(async {
+        let mut owner = Gpu::open_headless().await.unwrap();
+        let mut other = Gpu::open_headless().await.unwrap();
+        let mut scene = shadowed_scene(&mut owner, SceneResources::default()).await;
+        let before = (counts(&owner), counts(&other));
+        assert!(matches!(
+            scene.register_model(&mut other, parts(2)).await,
+            Err((
+                ModelUploadStage::Model,
+                GpuError::InvalidHandle("resource scope")
+            ))
+        ));
+        owner.wait_idle().unwrap();
+        other.wait_idle().unwrap();
+        assert_eq!((counts(&owner), counts(&other)), before);
+        assert!(scene.resources.meshes().next().is_none());
+        assert!(scene.resources.materials().next().is_none());
     });
 }

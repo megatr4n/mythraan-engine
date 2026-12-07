@@ -102,6 +102,8 @@ fn add_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::{Material, Mesh, material_tests::base_color_texture};
+
     #[test]
     fn model_upload_limits_reject_empty_and_excess_parts() {
         assert!(check_part_count(1).is_ok());
@@ -136,5 +138,29 @@ mod tests {
         assert!(budget.image(2, 4).is_ok());
         assert!(budget.image(3, 1).is_err());
         assert!(Budget::default().image(1, MAX_BYTES + 1).is_err());
+    }
+
+    #[test]
+    fn model_upload_limits_report_the_part_and_kind_of_descriptor_error() {
+        let make_part = || ModelPart {
+            mesh: Mesh::unit_cube(),
+            material: Material { base: [1.0; 4] },
+            base_color_texture: Some(base_color_texture(TextureRole::Srgb)),
+        };
+        let mut parts = [make_part(), make_part()];
+        assert!(validate(&parts).is_ok());
+        parts[1].base_color_texture = Some(base_color_texture(TextureRole::Linear));
+        assert!(matches!(
+            validate(&parts),
+            Err((
+                ModelUploadStage::Material(2),
+                GpuError::InvalidDescriptor("base color image must be sRGB")
+            ))
+        ));
+        parts[0].mesh.indices = Box::new([]);
+        assert!(matches!(
+            validate(&parts),
+            Err((ModelUploadStage::Mesh(1), GpuError::InvalidDescriptor(_)))
+        ));
     }
 }
