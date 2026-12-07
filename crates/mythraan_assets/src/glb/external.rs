@@ -5,8 +5,8 @@ use mythraan_core::vfs::DirVfs;
 use thiserror::Error;
 
 use super::{
-    GlbError, MAX_GLB_BYTES as MAX_SOURCE_BYTES, MeshBudget, StaticModel, buffer_views_fit,
-    document::parse_document, model::bake_scene,
+    GlbError, MAX_GLB_BYTES as MAX_SOURCE_BYTES, MeshBudget, StaticModel, buffer_view_bytes,
+    buffer_views_fit, document::parse_document, model::bake_scene,
 };
 
 /// A static glTF scene with external buffers could not be loaded.
@@ -76,6 +76,13 @@ pub(super) struct GltfSource {
 }
 
 impl GltfSource {
+    pub(super) fn view_bytes(&self, index: usize) -> Option<&[u8]> {
+        buffer_view_bytes(
+            self.document.as_json().buffer_views.get(index)?,
+            &self.buffers,
+        )
+    }
+
     pub(super) fn bake(&self, path: &str) -> Result<StaticModel, GltfLoadError> {
         bake_scene(&self.document, &self.buffers, &mut MeshBudget::default()).map_err(|source| {
             GltfLoadError::Decode {

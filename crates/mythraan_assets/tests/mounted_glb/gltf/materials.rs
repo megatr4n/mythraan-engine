@@ -198,3 +198,63 @@ fn validates_image_paths_mime_and_remaining_encoded_budget() {
             if path == IMAGE && source.kind() == ErrorKind::NotFound
     ));
 }
+
+#[test]
+fn reads_an_image_from_only_its_declared_buffer_view() {
+    use gltf::json::validation::USize64;
+
+    let (project, mut document) = textured_fixture();
+    let mut bytes = b"head".to_vec();
+    let png = texture_png();
+    bytes.extend_from_slice(&png);
+    std::fs::write(project.0.join("models/pixels.bin"), &bytes).unwrap();
+    let mut buffer = document.buffers[0].clone();
+    buffer.uri = Some("pixels.bin".into());
+    buffer.byte_length = USize64(bytes.len() as u64);
+    let buffer_index = json::Index::new(document.buffers.len() as u32);
+    document.buffers.push(buffer);
+    let mut view = document.buffer_views[0].clone();
+    view.buffer = buffer_index;
+    view.byte_offset = Some(USize64(4));
+    view.byte_length = USize64(png.len() as u64);
+    view.byte_stride = None;
+    view.target = None;
+    let view_index = document.buffer_views.len();
+    document.buffer_views.push(view);
+    let external_image = document.images[0].clone();
+    document.images[0].uri = None;
+    document.images[0].buffer_view = Some(json::Index::new(view_index as u32));
+    document.images[0].mime_type = Some(json::image::MimeType("image/png".into()));
+
+    let mount = DirVfs::new(&project.0).unwrap();
+    write_manifest(&project, &document);
+    let model = load_static_material_model_gltf(&mount, MODEL).unwrap();
+    let texture = model.parts[0].base_color_texture.as_ref().unwrap();
+    assert_eq!(texture.role(), mythraan_assets::TextureRole::Srgb);
+    assert_eq!(texture.rgba8(), &PIXELS);
+
+    document.images[0].uri = external_image.uri;
+    write_manifest(&project, &document);
+    assert!(matches!(
+        load_static_material_model_gltf(&mount, MODEL),
+        Err(GltfMaterialError::ImageSource { image: 0, .. })
+    ));
+
+    document.images[0].uri = None;
+    document.images[0].mime_type = None;
+    write_manifest(&project, &document);
+    assert!(matches!(
+        load_static_material_model_gltf(&mount, MODEL),
+        Err(GltfMaterialError::ImageSource { image: 0, .. })
+    ));
+
+    document.images[0].mime_type = Some(json::image::MimeType("image/png".into()));
+    document.buffer_views[view_index].byte_offset = Some(USize64(5));
+    write_manifest(&project, &document);
+    assert!(matches!(
+        load_static_material_model_gltf(&mount, MODEL),
+        Err(GltfMaterialError::Model(
+            mythraan_assets::GltfLoadError::Decode { .. }
+        ))
+    ));
+}

@@ -116,14 +116,25 @@ fn parse_glb(bytes: &[u8], check_shape: Option<ShapeCheck>) -> Result<(Document,
 }
 
 fn buffer_views_fit(document: &Document, buffers: &[impl AsRef<[u8]>]) -> bool {
-    document.views().all(|view| {
-        view.length() != 0
-            && buffers
-                .get(view.buffer().index())
-                .and_then(|buffer| buffer.as_ref().get(view.offset()..))
-                .and_then(|tail| tail.get(..view.length()))
-                .is_some()
-    })
+    document
+        .as_json()
+        .buffer_views
+        .iter()
+        .all(|view| buffer_view_bytes(view, buffers).is_some())
+}
+
+fn buffer_view_bytes<'a>(
+    view: &json::buffer::View,
+    buffers: &'a [impl AsRef<[u8]>],
+) -> Option<&'a [u8]> {
+    let length = usize::try_from(view.byte_length.0).ok()?;
+    let offset = usize::try_from(view.byte_offset.map_or(0, |offset| offset.0)).ok()?;
+    buffers
+        .get(view.buffer.value())?
+        .as_ref()
+        .get(offset..)?
+        .get(..length)
+        .filter(|bytes| !bytes.is_empty())
 }
 
 fn split_glb(bytes: &[u8]) -> Result<(&[u8], &[u8]), GlbError> {

@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, io, sync::Arc};
 
 use gltf::{
     Semantic,
@@ -88,6 +88,7 @@ pub enum GltfMaterialError {
 
 /// Loads a mounted static glTF scene with opaque base colors and PNG/JPEG images.
 ///
+/// Images may use relative file URIs or a buffer view and MIME type.
 /// Textured primitives must supply `TEXCOORD_0`. The manifest, declared buffers,
 /// and referenced external images share a 16 MiB encoded source limit. Unique
 /// decoded images share a 64 MiB retained RGBA8 limit.
@@ -210,19 +211,36 @@ impl ImageCache<'_> {
             .images
             .get(index)
             .ok_or_else(|| invalid("missing image"))?;
-        let (Some(uri), None) = (image.uri.as_deref(), image.buffer_view) else {
-            return Err(invalid("expected one external image URI"));
+        let (bytes, location) = match (image.uri.as_deref(), image.buffer_view) {
+            (Some(uri), None) => {
+                let path = resolve_uri(self.manifest, uri)
+                    .ok_or_else(|| invalid("image URI must resolve inside the project mount"))?;
+                let bytes = self
+                    .mount
+                    .read_bounded(&path, self.external_bytes_left)
+                    .map_err(|source| GltfMaterialError::ImageRead {
+                        path: path.clone(),
+                        source,
+                    })?;
+                self.external_bytes_left -= bytes.len();
+                (Cow::Owned(bytes), path)
+            }
+            (None, Some(view)) if image.mime_type.is_some() => {
+                let bytes = self
+                    .source
+                    .view_bytes(view.value())
+                    .ok_or_else(|| invalid("image view is outside its declared buffer"))?;
+                (
+                    Cow::Borrowed(bytes),
+                    format!("{} (image {index})", self.manifest),
+                )
+            }
+            _ => {
+                return Err(invalid(
+                    "expected one image URI or one buffer view with a MIME type",
+                ));
+            }
         };
-        let path = resolve_uri(self.manifest, uri)
-            .ok_or_else(|| invalid("image URI must resolve inside the project mount"))?;
-        let bytes = self
-            .mount
-            .read_bounded(&path, self.external_bytes_left)
-            .map_err(|source| GltfMaterialError::ImageRead {
-                path: path.clone(),
-                source,
-            })?;
-        self.external_bytes_left -= bytes.len();
 
         if let Some(mime) = &image.mime_type
             && texture_format(&bytes).map(|format| format.to_mime_type()) != Some(mime.0.as_str())
@@ -232,10 +250,7 @@ impl ImageCache<'_> {
             ));
         }
         let texture = decode_texture_with_budget(&bytes, TextureRole::Srgb, self.rgba8_bytes_left)
-            .map_err(|source| GltfMaterialError::ImageDecode {
-                location: path,
-                source,
-            })?;
+            .map_err(|source| GltfMaterialError::ImageDecode { location, source })?;
         self.rgba8_bytes_left -= texture.rgba8().len();
         let texture = Arc::new(texture);
         self.decoded.insert(index, Arc::clone(&texture));
