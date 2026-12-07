@@ -1,5 +1,5 @@
 use gltf::json::{self, material, validation::Checked};
-use mythraan_assets::{GltfMaterialError, load_static_material_model_gltf};
+use mythraan_assets::{GltfMaterialError, TextureLoadError, load_static_material_model_gltf};
 use mythraan_core::vfs::DirVfs;
 
 use super::{MODEL, external_fixture, write_manifest};
@@ -188,13 +188,13 @@ fn validates_image_paths_mime_and_remaining_encoded_budget() {
         .unwrap();
     assert!(matches!(
         load_static_material_model_gltf(&mount, MODEL),
-        Err(GltfMaterialError::ImageRead { path, source })
+        Err(GltfMaterialError::Image(TextureLoadError::Read { path, source }))
             if path == IMAGE && source.kind() == ErrorKind::FileTooLarge
     ));
     fs::remove_file(file).unwrap();
     assert!(matches!(
         load_static_material_model_gltf(&mount, MODEL),
-        Err(GltfMaterialError::ImageRead { path, source })
+        Err(GltfMaterialError::Image(TextureLoadError::Read { path, source }))
             if path == IMAGE && source.kind() == ErrorKind::NotFound
     ));
 }

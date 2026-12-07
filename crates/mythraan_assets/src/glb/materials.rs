@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::BTreeMap, io, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 use gltf::{
     Semantic,
@@ -9,7 +9,7 @@ use mythraan_math::aabb::Aabb;
 use thiserror::Error;
 
 use crate::{
-    DecodedTexture, TextureDecodeError, TextureRole,
+    DecodedTexture, TextureLoadError, TextureRole,
     texture::{decode_texture_with_budget, texture_format},
 };
 
@@ -68,22 +68,9 @@ pub enum GltfMaterialError {
         /// Reason the image source could not be used.
         reason: &'static str,
     },
-    /// A mounted image could not be read within the remaining source budget.
-    #[error("could not read glTF image '{path}': {source}")]
-    ImageRead {
-        /// Resolved image path under the project mount.
-        path: String,
-        /// Underlying load or I/O failure.
-        source: io::Error,
-    },
-    /// An image could not be decoded within the pixel budget.
-    #[error("could not decode glTF image '{location}': {source}")]
-    ImageDecode {
-        /// Resolved source location of the encoded image.
-        location: String,
-        /// Underlying decode or import limit failure.
-        source: TextureDecodeError,
-    },
+    /// A referenced image could not be read or decoded within its limits.
+    #[error(transparent)]
+    Image(#[from] TextureLoadError),
 }
 
 /// Loads a mounted static glTF scene with opaque base colors and PNG/JPEG images.
@@ -218,7 +205,7 @@ impl ImageCache<'_> {
                 let bytes = self
                     .mount
                     .read_bounded(&path, self.external_bytes_left)
-                    .map_err(|source| GltfMaterialError::ImageRead {
+                    .map_err(|source| TextureLoadError::Read {
                         path: path.clone(),
                         source,
                     })?;
@@ -250,7 +237,10 @@ impl ImageCache<'_> {
             ));
         }
         let texture = decode_texture_with_budget(&bytes, TextureRole::Srgb, self.rgba8_bytes_left)
-            .map_err(|source| GltfMaterialError::ImageDecode { location, source })?;
+            .map_err(|source| TextureLoadError::Decode {
+                path: location,
+                source,
+            })?;
         self.rgba8_bytes_left -= texture.rgba8().len();
         let texture = Arc::new(texture);
         self.decoded.insert(index, Arc::clone(&texture));
