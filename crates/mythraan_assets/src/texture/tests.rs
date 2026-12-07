@@ -84,3 +84,57 @@ fn png_reduces_sixteen_bit_channels_to_rgba8() {
     let texture = decode_texture(&bytes, TextureRole::Linear).unwrap();
     assert_eq!(texture.rgba8(), &[0, 64, 255, 128]);
 }
+
+#[test]
+fn rejects_oversized_source_before_format_detection() {
+    let bytes = vec![0; MAX_SOURCE_BYTES + 1];
+    assert!(matches!(
+        decode_texture(&bytes, TextureRole::Srgb),
+        Err(TextureDecodeError::SourceTooLarge)
+    ));
+    assert!(matches!(
+        decode_texture(&bytes[..MAX_SOURCE_BYTES], TextureRole::Srgb),
+        Err(TextureDecodeError::UnsupportedFormat)
+    ));
+}
+
+#[test]
+fn png_rejects_each_oversized_axis() {
+    let side = MAX_DIMENSION + 1;
+    let pixels = vec![0; side as usize * 4];
+    for (width, height) in [(side, 1), (1, side)] {
+        let mut bytes = Vec::new();
+        PngEncoder::new(&mut bytes)
+            .write_image(&pixels, width, height, ExtendedColorType::Rgba8)
+            .unwrap();
+        assert!(matches!(
+            decode_texture(&bytes, TextureRole::Srgb),
+            Err(TextureDecodeError::ImageLimit)
+        ));
+    }
+}
+
+#[test]
+fn pixel_budget_counts_native_and_conversion_buffers() {
+    for color in [ColorType::Rgba8, ColorType::Rgb8, ColorType::La16] {
+        check_pixel_budget(MAX_DIMENSION, MAX_DIMENSION, color).unwrap();
+    }
+    assert!(matches!(
+        check_pixel_budget(MAX_DIMENSION, MAX_DIMENSION, ColorType::Rgb16),
+        Err(TextureDecodeError::ImageLimit)
+    ));
+    for (width, height) in [(0, 1), (1, 0), (u32::MAX, u32::MAX)] {
+        assert!(matches!(
+            check_pixel_budget(width, height, ColorType::Rgba8),
+            Err(TextureDecodeError::ImageLimit)
+        ));
+    }
+}
+
+#[test]
+fn png_rejects_truncated_header() {
+    assert!(matches!(
+        decode_texture(PNG_SIGNATURE, TextureRole::Srgb),
+        Err(TextureDecodeError::Decode(_))
+    ));
+}
