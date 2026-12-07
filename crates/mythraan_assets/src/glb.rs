@@ -13,15 +13,18 @@ mod external;
 mod materials;
 mod model;
 mod node;
+mod samplers;
 
 use budget::MeshBudget;
 use document::{ShapeCheck, parse_document};
 pub use external::{GltfLoadError, load_static_model_gltf};
 pub use materials::{
-    GltfMaterialError, StaticMaterialModel, StaticMaterialPart, load_static_material_model_gltf,
+    BaseColorTexture, GltfMaterialError, StaticMaterialModel, StaticMaterialPart,
+    load_static_material_model_gltf,
 };
 pub use model::{StaticModel, StaticPart, decode_static_model_glb};
 use node::NodeTransform;
+pub use samplers::{TextureFilter, TextureSampler, TextureWrap};
 
 pub(crate) const MAX_GLB_BYTES: usize = 16 * 1024 * 1024;
 

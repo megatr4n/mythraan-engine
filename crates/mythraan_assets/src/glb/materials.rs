@@ -14,7 +14,7 @@ use crate::{
 };
 
 use super::{
-    GltfLoadError, MAX_GLB_BYTES, StaticPart,
+    GltfLoadError, MAX_GLB_BYTES, StaticPart, TextureSampler,
     external::{GltfSource, read_gltf_source, resolve_uri},
 };
 
@@ -36,8 +36,17 @@ pub struct StaticMaterialPart {
     pub primitive: StaticPart,
     /// Linear RGBA multiplier, with the glTF default of white.
     pub base_color_factor: [f32; 4],
-    /// Optional sRGB pixels, shared by all parts referencing the same glTF image.
-    pub base_color_texture: Option<Arc<DecodedTexture>>,
+    /// Optional sRGB base color texture and its single-level sampler settings.
+    pub base_color_texture: Option<BaseColorTexture>,
+}
+
+/// Base color texture data shared across all primitives using the source image.
+#[derive(Debug, PartialEq)]
+pub struct BaseColorTexture {
+    /// Shared sRGB pixel data.
+    pub pixels: Arc<DecodedTexture>,
+    /// Filtering and wrapping for this particular texture reference.
+    pub sampler: TextureSampler,
 }
 
 /// A mounted glTF model or one of its base color materials failed import.
@@ -105,7 +114,7 @@ pub fn load_static_material_model_gltf(
             let (base_color_factor, texture) = base_color(root, &primitive)
                 .map_err(|reason| part_error(path, &primitive, reason))?;
             let base_color_texture = texture
-                .map(|texture| images.load(texture.source.value()))
+                .map(|texture| images.load_texture(texture))
                 .transpose()?;
             Ok(StaticMaterialPart {
                 primitive,
@@ -182,7 +191,20 @@ struct ImageCache<'a> {
 }
 
 impl ImageCache<'_> {
-    fn load(&mut self, index: usize) -> Result<Arc<DecodedTexture>, GltfMaterialError> {
+    fn load_texture(
+        &mut self,
+        texture: &json::Texture,
+    ) -> Result<BaseColorTexture, GltfMaterialError> {
+        let root = self.source.document.as_json();
+        let sampler = texture
+            .sampler
+            .and_then(|index| root.samplers.get(index.value()))
+            .map_or_else(TextureSampler::default, TextureSampler::from_gltf);
+        let pixels = self.load_image(texture.source.value())?;
+        Ok(BaseColorTexture { pixels, sampler })
+    }
+
+    fn load_image(&mut self, index: usize) -> Result<Arc<DecodedTexture>, GltfMaterialError> {
         if let Some(texture) = self.decoded.get(&index) {
             return Ok(Arc::clone(texture));
         }

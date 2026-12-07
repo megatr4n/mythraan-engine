@@ -1,5 +1,8 @@
 use gltf::json::{self, material, validation::Checked};
-use mythraan_assets::{GltfMaterialError, TextureLoadError, load_static_material_model_gltf};
+use mythraan_assets::{
+    GltfMaterialError, TextureFilter, TextureLoadError, TextureSampler, TextureWrap,
+    load_static_material_model_gltf,
+};
 use mythraan_core::vfs::DirVfs;
 
 use super::{MODEL, external_fixture, write_manifest};
@@ -104,13 +107,19 @@ fn textured_fixture() -> (super::TestDirectory, json::Root) {
 }
 
 #[test]
-fn loads_srgb_pixels_once_for_shared_source_images() {
+fn shares_srgb_pixels_across_distinct_texture_samplers() {
     let (project, mut document) = textured_fixture();
     let primitives = &mut document.meshes[0].primitives;
     primitives.push(primitives[0].clone());
+    document.samplers.push(
+        json::deserialize::from_str(
+            r#"{"minFilter":9984,"magFilter":9729,"wrapS":33071,"wrapT":33648}"#,
+        )
+        .unwrap(),
+    );
     document
         .textures
-        .push(json::deserialize::from_str(r#"{"source":0}"#).unwrap());
+        .push(json::deserialize::from_str(r#"{"source":0,"sampler":0}"#).unwrap());
     document.materials.push(
         json::deserialize::from_str(r#"{"pbrMetallicRoughness":{"baseColorTexture":{"index":1}}}"#)
             .unwrap(),
@@ -122,10 +131,19 @@ fn loads_srgb_pixels_once_for_shared_source_images() {
 
     let first = model.parts[0].base_color_texture.as_ref().unwrap();
     let second = model.parts[1].base_color_texture.as_ref().unwrap();
-    assert!(std::sync::Arc::ptr_eq(first, second));
-    assert_eq!(first.role(), mythraan_assets::TextureRole::Srgb);
-    assert_eq!(first.extent(), [2, 1]);
-    assert_eq!(first.rgba8(), &PIXELS);
+    assert!(std::sync::Arc::ptr_eq(&first.pixels, &second.pixels));
+    assert_eq!(first.pixels.role(), mythraan_assets::TextureRole::Srgb);
+    assert_eq!(first.pixels.extent(), [2, 1]);
+    assert_eq!(first.pixels.rgba8(), &PIXELS);
+    assert_eq!(first.sampler, TextureSampler::default());
+    assert_eq!(
+        second.sampler,
+        TextureSampler {
+            wrap: [TextureWrap::ClampToEdge, TextureWrap::MirroredRepeat],
+            min_filter: TextureFilter::Nearest,
+            mag_filter: TextureFilter::Linear,
+        }
+    );
     assert_eq!(model.parts[0].base_color_factor, [1.0; 4]);
 }
 
@@ -230,8 +248,8 @@ fn reads_an_image_from_only_its_declared_buffer_view() {
     write_manifest(&project, &document);
     let model = load_static_material_model_gltf(&mount, MODEL).unwrap();
     let texture = model.parts[0].base_color_texture.as_ref().unwrap();
-    assert_eq!(texture.role(), mythraan_assets::TextureRole::Srgb);
-    assert_eq!(texture.rgba8(), &PIXELS);
+    assert_eq!(texture.pixels.role(), mythraan_assets::TextureRole::Srgb);
+    assert_eq!(texture.pixels.rgba8(), &PIXELS);
 
     document.images[0].uri = external_image.uri;
     write_manifest(&project, &document);
