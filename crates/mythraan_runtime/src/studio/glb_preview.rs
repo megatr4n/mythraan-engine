@@ -1,6 +1,6 @@
-use std::{error::Error, io};
+use std::{error::Error, io, sync::Arc};
 
-use mythraan_assets::{StaticMesh, StaticModel, StaticPart};
+use mythraan_assets::{BaseColorTexture, StaticMaterialModel, StaticMesh, StaticModel, StaticPart};
 use mythraan_ecs::World;
 use mythraan_math::{
     aabb::Aabb,
@@ -8,7 +8,7 @@ use mythraan_math::{
     glam::{DVec3, Vec3},
     transform::Transform,
 };
-use mythraan_render::scene::{MaterialRef, Mesh, SceneResources};
+use mythraan_render::scene::{Material, MaterialRef, Mesh, SceneResources};
 
 use crate::studio_scene::{EDITOR_STUDIO_SRGB, studio_material};
 
@@ -40,15 +40,53 @@ pub(super) fn pack_for_studio(model: &StaticModel) -> io::Result<Mesh> {
     })
 }
 
-pub(super) fn build(
-    model: &StaticModel,
-) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
+pub(super) enum PreviewModel {
+    Geometry(StaticModel),
+    Materials(StaticMaterialModel),
+}
+
+impl PreviewModel {
+    pub(super) fn setup(&self) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
+        match self {
+            Self::Geometry(model) => build(model),
+            Self::Materials(model) => build_materials(model),
+        }
+    }
+}
+
+fn build(model: &StaticModel) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
     let mut preview = PreviewScene::new(model.bounds)?;
     let neutral = preview
         .resources
         .insert_material(studio_material(EDITOR_STUDIO_SRGB));
     for part in &model.parts {
         preview.add(part, neutral.clone(), "GLB")?;
+    }
+    preview.finish()
+}
+
+fn build_materials(
+    model: &StaticMaterialModel,
+) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
+    let mut preview = PreviewScene::new(model.bounds)?;
+    for part in &model.parts {
+        // The material importer accepts only opaque materials.
+        let [r, g, b, _] = part.base_color_factor;
+        let color = Material {
+            base: [r, g, b, 1.0],
+        };
+        let material = if let Some(texture) = &part.base_color_texture {
+            preview.resources.insert_textured_material(
+                color,
+                BaseColorTexture {
+                    pixels: Arc::clone(&texture.pixels),
+                    sampler: texture.sampler,
+                },
+            )
+        } else {
+            preview.resources.insert_material(color)
+        };
+        preview.add(&part.primitive, material, "glTF")?;
     }
     preview.finish()
 }
@@ -94,7 +132,7 @@ impl PreviewScene {
     fn finish(mut self) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
         self.world.propagate_transforms()?;
         let camera = Camera::looking_at(Vec3::new(4.6, 3.3, 6.4), Vec3::new(0.0, 0.8, 0.0), 3.0)
-            .ok_or_else(|| io::Error::other("invalid GLB preview camera"))?;
+            .ok_or_else(|| io::Error::other("invalid model preview camera"))?;
         Ok((self.world, self.resources, camera))
     }
 }
@@ -173,9 +211,11 @@ mod tests {
 
     #[test]
     fn loads_the_signal_panel_fixture_with_two_distinct_materials() {
-        let model =
-            mythraan_assets::load_static_material_model_gltf(&signal_panel_mount(), SIGNAL_PANEL)
-                .unwrap();
+        let input = super::super::PreviewPath::Gltf(SIGNAL_PANEL);
+        let mode = super::super::load_preview(&signal_panel_mount(), input).unwrap();
+        let super::super::scene::Mode::ModelPreview(PreviewModel::Materials(model)) = mode else {
+            panic!("glTF preview did not load material data");
+        };
         assert_eq!(model.parts.len(), 2);
         let body = &model.parts[0];
         assert_eq!(body.base_color_factor, [0.15, 0.21, 0.26, 1.0]);
@@ -193,6 +233,43 @@ mod tests {
         );
         assert_eq!(plate.primitive.geometry.vertices[0].uv, [0.0, 0.0]);
         assert_eq!(plate.primitive.geometry.vertices[2].uv, [1.0, 1.0]);
+    }
+
+    #[test]
+    fn maps_opaque_gltf_color_and_shares_decoded_pixels_with_the_scene() {
+        let geometry = mythraan_assets::decode_static_model_glb(FIXTURE).unwrap();
+        let pixels = Arc::new(
+            mythraan_assets::decode_texture(
+                include_bytes!("../../examples/walkthrough/data/signal-panel/plate.png"),
+                mythraan_assets::TextureRole::Srgb,
+            )
+            .unwrap(),
+        );
+        let model = StaticMaterialModel {
+            bounds: geometry.bounds,
+            parts: vec![mythraan_assets::StaticMaterialPart {
+                primitive: geometry.parts.into_iter().next().unwrap(),
+                base_color_factor: [0.25, 0.5, 0.75, 0.125],
+                base_color_texture: Some(BaseColorTexture {
+                    pixels: Arc::clone(&pixels),
+                    sampler: mythraan_assets::TextureSampler::default(),
+                }),
+            }],
+        };
+        let owners = Arc::strong_count(&pixels);
+        let (world, resources, _) = PreviewModel::Materials(model).setup().unwrap();
+        let mut materials = world.query::<&MaterialRef>();
+        let (_, material) = materials.next().unwrap();
+        assert!(materials.next().is_none());
+        assert_eq!(
+            resources.material(material).unwrap().base,
+            [0.25, 0.5, 0.75, 1.0]
+        );
+        // The temporary source model is dropped after setup, leaving the original
+        // probe and the scene catalog as the two owners of the decoded pixels.
+        assert_eq!(Arc::strong_count(&pixels), owners);
+        drop(resources);
+        assert_eq!(Arc::strong_count(&pixels), owners - 1);
     }
 
     #[test]

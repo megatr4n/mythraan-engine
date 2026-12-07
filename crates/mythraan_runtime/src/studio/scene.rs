@@ -1,6 +1,5 @@
 use std::{error::Error, io};
 
-use mythraan_assets::StaticModel;
 use mythraan_ecs::{Entity, QueryMut, Res, Schedule, SystemAccess, World};
 use mythraan_math::{
     camera::Camera,
@@ -22,13 +21,13 @@ pub(super) enum Mode {
     Studio(Daylight),
     Editor,
     LayoutPreview,
-    ModelPreview(StaticModel),
+    ModelPreview(super::glb_preview::PreviewModel),
 }
 
 impl Mode {
     pub(super) fn setup(&self) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
         let (world, resources, camera) = match self {
-            Self::ModelPreview(model) => return super::glb_preview::build(model),
+            Self::ModelPreview(model) => return model.setup(),
             Self::Courtyard => {
                 let (world, resources) = build()?;
                 (world, resources, camera())

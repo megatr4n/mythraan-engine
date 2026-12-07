@@ -18,12 +18,7 @@ pub fn run_walkthrough(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     }
     if let Some(preview) = preview_path(args)? {
         let mount = DirVfs::new(".")?;
-        return match preview {
-            PreviewPath::Glb(path) => run_glb_preview(&mount, path),
-            PreviewPath::Gltf(path) => {
-                show_model(mythraan_assets::load_static_model_gltf(&mount, path)?)
-            }
-        };
+        return window::run(load_preview(&mount, preview)?, false, None);
     }
     let (mode, msaa4) = options(args)?;
     window::run(mode, msaa4, None)
@@ -59,11 +54,21 @@ fn preview_path(args: &[OsString]) -> Result<Option<PreviewPath<'_>>, std::io::E
 /// # Errors
 /// Returns an error if the model cannot be loaded, converted, or rendered.
 pub fn run_glb_preview(mount: &DirVfs, path: &str) -> Result<(), Box<dyn Error>> {
-    show_model(mythraan_assets::load_static_model_glb(mount, path)?)
+    window::run(load_preview(mount, PreviewPath::Glb(path))?, false, None)
 }
 
-fn show_model(model: mythraan_assets::StaticModel) -> Result<(), Box<dyn Error>> {
-    window::run(scene::Mode::ModelPreview(model), false, None)
+fn load_preview(mount: &DirVfs, input: PreviewPath<'_>) -> Result<scene::Mode, Box<dyn Error>> {
+    use glb_preview::PreviewModel;
+
+    let preview = match input {
+        PreviewPath::Glb(path) => {
+            PreviewModel::Geometry(mythraan_assets::load_static_model_glb(mount, path)?)
+        }
+        PreviewPath::Gltf(path) => PreviewModel::Materials(
+            mythraan_assets::load_static_material_model_gltf(mount, path)?,
+        ),
+    };
+    Ok(scene::Mode::ModelPreview(preview))
 }
 
 pub(crate) fn launch_editor(
