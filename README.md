@@ -12,6 +12,21 @@ cargo test --workspace
 cargo deny check
 ```
 
+## Textured model walkthrough
+
+On macOS with Metal, run this command from the repository root.
+
+```sh
+cargo run --locked -p mythraan_runtime --example walkthrough -- --gltf crates/mythraan_runtime/examples/walkthrough/data/signal-panel/panel.gltf
+```
+
+The Signal Panel sample shows a solid-color housing and a textured front plate.
+The glTF preview uses opaque base color materials, `TEXCOORD_0`, and PNG or JPEG
+images under the project mount.
+
+Click the view to look around. WASD moves, Shift sprints, G toggles the grid,
+and Escape releases the mouse.
+
 ## ECS startup
 
 Register the component types your world will use during startup, before its
