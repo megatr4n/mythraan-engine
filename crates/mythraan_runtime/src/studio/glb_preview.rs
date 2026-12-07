@@ -163,6 +163,38 @@ mod tests {
     const FIXTURE: &[u8] = include_bytes!("../../../mythraan_assets/tests/data/asymmetric.glb");
     const CANTILEVER: &[u8] = include_bytes!("../../examples/walkthrough/data/cantilever.glb");
 
+    const SIGNAL_PANEL: &str = "signal-panel/panel.gltf";
+
+    fn signal_panel_mount() -> mythraan_core::vfs::DirVfs {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/walkthrough/data");
+        mythraan_core::vfs::DirVfs::new(root).unwrap()
+    }
+
+    #[test]
+    fn loads_the_signal_panel_fixture_with_two_distinct_materials() {
+        let model =
+            mythraan_assets::load_static_material_model_gltf(&signal_panel_mount(), SIGNAL_PANEL)
+                .unwrap();
+        assert_eq!(model.parts.len(), 2);
+        let body = &model.parts[0];
+        assert_eq!(body.base_color_factor, [0.15, 0.21, 0.26, 1.0]);
+        assert!(body.base_color_texture.is_none());
+
+        let plate = &model.parts[1];
+        assert_eq!(plate.base_color_factor, [0.92, 0.96, 1.0, 1.0]);
+        let image = plate.base_color_texture.as_ref().unwrap();
+        assert_eq!(image.pixels.extent(), [96, 48]);
+        assert_eq!(image.pixels.role(), mythraan_assets::TextureRole::Srgb);
+        let offset = (13 * 96 + 10) * 4;
+        assert_eq!(
+            image.pixels.rgba8()[offset..offset + 4],
+            [236, 144, 41, 255]
+        );
+        assert_eq!(plate.primitive.geometry.vertices[0].uv, [0.0, 0.0]);
+        assert_eq!(plate.primitive.geometry.vertices[2].uv, [1.0, 1.0]);
+    }
+
     #[test]
     fn packs_renderer_vertices_and_preserves_triangle_winding() {
         let model = mythraan_assets::decode_static_model_glb(FIXTURE).unwrap();
