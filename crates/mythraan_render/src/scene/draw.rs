@@ -26,6 +26,8 @@ use super::{
 use crate::{graph::TextureUse, shadow::ShadowFit};
 use mythraan_gpu::{SceneOverlay, ScenePasses, SceneTarget, ShadowPass};
 
+pub(super) mod model_upload;
+
 const NORMAL_OFFSET_LIMIT_TEXELS: f32 = 2.5;
 
 /// Directional shadow map selection for a scene.

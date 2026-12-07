@@ -14,6 +14,7 @@ mod shadow_resources;
 mod upload;
 
 pub use components::{Material, MaterialRef, Mesh, MeshRef, SceneResources};
+pub use draw::model_upload::{ModelPart, ModelUploadError, ModelUploadStage};
 pub use draw::{SceneFrameStats, SceneOptions, SceneRenderer, ShadowFilter, ShadowMap};
 pub use extract::{ExtractionStats, SceneExtraction};
 pub use instances::{

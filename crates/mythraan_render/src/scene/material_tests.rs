@@ -19,7 +19,7 @@ const PNG: &[u8] = &[
 const PIXELS: [[u8; 3]; 4] = [[168, 64, 32], [38, 175, 71], [54, 22, 184], [201, 158, 44]];
 const FACTOR: [f32; 4] = [0.55, 0.70, 0.83, 1.0];
 
-fn base_color_texture(role: TextureRole) -> BaseColorTexture {
+pub(super) fn base_color_texture(role: TextureRole) -> BaseColorTexture {
     BaseColorTexture {
         pixels: Arc::new(decode_texture(PNG, role).unwrap()),
         sampler: TextureSampler {

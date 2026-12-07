@@ -22,8 +22,7 @@ pub(super) struct GpuMesh {
 }
 
 impl GpuMesh {
-    pub(super) async fn upload(gpu: &mut Gpu, mesh: &Mesh) -> Result<Self, GpuError> {
-        let mut ownership = gpu.resource_scope()?;
+    pub(super) fn validate(mesh: &Mesh) -> Result<u32, GpuError> {
         if mesh.vertices.is_empty()
             || !mesh.vertices.len().is_multiple_of(32)
             || mesh.indices.is_empty()
@@ -33,8 +32,13 @@ impl GpuMesh {
                 "invalid scene mesh vertex or index size",
             ));
         }
-        let index_count = u32::try_from(mesh.indices.len() / 2)
-            .map_err(|_| GpuError::InvalidDescriptor("scene mesh exceeds the index range"))?;
+        u32::try_from(mesh.indices.len() / 2)
+            .map_err(|_| GpuError::InvalidDescriptor("scene mesh exceeds the index range"))
+    }
+
+    pub(super) async fn upload(gpu: &mut Gpu, mesh: &Mesh) -> Result<Self, GpuError> {
+        let mut ownership = gpu.resource_scope()?;
+        let index_count = Self::validate(mesh)?;
         let vertices = gpu
             .create_buffer(mesh.vertices.len() as u64, BufferKind::Vertex)
             .await?;
@@ -79,6 +83,7 @@ pub(super) struct SceneGpu {
     pub(super) frame: BindGroupHandle,
     pub(super) object_layout: BindGroupLayoutHandle,
     pub(super) pipeline: RenderPipelineHandle,
+    pub(super) model_ownership: Vec<ResourceScope>,
     pub(super) ownership: ResourceScope,
 }
 
@@ -164,6 +169,7 @@ impl SceneGpu {
             frame,
             object_layout,
             pipeline,
+            model_ownership: Vec::new(),
             ownership,
         })
     }
@@ -206,15 +212,15 @@ async fn layout(gpu: &mut Gpu, kind: BindingKind) -> Result<BindGroupLayoutHandl
 }
 
 #[derive(Default)]
-struct MaterialUploads {
+pub(super) struct MaterialUploads {
     // The borrowed scene catalog keeps the Arc allocations live through setup.
     images: HashMap<Option<usize>, TextureHandle>,
     samplers: HashMap<ColorSamplerDesc, SamplerHandle>,
-    extents: Vec<[u32; 2]>,
+    pub(super) extents: Vec<[u32; 2]>,
 }
 
 impl MaterialUploads {
-    async fn upload(
+    pub(super) async fn upload(
         &mut self,
         gpu: &mut Gpu,
         ownership: &mut ResourceScope,
@@ -265,7 +271,7 @@ impl MaterialUploads {
                 return Err(GpuError::InvalidDescriptor("base color image must be sRGB"));
             }
             (
-                Some(Arc::as_ptr(&image.pixels) as usize),
+                Some(Arc::as_ptr(&image.pixels).addr()),
                 image.pixels.extent(),
                 image.pixels.rgba8(),
                 color_sampler(image.sampler),
