@@ -18,4 +18,6 @@ pub use metadata_source::{
     locate_glb_assets,
 };
 pub use source::{GlbLoadError, load_static_glb, load_static_model_glb};
-pub use texture::{DecodedTexture, TextureDecodeError, TextureRole, decode_texture};
+pub use texture::{
+    DecodedTexture, TextureDecodeError, TextureLoadError, TextureRole, decode_texture, load_texture,
+};

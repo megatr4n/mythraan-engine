@@ -1,6 +1,7 @@
-use std::io::Cursor;
+use std::io::{self, Cursor};
 
 use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use mythraan_core::vfs::DirVfs;
 use thiserror::Error;
 
 const MAX_SOURCE_BYTES: usize = 16 * 1024 * 1024;
@@ -135,6 +136,51 @@ fn decode_error(error: image::ImageError) -> TextureDecodeError {
         image::ImageError::Limits(_) => TextureDecodeError::ImageLimit,
         _ => TextureDecodeError::Decode(error.to_string()),
     }
+}
+
+/// A texture could not be read or decoded from the project mount.
+#[derive(Debug, Error)]
+pub enum TextureLoadError {
+    /// The mount or filesystem refused the read.
+    #[error("could not read texture '{path}': {source}")]
+    Read {
+        /// Requested virtual path.
+        path: String,
+        /// Underlying mount or I/O failure.
+        source: io::Error,
+    },
+    /// The file bytes could not be decoded as a texture.
+    #[error("could not import texture '{path}': {source}")]
+    Decode {
+        /// Requested virtual path.
+        path: String,
+        /// Underlying decoder or import limit failure.
+        source: TextureDecodeError,
+    },
+}
+
+/// Loads a texture at a relative path under the mounted project directory.
+///
+/// The mount enforces the 16 MiB source limit while reading. The decoder
+/// identifies the format by its byte signature.
+///
+/// # Errors
+/// Returns a path-bearing read or decode error on failure.
+pub fn load_texture(
+    mount: &DirVfs,
+    path: &str,
+    role: TextureRole,
+) -> Result<DecodedTexture, TextureLoadError> {
+    let bytes = mount
+        .read_bounded(path, MAX_SOURCE_BYTES)
+        .map_err(|source| TextureLoadError::Read {
+            path: path.into(),
+            source,
+        })?;
+    decode_texture(&bytes, role).map_err(|source| TextureLoadError::Decode {
+        path: path.into(),
+        source,
+    })
 }
 
 #[cfg(test)]

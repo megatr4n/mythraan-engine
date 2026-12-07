@@ -1,11 +1,6 @@
 //! Native filesystem tests for the directory mount.
 
-use std::{
-    collections::BTreeSet,
-    fs, io,
-    path::PathBuf,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::{collections::BTreeSet, fs, io};
 
 use mythraan_assets::{
     AssetImport, AssetMetadata, AssetMetadataError, GlbCatalogError, GlbError, GlbLoadError,
@@ -15,41 +10,18 @@ use mythraan_assets::{
 use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
 use mythraan_math::{aabb::Aabb, glam::Vec3};
 
+#[path = "support/directory.rs"]
+mod directory;
 #[path = "mounted_glb/gltf.rs"]
 mod external_gltf;
 mod support;
 
+use directory::TestDirectory;
 use support::{FIXTURE, fixture_parts, glb, scene_fixture, with_node};
 
 const PATH: &str = "model.glb";
 const SIDECAR: &str = "model.glb.meta";
 const ASSET_ID: AssetId = AssetId::from_bytes([1; 16]);
-
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        loop {
-            let path = std::env::temp_dir().join(format!(
-                "mythraan-assets-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed),
-            ));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("could not create a model test directory: {error}"),
-            }
-        }
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn reads_metadata_through_the_mount_without_loading_the_source() {
