@@ -1,8 +1,8 @@
 use mythraan_gpu::{
     BindGroupEntry, BindGroupHandle, BindGroupLayoutHandle, Binding, BindingKind, BindingLayout,
     BufferHandle, BufferKind, BufferUpload, ColorFormat, DepthFormat, Gpu, GpuError,
-    RenderPipelineDesc, RenderPipelineHandle, ResourceScope, ScopedResource, VertexAttribute,
-    VertexFormat, VertexLayout, Visibility,
+    RenderPipelineDesc, RenderPipelineHandle, ResourceScope, Sampling, ScopedResource,
+    TextureHandle, TextureKind, VertexAttribute, VertexFormat, VertexLayout, Visibility,
 };
 
 use super::{Mesh, SceneResources};
@@ -70,6 +70,7 @@ pub(super) struct SceneGpu {
     pub(super) material_layout: BindGroupLayoutHandle,
     pub(super) meshes: Vec<Option<GpuMesh>>,
     pub(super) materials: Vec<Option<BindGroupHandle>>,
+    pub(super) material_images: Vec<[u32; 2]>,
     pub(super) globals: BufferHandle,
     pub(super) frame: BindGroupHandle,
     pub(super) object_layout: BindGroupLayoutHandle,
@@ -86,6 +87,14 @@ impl SceneGpu {
         let mut ownership = gpu.resource_scope()?;
         let uniform_layout = layout(gpu, BindingKind::Uniform).await?;
         ownership.track(ScopedResource::BindGroupLayout(uniform_layout.clone()));
+        let material_layout = gpu
+            .create_uncached_bind_group_layout(&[
+                binding(0, BindingKind::Uniform),
+                binding(1, BindingKind::Texture),
+                binding(2, BindingKind::Sampler),
+            ])
+            .await?;
+        ownership.track(ScopedResource::BindGroupLayout(material_layout.clone()));
         let object_layout = layout(gpu, BindingKind::StorageReadOnly).await?;
         ownership.track(ScopedResource::BindGroupLayout(object_layout.clone()));
         let globals = gpu
@@ -103,8 +112,8 @@ impl SceneGpu {
                 RenderPipelineDesc {
                     shader,
                     groups: vec![
-                        uniform_layout.clone(),
-                        uniform_layout.clone(),
+                        uniform_layout,
+                        material_layout.clone(),
                         object_layout.clone(),
                     ],
                     vertex_entry: "vertex_main".into(),
@@ -124,6 +133,10 @@ impl SceneGpu {
                 *entry = Some(mesh);
             }
         }
+        let white_extent = [1; 2];
+        let white = upload_color_image(gpu, &mut ownership, white_extent, &[255; 4]).await?;
+        let sampler = gpu.create_sampler(Sampling::Nearest).await?;
+        ownership.track(ScopedResource::Sampler(sampler.clone()));
         let mut materials = Vec::new();
         for (slot, material) in resources.materials() {
             let buffer = gpu.create_buffer(16, BufferKind::Uniform).await?;
@@ -134,7 +147,25 @@ impl SceneGpu {
                 bytes: &crate::cube_uniform::encode_vec4(material.base),
             }])
             .await?;
-            let group = make_group(gpu, &uniform_layout, &buffer).await?;
+            let group = gpu
+                .create_bind_group(
+                    &material_layout,
+                    &[
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: Binding::Buffer(&buffer),
+                        },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: Binding::Texture(&white),
+                        },
+                        BindGroupEntry {
+                            binding: 2,
+                            resource: Binding::Sampler(&sampler),
+                        },
+                    ],
+                )
+                .await?;
             ownership.track(ScopedResource::BindGroup(group.clone()));
             materials.resize_with(slot + 1, || None);
             if let Some(entry) = materials.get_mut(slot) {
@@ -143,9 +174,10 @@ impl SceneGpu {
         }
         Ok(Self {
             shadow: None,
-            material_layout: uniform_layout,
+            material_layout,
             meshes,
             materials,
+            material_images: vec![white_extent],
             globals,
             frame,
             object_layout,
@@ -169,17 +201,40 @@ pub(super) fn opaque_vertex_layout() -> VertexLayout {
                 location: 1,
                 format: VertexFormat::Float32x3,
             },
+            VertexAttribute {
+                offset: 24,
+                location: 2,
+                format: VertexFormat::Float32x2,
+            },
         ],
     }
 }
 
-async fn layout(gpu: &mut Gpu, kind: BindingKind) -> Result<BindGroupLayoutHandle, GpuError> {
-    gpu.create_uncached_bind_group_layout(&[BindingLayout {
-        binding: 0,
+fn binding(binding: u32, kind: BindingKind) -> BindingLayout {
+    BindingLayout {
+        binding,
         kind,
         visibility: Visibility::Graphics,
-    }])
-    .await
+    }
+}
+
+async fn layout(gpu: &mut Gpu, kind: BindingKind) -> Result<BindGroupLayoutHandle, GpuError> {
+    gpu.create_uncached_bind_group_layout(&[binding(0, kind)])
+        .await
+}
+
+async fn upload_color_image(
+    gpu: &mut Gpu,
+    ownership: &mut ResourceScope,
+    extent: [u32; 2],
+    rgba8: &[u8],
+) -> Result<TextureHandle, GpuError> {
+    let texture = gpu
+        .create_texture(extent, ColorFormat::Rgba8Srgb, TextureKind::Sampled)
+        .await?;
+    ownership.track(ScopedResource::Texture(texture.clone()));
+    gpu.write_texture(&texture, rgba8).await?;
+    Ok(texture)
 }
 
 pub(super) async fn make_group(

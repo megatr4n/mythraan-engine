@@ -38,9 +38,16 @@ impl SceneGraph {
         let materials = catalog.materials.iter().flatten().count();
         let invalid = |_| GpuError::InvalidDescriptor("invalid instance graph");
         let msaa4 = shadow.is_some_and(ShadowResources::msaa4);
-        let (mut graph, mut operation) =
-            Self::declare(meshes, materials, object_bytes, color, output, msaa4)
-                .map_err(invalid)?;
+        let (mut graph, mut operation) = Self::declare(
+            meshes,
+            materials,
+            &catalog.material_images,
+            object_bytes,
+            color,
+            output,
+            msaa4,
+        )
+        .map_err(invalid)?;
         let writer = shadow.map(|s| Self::add_shadow(&mut graph, &mut operation, s.resolution));
         graph.add_pass(operation.clone());
         if let Some(pass) = &writer {
@@ -163,6 +170,7 @@ impl SceneGraph {
     fn declare(
         meshes: impl Iterator<Item = (u64, u64)>,
         materials: usize,
+        material_images: &[[u32; 2]],
         object_bytes: u64,
         color: ColorFormat,
         output: TextureUse,
@@ -221,6 +229,19 @@ impl SceneGraph {
         for _ in 0..materials {
             reads.push(read("material", 16, BufferUse::UNIFORM));
         }
+        for &extent in material_images {
+            let image = graph.texture(
+                "base color image",
+                Origin::Input,
+                TextureDesc {
+                    extent: Extent::Fixed(extent),
+                    format: Format::Color(ColorFormat::Rgba8Srgb),
+                    samples: 1,
+                    usage: TextureUse::SAMPLED.also(TextureUse::COPY_DST),
+                },
+            );
+            reads.push(Access::Texture(image, TextureUse::SAMPLED));
+        }
         let mut operation = Pass {
             name: "instanced opaque scene",
             reads,
@@ -269,6 +290,7 @@ mod tests {
             let (mut graph, mut main) = SceneGraph::declare(
                 [(96, 6)].into_iter(),
                 1,
+                &[[1; 2]],
                 112,
                 ColorFormat::Rgba8Srgb,
                 TextureUse::COPY_SRC,
@@ -291,10 +313,48 @@ mod tests {
     }
 
     #[test]
+    fn scene_declares_srgb_material_images_only_in_the_opaque_pass() {
+        let (mut graph, mut main) = SceneGraph::declare(
+            [(96, 6)].into_iter(),
+            2,
+            &[[1; 2], [4, 8]],
+            112,
+            ColorFormat::Rgba8Srgb,
+            TextureUse::COPY_SRC,
+            false,
+        )
+        .unwrap();
+        let writer = SceneGraph::add_shadow(&mut graph, &mut main, 1024);
+        assert!(
+            writer
+                .reads
+                .iter()
+                .all(|access| matches!(access, Access::Buffer(..)))
+        );
+        graph.add_pass(main.clone());
+        graph.add_pass(writer.clone());
+        let plan = SceneGraph::compile(&graph, &main, Some(&writer), [64; 2]).unwrap();
+        let sizes: Vec<_> = main
+            .reads
+            .iter()
+            .filter_map(|&access| {
+                let resource = plan.resource_at(access, 1)?;
+                let crate::graph::Desc::Texture(desc) = resource.desc else {
+                    return None;
+                };
+                (desc.format == Format::Color(ColorFormat::Rgba8Srgb))
+                    .then(|| desc.dimensions([64; 2]))
+            })
+            .collect();
+        assert_eq!(sizes, [[1; 2], [4, 8]]);
+    }
+
+    #[test]
     fn scene_rejects_an_undeclared_shadow_uniform() {
         let (mut graph, mut main) = SceneGraph::declare(
             [(96, 6)].into_iter(),
             1,
+            &[[1; 2]],
             112,
             ColorFormat::Rgba8Srgb,
             TextureUse::COPY_SRC,
@@ -316,6 +376,7 @@ mod tests {
         let (mut graph, operation) = SceneGraph::declare(
             [(96, 6)].into_iter(),
             1,
+            &[[1; 2]],
             112,
             ColorFormat::Rgba8Srgb,
             TextureUse::COPY_SRC,

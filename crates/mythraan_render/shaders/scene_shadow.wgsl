@@ -26,17 +26,21 @@ struct Object {
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;
 @group(1) @binding(0) var<uniform> material: Material;
+@group(1) @binding(1) var base_color_image: texture_2d<f32>;
+@group(1) @binding(2) var base_color_sampler: sampler;
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
     @location(1) world_position: vec3f,
     @location(0) @interpolate(flat) world_normal: vec3f,
+    @location(2) uv: vec2f,
 }
 
 @vertex
 fn vertex_main(
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
     @builtin(instance_index) instance: u32,
 ) -> VertexOutput {
     let object = objects[instance];
@@ -45,6 +49,7 @@ fn vertex_main(
         frame.projection * frame.view * world_position,
         world_position.xyz,
         object.normal * normal,
+        uv,
     );
 }
 
@@ -86,6 +91,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     let incidence = max(dot(normal, frame.light_direction_ambient.xyz), 0.0);
     let direct = frame.light_color_intensity.xyz * (frame.light_color_intensity.w * incidence);
     let shadow_visibility = visibility(input.world_position, normal, incidence);
-    let linear_rgb = material.base.rgb * (vec3f(frame.light_direction_ambient.w) + shadow_visibility * direct);
+    let base = material.base.rgb * textureSample(base_color_image, base_color_sampler, input.uv).rgb;
+    let linear_rgb = base * (vec3f(frame.light_direction_ambient.w) + shadow_visibility * direct);
     return vec4f(linear_rgb, material.base.a);
 }
