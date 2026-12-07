@@ -8,6 +8,8 @@ const MAX_DIMENSION: u32 = 4096;
 const MAX_PIXEL_BYTES: u64 = 128 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
+const JPEG_SIGNATURE: &[u8] = b"\xff\xd8\xff";
+
 /// Interpretation of decoded RGB channels when the texture is sampled.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextureRole {
@@ -59,7 +61,7 @@ pub enum TextureDecodeError {
     Decode(String),
 }
 
-/// Decodes a PNG texture and tags its channels for sampling.
+/// Decodes a PNG or JPEG texture and tags its channels for sampling.
 ///
 /// The source is limited to 16 MiB and each image axis to 4096 pixels.
 /// The decoded RGBA8 pixels take at most 64 MiB. The combined native and
@@ -82,6 +84,8 @@ pub fn decode_texture(
 
     let format = if bytes.starts_with(PNG_SIGNATURE) {
         ImageFormat::Png
+    } else if bytes.starts_with(JPEG_SIGNATURE) {
+        ImageFormat::Jpeg
     } else {
         return Err(TextureDecodeError::UnsupportedFormat);
     };

@@ -32,3 +32,34 @@ fn png_rgb_expands_to_opaque_rgba() {
     let texture = decode_texture(&bytes, TextureRole::Linear).unwrap();
     assert_eq!(texture.rgba8(), &[37, 109, 153, 255]);
 }
+
+#[test]
+fn jpeg_decodes_to_opaque_rgba_for_both_roles() {
+    let mut bytes = Vec::new();
+    let color = [45_u8, 110, 173];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 100)
+        .encode([color, color].as_flattened(), 2, 1, ExtendedColorType::Rgb8)
+        .unwrap();
+
+    let srgb = decode_texture(&bytes, TextureRole::Srgb).unwrap();
+    let linear = decode_texture(&bytes, TextureRole::Linear).unwrap();
+    assert_eq!(srgb.extent(), [2, 1]);
+    assert_eq!(srgb.role(), TextureRole::Srgb);
+    assert_eq!(linear.role(), TextureRole::Linear);
+    assert_eq!(srgb.rgba8(), linear.rgba8());
+    assert_eq!(srgb.rgba8().len(), 8);
+    for pixel in srgb.rgba8().as_chunks::<4>().0 {
+        for (&sample, expected) in pixel[..3].iter().zip(color) {
+            assert!(sample.abs_diff(expected) <= 3, "{pixel:?}");
+        }
+        assert_eq!(pixel[3], 255);
+    }
+}
+
+#[test]
+fn jpeg_rejects_truncated_header() {
+    assert!(matches!(
+        decode_texture(JPEG_SIGNATURE, TextureRole::Srgb),
+        Err(TextureDecodeError::Decode(_))
+    ));
+}
