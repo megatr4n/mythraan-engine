@@ -63,3 +63,24 @@ fn jpeg_rejects_truncated_header() {
         Err(TextureDecodeError::Decode(_))
     ));
 }
+
+#[test]
+fn png_grayscale_alpha_expands_to_rgba() {
+    let mut bytes = Vec::new();
+    PngEncoder::new(&mut bytes)
+        .write_image(&[68, 129], 1, 1, ExtendedColorType::La8)
+        .unwrap();
+    let texture = decode_texture(&bytes, TextureRole::Linear).unwrap();
+    assert_eq!(texture.rgba8(), &[68, 68, 68, 129]);
+}
+
+#[test]
+fn png_reduces_sixteen_bit_channels_to_rgba8() {
+    let pixels = [0x0000_u16, 0x4040, 0xffff, 0x8080].map(u16::to_ne_bytes);
+    let mut bytes = Vec::new();
+    PngEncoder::new(&mut bytes)
+        .write_image(pixels.as_flattened(), 1, 1, ExtendedColorType::Rgba16)
+        .unwrap();
+    let texture = decode_texture(&bytes, TextureRole::Linear).unwrap();
+    assert_eq!(texture.rgba8(), &[0, 64, 255, 128]);
+}
