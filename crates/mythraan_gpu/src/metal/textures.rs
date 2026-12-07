@@ -44,12 +44,65 @@ pub enum TextureKind {
 }
 
 /// Sampling between neighboring texels.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Sampling {
     /// Select the nearest texel.
     Nearest,
     /// Interpolate neighboring texels.
     Linear,
+}
+
+/// Addressing outside the normalized coordinates of a color texture.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum SamplerAddress {
+    /// Sample the edge texel.
+    ClampToEdge,
+    /// Tile the texture.
+    Repeat,
+    /// Tile the texture, reversing every other tile.
+    MirroredRepeat,
+}
+
+/// Single-mip color sampler settings.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ColorSamplerDesc {
+    /// Addressing modes for U and V, in that order.
+    pub address: [SamplerAddress; 2],
+    /// Texel filtering when the texture shrinks.
+    pub min_filter: Sampling,
+    /// Texel filtering when the texture grows.
+    pub mag_filter: Sampling,
+}
+
+impl ColorSamplerDesc {
+    /// Clamps both axes and uses the given filter for both scale directions.
+    pub const fn clamped(filter: Sampling) -> Self {
+        Self {
+            address: [SamplerAddress::ClampToEdge; 2],
+            min_filter: filter,
+            mag_filter: filter,
+        }
+    }
+
+    fn backend(self, compare: Option<wgpu::CompareFunction>) -> wgpu::SamplerDescriptor<'static> {
+        let address = |mode| match mode {
+            SamplerAddress::ClampToEdge => wgpu::AddressMode::ClampToEdge,
+            SamplerAddress::Repeat => wgpu::AddressMode::Repeat,
+            SamplerAddress::MirroredRepeat => wgpu::AddressMode::MirrorRepeat,
+        };
+        let filter = |mode| match mode {
+            Sampling::Nearest => wgpu::FilterMode::Nearest,
+            Sampling::Linear => wgpu::FilterMode::Linear,
+        };
+        wgpu::SamplerDescriptor {
+            address_mode_u: address(self.address[0]),
+            address_mode_v: address(self.address[1]),
+            min_filter: filter(self.min_filter),
+            mag_filter: filter(self.mag_filter),
+            compare,
+            ..Default::default()
+        }
+    }
 }
 
 impl Gpu {
@@ -150,7 +203,16 @@ impl Gpu {
 
     /// Creates a clamp-to-edge sampler.
     pub async fn create_sampler(&mut self, sampling: Sampling) -> Result<SamplerHandle, GpuError> {
-        self.make_sampler(sampling, None).await
+        self.create_color_sampler(ColorSamplerDesc::clamped(sampling))
+            .await
+    }
+
+    /// Creates a color sampler with independent U/V addressing and min/mag filtering.
+    pub async fn create_color_sampler(
+        &mut self,
+        desc: ColorSamplerDesc,
+    ) -> Result<SamplerHandle, GpuError> {
+        self.make_sampler(desc.backend(None)).await
     }
 
     /// Creates a nearest, clamp-to-edge forward-depth comparison sampler.
@@ -158,30 +220,17 @@ impl Gpu {
         if !self.shadow_capabilities()?.supports(1) {
             return Err(GpuError::Unsupported("depth comparison sampling"));
         }
-        self.make_sampler(Sampling::Nearest, Some(wgpu::CompareFunction::LessEqual))
+        let desc = ColorSamplerDesc::clamped(Sampling::Nearest);
+        self.make_sampler(desc.backend(Some(wgpu::CompareFunction::LessEqual)))
             .await
     }
 
     async fn make_sampler(
         &mut self,
-        sampling: Sampling,
-        compare: Option<wgpu::CompareFunction>,
+        desc: wgpu::SamplerDescriptor<'_>,
     ) -> Result<SamplerHandle, GpuError> {
         self.check_status()?;
-        let filter = match sampling {
-            Sampling::Nearest => wgpu::FilterMode::Nearest,
-            Sampling::Linear => wgpu::FilterMode::Linear,
-        };
-        let sampler = self
-            .checked(|device| {
-                device.create_sampler(&wgpu::SamplerDescriptor {
-                    compare,
-                    mag_filter: filter,
-                    min_filter: filter,
-                    ..Default::default()
-                })
-            })
-            .await?;
+        let sampler = self.checked(|device| device.create_sampler(&desc)).await?;
         self.check_handle_status()?;
         Ok(SamplerHandle(self.samplers.insert(sampler)))
     }
@@ -189,5 +238,25 @@ impl Gpu {
     /// Invalidates a sampler handle and defers GPU release.
     pub fn destroy_sampler(&mut self, handle: &SamplerHandle) -> Result<(), GpuError> {
         self.retire_resource(&handle.0, "sampler", |gpu| &mut gpu.samplers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_sampler_maps_independent_axes_and_filters() {
+        let desc = ColorSamplerDesc {
+            address: [SamplerAddress::Repeat, SamplerAddress::MirroredRepeat],
+            min_filter: Sampling::Nearest,
+            mag_filter: Sampling::Linear,
+        }
+        .backend(None);
+        assert_eq!(desc.address_mode_u, wgpu::AddressMode::Repeat);
+        assert_eq!(desc.address_mode_v, wgpu::AddressMode::MirrorRepeat);
+        assert_eq!(desc.min_filter, wgpu::FilterMode::Nearest);
+        assert_eq!(desc.mag_filter, wgpu::FilterMode::Linear);
+        assert_eq!(desc.compare, None);
     }
 }

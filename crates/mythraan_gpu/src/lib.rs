@@ -69,11 +69,11 @@ pub use capabilities::{Capabilities, QualityTier, ShadowCapabilities};
 #[cfg(feature = "metal")]
 pub use metal::{
     BatchEncoding, BindGroupEntry, BindGroupHandle, Binding, BufferHandle, BufferKind,
-    BufferUpload, ComputePipelineHandle, DepthTextureHandle, FrameStatus, FrameTiming, Gpu,
-    GpuError, IndexedBatch, IndexedDraw, IndexedPass, IndexedScene, PresentMode,
-    RenderPipelineHandle, ResourceScope, SamplerHandle, Sampling, SceneOverlay, ScenePasses,
-    SceneTarget, ScopedResource, ShadowPass, Surface, SurfaceDraw, TextureHandle, TextureKind,
-    UiPainter, WindowHandle,
+    BufferUpload, ColorSamplerDesc, ComputePipelineHandle, DepthTextureHandle, FrameStatus,
+    FrameTiming, Gpu, GpuError, IndexedBatch, IndexedDraw, IndexedPass, IndexedScene, PresentMode,
+    RenderPipelineHandle, ResourceScope, SamplerAddress, SamplerHandle, Sampling, SceneOverlay,
+    ScenePasses, SceneTarget, ScopedResource, ShadowPass, Surface, SurfaceDraw, TextureHandle,
+    TextureKind, UiPainter, WindowHandle,
 };
 #[cfg(any(feature = "metal", test))]
 pub use pipeline_desc::{

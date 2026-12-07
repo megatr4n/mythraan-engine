@@ -39,7 +39,9 @@ pub use indexed::{IndexedDraw, IndexedPass};
 pub use owned::{ResourceScope, ScopedResource};
 pub use pipelines::RenderPipelineHandle;
 pub use resources::{BufferHandle, BufferKind};
-pub use textures::{SamplerHandle, Sampling, TextureHandle, TextureKind};
+pub use textures::{
+    ColorSamplerDesc, SamplerAddress, SamplerHandle, Sampling, TextureHandle, TextureKind,
+};
 pub use ui::{SceneOverlay, UiPainter};
 pub use uploads::BufferUpload;
 
