@@ -5,9 +5,9 @@ use mythraan_core::vfs::DirVfs;
 use mythraan_ecs::{Entity, World};
 use mythraan_reflect::RegisterTypeError;
 use mythraan_runtime::{
-    PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey, StudioModifiers,
-    StudioOverlay, StudioSceneError, StudioSceneRequest, StudioSceneResponse, StudioView, UiFrame,
-    UiMesh, UiTextureUpdate, UiVertex, run_studio,
+    DeleteStudioProp, PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey,
+    StudioModifiers, StudioOverlay, StudioSceneError, StudioSceneRequest, StudioSceneResponse,
+    StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio,
 };
 
 use crate::{
@@ -58,6 +58,41 @@ struct Host {
     primary_down: bool,
 }
 
+impl Host {
+    fn finish_import(
+        &mut self,
+        world: &mut World,
+        result: Result<Entity, Box<dyn Error>>,
+        format: &str,
+    ) {
+        let selected = result.and_then(|entity| {
+            let edit = SceneEdit::added(world, entity)
+                .ok_or_else(|| io::Error::other("could not capture imported placement"));
+            if let Err(error) = edit.and_then(|edit| {
+                self.panels
+                    .history
+                    .record_applied(world, edit)
+                    .map_err(io::Error::other)
+            }) {
+                if let Some(mut deletion) = DeleteStudioProp::new(world, entity) {
+                    deletion.apply(world);
+                } else {
+                    world.despawn(entity);
+                }
+                return Err(error.into());
+            }
+            Ok(entity)
+        });
+        match selected {
+            Ok(entity) => self.panels.select(entity),
+            Err(error) => self
+                .panels
+                .files
+                .show_error(format!("{format} import: {error}")),
+        }
+    }
+}
+
 impl StudioOverlay for Host {
     fn replace_surface(&mut self) {
         self.panels.reset_context();
@@ -104,24 +139,19 @@ impl StudioOverlay for Host {
     }
 
     fn glb_import_finished(&mut self, world: &mut World, result: Result<Entity, Box<dyn Error>>) {
-        let selected = result.and_then(|entity| {
-            let edit = SceneEdit::added(world, entity)
-                .ok_or_else(|| io::Error::other("could not capture imported placement"));
-            if let Err(error) = edit.and_then(|edit| {
-                self.panels
-                    .history
-                    .record_applied(world, edit)
-                    .map_err(io::Error::other)
-            }) {
-                world.despawn(entity);
-                return Err(error.into());
-            }
-            Ok(entity)
-        });
-        match selected {
-            Ok(entity) => self.panels.select(entity),
-            Err(error) => self.panels.files.show_error(format!("GLB import: {error}")),
-        }
+        self.finish_import(world, result, "GLB");
+    }
+
+    fn take_textured_import(&mut self) -> Option<(Arc<DirVfs>, String)> {
+        self.panels.files.textured_import.take()
+    }
+
+    fn textured_import_finished(
+        &mut self,
+        world: &mut World,
+        result: Result<Entity, Box<dyn Error>>,
+    ) {
+        self.finish_import(world, result, "Textured glTF");
     }
 
     fn scene_request_finished(&mut self, result: Result<StudioSceneResponse, StudioSceneError>) {

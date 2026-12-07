@@ -1,5 +1,22 @@
 use super::*;
 
+#[test]
+fn textured_import_queues_only_the_relative_path_and_mount() {
+    let mount = Arc::new(DirVfs::new(".").unwrap());
+    let mut files = SceneFiles {
+        mount: Some(Arc::clone(&mount)),
+        ..SceneFiles::default()
+    };
+    files.ask_path(Dialog::ImportTextured);
+    files.filename = "  models/sample.gltf  ".to_owned();
+    decide(&mut files, Choice::Confirm, false);
+    let (selected_mount, path) = files.textured_import.take().unwrap();
+    assert!(Arc::ptr_eq(&selected_mount, &mount));
+    assert_eq!(path, "models/sample.gltf");
+    assert!(files.import.is_none());
+    assert!(!files.busy());
+}
+
 fn decide(files: &mut SceneFiles, choice: Choice, dirty: bool) {
     let dialog = files.dialog.take().expect("file dialog");
     files.choose(dialog, choice, dirty);

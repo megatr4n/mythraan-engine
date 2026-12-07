@@ -12,6 +12,7 @@ enum Leave {
 enum Dialog {
     Open,
     ImportGlb,
+    ImportTextured,
     Save(Option<Leave>),
     Unsaved(Leave),
     Error(String),
@@ -35,6 +36,7 @@ enum Choice {
 pub(crate) struct SceneFiles {
     pub(crate) mount: Option<Arc<DirVfs>>,
     pub(crate) import: Option<(Arc<DirVfs>, String)>,
+    pub(crate) textured_import: Option<(Arc<DirVfs>, String)>,
     pub(crate) close_requested: bool,
     pub(crate) close: bool,
     path: Option<String>,
@@ -46,7 +48,10 @@ pub(crate) struct SceneFiles {
 
 impl SceneFiles {
     pub(crate) fn busy(&self) -> bool {
-        self.dialog.is_some() || self.pending.is_some() || self.import.is_some()
+        self.dialog.is_some()
+            || self.pending.is_some()
+            || self.import.is_some()
+            || self.textured_import.is_some()
     }
 
     pub(crate) fn menu(&mut self, ui: &mut egui::Ui, allow: bool) {
@@ -58,6 +63,10 @@ impl SceneFiles {
                 }
                 if ui.button("Import GLB…").clicked() {
                     self.ask_path(Dialog::ImportGlb);
+                    ui.close();
+                }
+                if ui.button("Import Textured glTF…").clicked() {
+                    self.ask_path(Dialog::ImportTextured);
                     ui.close();
                 }
                 if ui.button("Save Scene").clicked() {
@@ -86,7 +95,7 @@ impl SceneFiles {
         };
         let modal =
             egui::Modal::new(egui::Id::unique("scene files")).show(ctx, |ui| match &dialog {
-                Dialog::Open | Dialog::Save(_) | Dialog::ImportGlb => {
+                Dialog::Open | Dialog::Save(_) | Dialog::ImportGlb | Dialog::ImportTextured => {
                     let (action, title, prompt) = match dialog {
                         Dialog::Open => (
                             "Open",
@@ -97,6 +106,11 @@ impl SceneFiles {
                             "Save",
                             "Save Scene",
                             "Enter a .scene.ron path relative to the scene directory.",
+                        ),
+                        Dialog::ImportTextured => (
+                            "Import",
+                            "Import Textured glTF",
+                            "Enter a .gltf path relative to the scene directory.",
                         ),
                         _ => (
                             "Import",
@@ -168,9 +182,14 @@ impl SceneFiles {
             (Dialog::Save(then), Choice::Confirm) => {
                 self.queue_save(self.filename.trim().to_owned(), then)
             }
-            (Dialog::ImportGlb, Choice::Confirm) => {
+            (kind @ (Dialog::ImportGlb | Dialog::ImportTextured), Choice::Confirm) => {
                 if let Some(mount) = &self.mount {
-                    self.import = Some((Arc::clone(mount), self.filename.trim().to_owned()));
+                    let request = Some((Arc::clone(mount), self.filename.trim().to_owned()));
+                    if matches!(kind, Dialog::ImportTextured) {
+                        self.textured_import = request;
+                    } else {
+                        self.import = request;
+                    }
                 } else {
                     self.show_error("The scene directory is unavailable.".to_owned());
                 }
@@ -182,7 +201,7 @@ impl SceneFiles {
     }
 
     fn ask_path(&mut self, dialog: Dialog) {
-        self.filename = if matches!(dialog, Dialog::ImportGlb) {
+        self.filename = if matches!(dialog, Dialog::ImportGlb | Dialog::ImportTextured) {
             String::new()
         } else {
             self.path.clone().unwrap_or_default()
