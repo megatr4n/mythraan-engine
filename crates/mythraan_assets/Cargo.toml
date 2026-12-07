@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 gltf.workspace = true
+image.workspace = true
 mythraan_core.workspace = true
 mythraan_math.workspace = true
 ron.workspace = true
