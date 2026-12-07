@@ -1,6 +1,6 @@
 use std::{error::Error, io};
 
-use mythraan_assets::{StaticMesh, StaticModel};
+use mythraan_assets::{StaticMesh, StaticModel, StaticPart};
 use mythraan_ecs::World;
 use mythraan_math::{
     aabb::Aabb,
@@ -8,7 +8,7 @@ use mythraan_math::{
     glam::{DVec3, Vec3},
     transform::Transform,
 };
-use mythraan_render::scene::{Mesh, SceneResources};
+use mythraan_render::scene::{MaterialRef, Mesh, SceneResources};
 
 use crate::studio_scene::{EDITOR_STUDIO_SRGB, studio_material};
 
@@ -43,29 +43,60 @@ pub(super) fn pack_for_studio(model: &StaticModel) -> io::Result<Mesh> {
 pub(super) fn build(
     model: &StaticModel,
 ) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
-    let fit = PreviewFit::new(model.bounds)?;
-    let mut world = World::new();
-    let mut resources = SceneResources::default();
-    let neutral = resources.insert_material(studio_material(EDITOR_STUDIO_SRGB));
+    let mut preview = PreviewScene::new(model.bounds)?;
+    let neutral = preview
+        .resources
+        .insert_material(studio_material(EDITOR_STUDIO_SRGB));
     for part in &model.parts {
-        let mesh = pack_mesh(&part.geometry, &fit).map_err(|error| {
+        preview.add(part, neutral.clone(), "GLB")?;
+    }
+    preview.finish()
+}
+
+struct PreviewScene {
+    fit: PreviewFit,
+    world: World,
+    resources: SceneResources,
+}
+
+impl PreviewScene {
+    fn new(bounds: Aabb) -> io::Result<Self> {
+        Ok(Self {
+            fit: PreviewFit::new(bounds)?,
+            world: World::new(),
+            resources: SceneResources::default(),
+        })
+    }
+
+    fn add(
+        &mut self,
+        part: &StaticPart,
+        material: MaterialRef,
+        format: &str,
+    ) -> Result<(), Box<dyn Error>> {
+        let mesh = pack_mesh(&part.geometry, &self.fit).map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!(
-                    "GLB node {}, mesh {}, primitive {}: {error}",
+                    "{format} node {}, mesh {}, primitive {}: {error}",
                     part.node_index, part.mesh_index, part.primitive_index
                 ),
             )
         })?;
-        let entity = world.spawn()?;
-        world.insert(entity, resources.insert_mesh(mesh))?;
-        world.insert(entity, neutral.clone())?;
-        world.insert(entity, Transform::IDENTITY)?;
+        let entity = self.world.spawn()?;
+        self.world
+            .insert(entity, self.resources.insert_mesh(mesh))?;
+        self.world.insert(entity, material)?;
+        self.world.insert(entity, Transform::IDENTITY)?;
+        Ok(())
     }
-    world.propagate_transforms()?;
-    let camera = Camera::looking_at(Vec3::new(4.6, 3.3, 6.4), Vec3::new(0.0, 0.8, 0.0), 3.0)
-        .ok_or_else(|| io::Error::other("invalid GLB preview camera"))?;
-    Ok((world, resources, camera))
+
+    fn finish(mut self) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
+        self.world.propagate_transforms()?;
+        let camera = Camera::looking_at(Vec3::new(4.6, 3.3, 6.4), Vec3::new(0.0, 0.8, 0.0), 3.0)
+            .ok_or_else(|| io::Error::other("invalid GLB preview camera"))?;
+        Ok((self.world, self.resources, camera))
+    }
 }
 
 struct PreviewFit {
@@ -127,7 +158,7 @@ fn pack_mesh(mesh: &StaticMesh, fit: &PreviewFit) -> io::Result<Mesh> {
 mod tests {
     use super::*;
     use mythraan_assets::StaticVertex;
-    use mythraan_render::scene::{MaterialRef, MeshRef};
+    use mythraan_render::scene::MeshRef;
 
     const FIXTURE: &[u8] = include_bytes!("../../../mythraan_assets/tests/data/asymmetric.glb");
     const CANTILEVER: &[u8] = include_bytes!("../../examples/walkthrough/data/cantilever.glb");
