@@ -9,8 +9,9 @@ mod source;
 mod texture;
 
 pub use glb::{
-    GlbError, GltfLoadError, StaticMesh, StaticModel, StaticPart, StaticVertex, decode_static_glb,
-    decode_static_model_glb, load_static_model_gltf,
+    GlbError, GltfLoadError, GltfMaterialError, StaticMaterialModel, StaticMaterialPart,
+    StaticMesh, StaticModel, StaticPart, StaticVertex, decode_static_glb, decode_static_model_glb,
+    load_static_material_model_gltf, load_static_model_gltf,
 };
 pub use metadata::{AssetImport, AssetMetadata, AssetMetadataError};
 pub use metadata_source::{

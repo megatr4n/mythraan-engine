@@ -4,6 +4,9 @@ use mythraan_assets::{GltfLoadError, decode_static_model_glb, load_static_model_
 use mythraan_core::vfs::DirVfs;
 use std::{fs, io};
 
+#[path = "gltf/materials.rs"]
+mod materials;
+
 const MODEL: &str = "models/asymmetric.gltf";
 
 fn write_manifest(project: &TestDirectory, document: &json::Root) {

@@ -10,12 +10,16 @@ use thiserror::Error;
 mod budget;
 mod document;
 mod external;
+mod materials;
 mod model;
 mod node;
 
 use budget::MeshBudget;
 use document::{ShapeCheck, parse_document};
 pub use external::{GltfLoadError, load_static_model_gltf};
+pub use materials::{
+    GltfMaterialError, StaticMaterialModel, StaticMaterialPart, load_static_material_model_gltf,
+};
 pub use model::{StaticModel, StaticPart, decode_static_model_glb};
 use node::NodeTransform;
 
