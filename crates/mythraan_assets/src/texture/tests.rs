@@ -117,15 +117,15 @@ fn png_rejects_each_oversized_axis() {
 #[test]
 fn pixel_budget_counts_native_and_conversion_buffers() {
     for color in [ColorType::Rgba8, ColorType::Rgb8, ColorType::La16] {
-        check_pixel_budget(MAX_DIMENSION, MAX_DIMENSION, color).unwrap();
+        check_pixel_budget(MAX_DIMENSION, MAX_DIMENSION, color, usize::MAX).unwrap();
     }
     assert!(matches!(
-        check_pixel_budget(MAX_DIMENSION, MAX_DIMENSION, ColorType::Rgb16),
+        check_pixel_budget(MAX_DIMENSION, MAX_DIMENSION, ColorType::Rgb16, usize::MAX),
         Err(TextureDecodeError::ImageLimit)
     ));
     for (width, height) in [(0, 1), (1, 0), (u32::MAX, u32::MAX)] {
         assert!(matches!(
-            check_pixel_budget(width, height, ColorType::Rgba8),
+            check_pixel_budget(width, height, ColorType::Rgba8, usize::MAX),
             Err(TextureDecodeError::ImageLimit)
         ));
     }
@@ -136,5 +136,15 @@ fn png_rejects_truncated_header() {
     assert!(matches!(
         decode_texture(PNG_SIGNATURE, TextureRole::Srgb),
         Err(TextureDecodeError::Decode(_))
+    ));
+}
+
+#[test]
+fn model_texture_budget_checks_rgba8_bytes_before_decoding_pixels() {
+    let bytes = rgba_png();
+    decode_texture_with_budget(&bytes, TextureRole::Srgb, 8).unwrap();
+    assert!(matches!(
+        decode_texture_with_budget(&bytes, TextureRole::Srgb, 7),
+        Err(TextureDecodeError::ImageLimit)
     ));
 }

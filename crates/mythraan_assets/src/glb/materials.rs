@@ -1,9 +1,24 @@
-use gltf::json::{self, material::AlphaMode, validation::Checked};
+use std::{collections::BTreeMap, io, sync::Arc};
+
+use gltf::{
+    Semantic,
+    json::{self, material::AlphaMode, validation::Checked},
+};
 use mythraan_core::vfs::DirVfs;
 use mythraan_math::aabb::Aabb;
 use thiserror::Error;
 
-use super::{GltfLoadError, StaticPart, external::read_gltf_source};
+use crate::{
+    DecodedTexture, TextureDecodeError, TextureRole,
+    texture::{decode_texture_with_budget, texture_format},
+};
+
+use super::{
+    GltfLoadError, MAX_GLB_BYTES, StaticPart,
+    external::{GltfSource, read_gltf_source, resolve_uri},
+};
+
+const MAX_RETAINED_TEXTURE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Baked static glTF parts paired with their base color materials.
 #[derive(Debug, PartialEq)]
@@ -21,6 +36,8 @@ pub struct StaticMaterialPart {
     pub primitive: StaticPart,
     /// Linear RGBA multiplier, with the glTF default of white.
     pub base_color_factor: [f32; 4],
+    /// Optional sRGB pixels, shared by all parts referencing the same glTF image.
+    pub base_color_texture: Option<Arc<DecodedTexture>>,
 }
 
 /// A mounted glTF model or one of its base color materials failed import.
@@ -41,13 +58,43 @@ pub enum GltfMaterialError {
         /// Reason the material could not be imported.
         reason: &'static str,
     },
+    /// A referenced image has an unsupported source or format declaration.
+    #[error("invalid image {image} in glTF '{path}': {reason}")]
+    ImageSource {
+        /// Manifest path under the project mount.
+        path: String,
+        /// Image index in the source document.
+        image: usize,
+        /// Reason the image source could not be used.
+        reason: &'static str,
+    },
+    /// A mounted image could not be read within the remaining source budget.
+    #[error("could not read glTF image '{path}': {source}")]
+    ImageRead {
+        /// Resolved image path under the project mount.
+        path: String,
+        /// Underlying load or I/O failure.
+        source: io::Error,
+    },
+    /// An image could not be decoded within the pixel budget.
+    #[error("could not decode glTF image '{location}': {source}")]
+    ImageDecode {
+        /// Resolved source location of the encoded image.
+        location: String,
+        /// Underlying decode or import limit failure.
+        source: TextureDecodeError,
+    },
 }
 
-/// Loads a static glTF scene and its opaque base color factors from a project mount.
+/// Loads a mounted static glTF scene with opaque base colors and PNG/JPEG images.
+///
+/// Textured primitives must supply `TEXCOORD_0`. The manifest, declared buffers,
+/// and referenced external images share a 16 MiB encoded source limit. Unique
+/// decoded images share a 64 MiB retained RGBA8 limit.
 ///
 /// # Errors
-/// Returns an error for source, geometry, or material data outside the supported
-/// subset, including alpha blending, alpha masking, and base color textures.
+/// Returns an error for unsupported or invalid geometry, materials, image paths,
+/// or image data, including any source or pixel budget violation.
 pub fn load_static_material_model_gltf(
     mount: &DirVfs,
     path: &str,
@@ -55,15 +102,27 @@ pub fn load_static_material_model_gltf(
     let source = read_gltf_source(mount, path)?;
     let model = source.bake(path)?;
     let root = source.document.as_json();
+    let mut images = ImageCache {
+        mount,
+        manifest: path,
+        source: &source,
+        external_bytes_left: MAX_GLB_BYTES - source.encoded_bytes,
+        rgba8_bytes_left: MAX_RETAINED_TEXTURE_BYTES,
+        decoded: BTreeMap::new(),
+    };
     let parts = model
         .parts
         .into_iter()
         .map(|primitive| {
-            let base_color_factor = base_color(root, &primitive)
+            let (base_color_factor, texture) = base_color(root, &primitive)
                 .map_err(|reason| part_error(path, &primitive, reason))?;
+            let base_color_texture = texture
+                .map(|texture| images.load(texture.source.value()))
+                .transpose()?;
             Ok(StaticMaterialPart {
                 primitive,
                 base_color_factor,
+                base_color_texture,
             })
         })
         .collect::<Result<Vec<_>, GltfMaterialError>>()?;
@@ -73,14 +132,17 @@ pub fn load_static_material_model_gltf(
     })
 }
 
-fn base_color(root: &json::Root, part: &StaticPart) -> Result<[f32; 4], &'static str> {
+fn base_color<'a>(
+    root: &'a json::Root,
+    part: &StaticPart,
+) -> Result<([f32; 4], Option<&'a json::Texture>), &'static str> {
     let primitive = root
         .meshes
         .get(part.mesh_index)
         .and_then(|mesh| mesh.primitives.get(part.primitive_index))
         .ok_or("missing source primitive")?;
     let Some(index) = primitive.material else {
-        return Ok([1.0; 4]);
+        return Ok(([1.0; 4], None));
     };
     let material = root
         .materials
@@ -90,14 +152,27 @@ fn base_color(root: &json::Root, part: &StaticPart) -> Result<[f32; 4], &'static
         return Err("only opaque materials are supported");
     }
     let base = &material.pbr_metallic_roughness;
-    if base.base_color_texture.is_some() {
-        return Err("base color textures are unsupported");
-    }
     let factor = base.base_color_factor.0;
     if !factor.iter().all(|value| (0.0..=1.0).contains(value)) {
         return Err("base color factor must contain four values in [0, 1]");
     }
-    Ok(factor)
+    let texture = base
+        .base_color_texture
+        .as_ref()
+        .map(|info| {
+            if info.tex_coord != 0
+                || !primitive
+                    .attributes
+                    .contains_key(&Checked::Valid(Semantic::TexCoords(0)))
+            {
+                return Err("base color texture requires TEXCOORD_0");
+            }
+            root.textures
+                .get(info.index.value())
+                .ok_or("missing texture")
+        })
+        .transpose()?;
+    Ok((factor, texture))
 }
 
 fn part_error(path: &str, part: &StaticPart, reason: &'static str) -> GltfMaterialError {
@@ -106,5 +181,64 @@ fn part_error(path: &str, part: &StaticPart, reason: &'static str) -> GltfMateri
         mesh: part.mesh_index,
         primitive: part.primitive_index,
         reason,
+    }
+}
+
+struct ImageCache<'a> {
+    mount: &'a DirVfs,
+    manifest: &'a str,
+    source: &'a GltfSource,
+    external_bytes_left: usize,
+    rgba8_bytes_left: usize,
+    decoded: BTreeMap<usize, Arc<DecodedTexture>>,
+}
+
+impl ImageCache<'_> {
+    fn load(&mut self, index: usize) -> Result<Arc<DecodedTexture>, GltfMaterialError> {
+        if let Some(texture) = self.decoded.get(&index) {
+            return Ok(Arc::clone(texture));
+        }
+        let invalid = |reason| GltfMaterialError::ImageSource {
+            path: self.manifest.into(),
+            image: index,
+            reason,
+        };
+        let image = self
+            .source
+            .document
+            .as_json()
+            .images
+            .get(index)
+            .ok_or_else(|| invalid("missing image"))?;
+        let (Some(uri), None) = (image.uri.as_deref(), image.buffer_view) else {
+            return Err(invalid("expected one external image URI"));
+        };
+        let path = resolve_uri(self.manifest, uri)
+            .ok_or_else(|| invalid("image URI must resolve inside the project mount"))?;
+        let bytes = self
+            .mount
+            .read_bounded(&path, self.external_bytes_left)
+            .map_err(|source| GltfMaterialError::ImageRead {
+                path: path.clone(),
+                source,
+            })?;
+        self.external_bytes_left -= bytes.len();
+
+        if let Some(mime) = &image.mime_type
+            && texture_format(&bytes).map(|format| format.to_mime_type()) != Some(mime.0.as_str())
+        {
+            return Err(invalid(
+                "image MIME type does not match encoded PNG or JPEG data",
+            ));
+        }
+        let texture = decode_texture_with_budget(&bytes, TextureRole::Srgb, self.rgba8_bytes_left)
+            .map_err(|source| GltfMaterialError::ImageDecode {
+                location: path,
+                source,
+            })?;
+        self.rgba8_bytes_left -= texture.rgba8().len();
+        let texture = Arc::new(texture);
+        self.decoded.insert(index, Arc::clone(&texture));
+        Ok(texture)
     }
 }

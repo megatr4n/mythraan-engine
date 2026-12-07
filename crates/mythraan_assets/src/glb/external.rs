@@ -72,6 +72,7 @@ pub fn load_static_model_gltf(mount: &DirVfs, path: &str) -> Result<StaticModel,
 pub(super) struct GltfSource {
     pub(super) document: Document,
     pub(super) buffers: Vec<Vec<u8>>,
+    pub(super) encoded_bytes: usize,
 }
 
 impl GltfSource {
@@ -102,12 +103,12 @@ pub(super) fn read_gltf_source(mount: &DirVfs, path: &str) -> Result<GltfSource,
         .try_fold(manifest.len(), |total, buffer| {
             total.checked_add(buffer.length())
         });
-    if total.is_none_or(|total| total > MAX_SOURCE_BYTES) {
+    let Some(encoded_bytes) = total.filter(|&total| total <= MAX_SOURCE_BYTES) else {
         return Err(GltfLoadError::SourceBudget {
             path: path.into(),
             limit: MAX_SOURCE_BYTES,
         });
-    }
+    };
     let buffers = document
         .buffers()
         .map(|buffer| {
@@ -136,10 +137,14 @@ pub(super) fn read_gltf_source(mount: &DirVfs, path: &str) -> Result<GltfSource,
             "buffer view outside its declared buffer",
         )));
     }
-    Ok(GltfSource { document, buffers })
+    Ok(GltfSource {
+        document,
+        buffers,
+        encoded_bytes,
+    })
 }
 
-fn resolve_uri(manifest: &str, uri: &str) -> Option<String> {
+pub(super) fn resolve_uri(manifest: &str, uri: &str) -> Option<String> {
     if uri.contains(['?', '#']) {
         return None;
     }

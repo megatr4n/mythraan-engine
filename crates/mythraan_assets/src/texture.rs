@@ -79,17 +79,19 @@ pub fn decode_texture(
     bytes: &[u8],
     role: TextureRole,
 ) -> Result<DecodedTexture, TextureDecodeError> {
+    decode_texture_with_budget(bytes, role, usize::MAX)
+}
+
+pub(crate) fn decode_texture_with_budget(
+    bytes: &[u8],
+    role: TextureRole,
+    max_rgba8_bytes: usize,
+) -> Result<DecodedTexture, TextureDecodeError> {
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(TextureDecodeError::SourceTooLarge);
     }
 
-    let format = if bytes.starts_with(PNG_SIGNATURE) {
-        ImageFormat::Png
-    } else if bytes.starts_with(JPEG_SIGNATURE) {
-        ImageFormat::Jpeg
-    } else {
-        return Err(TextureDecodeError::UnsupportedFormat);
-    };
+    let format = texture_format(bytes).ok_or(TextureDecodeError::UnsupportedFormat)?;
 
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);
@@ -100,7 +102,7 @@ pub fn decode_texture(
     reader.limits(limits);
     let decoder = reader.into_decoder().map_err(decode_error)?;
     let (width, height) = decoder.dimensions();
-    check_pixel_budget(width, height, decoder.color_type())?;
+    check_pixel_budget(width, height, decoder.color_type(), max_rgba8_bytes)?;
 
     let rgba8 = DynamicImage::from_decoder(decoder)
         .map_err(decode_error)?
@@ -114,7 +116,22 @@ pub fn decode_texture(
     })
 }
 
-fn check_pixel_budget(width: u32, height: u32, color: ColorType) -> Result<(), TextureDecodeError> {
+pub(crate) fn texture_format(bytes: &[u8]) -> Option<ImageFormat> {
+    if bytes.starts_with(PNG_SIGNATURE) {
+        Some(ImageFormat::Png)
+    } else if bytes.starts_with(JPEG_SIGNATURE) {
+        Some(ImageFormat::Jpeg)
+    } else {
+        None
+    }
+}
+
+fn check_pixel_budget(
+    width: u32,
+    height: u32,
+    color: ColorType,
+    max_rgba8_bytes: usize,
+) -> Result<(), TextureDecodeError> {
     if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
         return Err(TextureDecodeError::ImageLimit);
     }
@@ -124,7 +141,9 @@ fn check_pixel_budget(width: u32, height: u32, color: ColorType) -> Result<(), T
     // DynamicImage reuses RGBA8 storage. Other layouts require a second buffer
     // until conversion completes.
     let conversion_bytes_per_pixel = if color == ColorType::Rgba8 { 0 } else { 4 };
-    if pixels * (native_bytes_per_pixel + conversion_bytes_per_pixel) > MAX_PIXEL_BYTES {
+    if pixels * 4 > max_rgba8_bytes as u64
+        || pixels * (native_bytes_per_pixel + conversion_bytes_per_pixel) > MAX_PIXEL_BYTES
+    {
         return Err(TextureDecodeError::ImageLimit);
     }
 
