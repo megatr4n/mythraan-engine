@@ -3,11 +3,17 @@ use std::time::{Duration, Instant};
 use mythraan_render::PixelRect;
 use winit::{
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
-    keyboard::{Key, NamedKey},
+    keyboard::{Key, KeyCode, NamedKey},
     window::CursorIcon,
 };
 
 use crate::{StudioCursor, StudioEvent, StudioKey, StudioModifiers};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WalkShortcut {
+    Enter,
+    Exit,
+}
 
 pub(super) struct Events {
     pub(super) pending: Vec<StudioEvent>,
@@ -47,6 +53,27 @@ impl Events {
 
     pub(super) fn camera_allowed(&self) -> bool {
         self.focused && !self.wants_keyboard && self.pointer_is_in_viewport()
+    }
+
+    pub(super) fn walk_shortcut(
+        &self,
+        key: KeyCode,
+        pressed: bool,
+        repeat: bool,
+        walking: bool,
+    ) -> Option<WalkShortcut> {
+        if !self.focused || !pressed || repeat {
+            return None;
+        }
+        match key {
+            KeyCode::F6 if self.camera_allowed() => Some(if walking {
+                WalkShortcut::Exit
+            } else {
+                WalkShortcut::Enter
+            }),
+            KeyCode::Escape if walking => Some(WalkShortcut::Exit),
+            _ => None,
+        }
     }
 
     pub(super) fn set_looking(&mut self, pressed: bool) {
@@ -254,6 +281,42 @@ mod tests {
         events.wants_keyboard = false;
         events.viewport = None;
         assert!(!events.camera_allowed());
+    }
+
+    #[test]
+    fn walk_toggle_respects_viewport_focus_and_escape_exits_walk_mode() {
+        let mut events = Events {
+            viewport: Some(PixelRect {
+                origin: [0, 20],
+                size: [700, 350],
+            }),
+            pointer: Some([400.0, 100.0]),
+            ..Events::default()
+        };
+        let f6 = KeyCode::F6;
+        let escape = KeyCode::Escape;
+        assert_eq!(
+            events.walk_shortcut(f6, true, false, false),
+            Some(WalkShortcut::Enter)
+        );
+        assert_eq!(
+            events.walk_shortcut(f6, true, false, true),
+            Some(WalkShortcut::Exit)
+        );
+        assert_eq!(events.walk_shortcut(f6, false, false, true), None);
+        assert_eq!(events.walk_shortcut(f6, true, true, true), None);
+        events.wants_keyboard = true;
+        assert_eq!(events.walk_shortcut(f6, true, false, false), None);
+        events.wants_keyboard = false;
+        events.pointer = Some([800.0, 100.0]);
+        assert_eq!(events.walk_shortcut(f6, true, false, false), None);
+        assert_eq!(
+            events.walk_shortcut(escape, true, false, true),
+            Some(WalkShortcut::Exit)
+        );
+        assert_eq!(events.walk_shortcut(escape, true, false, false), None);
+        events.focused = false;
+        assert_eq!(events.walk_shortcut(escape, true, false, true), None);
     }
 
     #[test]

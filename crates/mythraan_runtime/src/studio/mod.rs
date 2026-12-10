@@ -2,9 +2,7 @@ mod events;
 mod glb_preview;
 mod props;
 mod scene;
-#[cfg(test)]
 mod walk_collision;
-#[cfg(test)]
 mod walk_controller;
 mod window;
 

@@ -32,11 +32,14 @@ use crate::{
 };
 
 use super::{
-    events::{Events, Fps, cursor},
+    events::{Events, Fps, WalkShortcut, cursor},
     props::StudioProps,
     scene::Mode,
+    walk_collision::Obstacle,
+    walk_controller::{WalkMode, colliders},
 };
 
+const EDITOR_TITLE: &str = "Mythraan Editor";
 const SHADOW_DISTANCE: f64 = 16.0;
 const RETRY_DELAY: Duration = Duration::from_millis(16);
 const WALK_KEYS: [KeyCode; 6] = [
@@ -55,8 +58,13 @@ pub(super) fn run(
     options: StudioOptions,
 ) -> Result<(), Box<dyn Error>> {
     if overlay.is_some() {
+        let walkthrough = if matches!(mode, Mode::Editor) {
+            " F6 toggles Walk Mode."
+        } else {
+            ""
+        };
         eprintln!(
-            "WASD moves over the viewport. Hold the right mouse button to look. G toggles the grid."
+            "WASD moves over the viewport. Hold the right mouse button to look. G toggles the grid.{walkthrough}"
         );
     } else {
         eprintln!(
@@ -183,6 +191,9 @@ struct EditorWindow {
     props: StudioProps,
     presented: Option<StudioView>,
     model_updates: Vec<(Entity, Transform)>,
+    walk_enabled: bool,
+    walking: Option<WalkMode>,
+    colliders: Vec<Obstacle>,
 }
 
 async fn prepare_scene(
@@ -271,7 +282,7 @@ impl Active {
                 .with_min_inner_size(LogicalSize::new(320.0, 250.0))
         } else if editor {
             attributes
-                .with_title("Mythraan Editor")
+                .with_title(EDITOR_TITLE)
                 .with_inner_size(PhysicalSize::new(1440, 900))
                 .with_min_inner_size(LogicalSize::new(480.0, 270.0))
         } else {
@@ -334,6 +345,9 @@ impl Active {
                 props,
                 presented: None,
                 model_updates: Vec::new(),
+                walk_enabled: studio,
+                walking: None,
+                colliders: Vec::new(),
             })
         } else {
             None
@@ -374,12 +388,11 @@ impl Active {
 
     fn draw(&mut self, overlay: Option<&mut Box<dyn StudioOverlay>>) -> Result<(), Box<dyn Error>> {
         let now = Instant::now();
-        let elapsed = now
-            .saturating_duration_since(std::mem::replace(&mut self.previous_frame, now))
-            .as_secs_f32()
-            .min(0.1);
+        let elapsed =
+            now.saturating_duration_since(std::mem::replace(&mut self.previous_frame, now));
+        let seconds = elapsed.as_secs_f32().min(0.1);
         if let Some(motion) = &mut self.motion {
-            super::scene::advance(&mut self.world, motion, elapsed)?;
+            super::scene::advance(&mut self.world, motion, seconds)?;
         }
         let outcome = if let (Some(editor), Some(overlay)) = (&mut self.editor, overlay) {
             let size = self.window.inner_size();
@@ -499,9 +512,6 @@ impl Active {
                 self.keys = [false; 6];
                 self.look = Vec2::ZERO;
             }
-            if self.benchmark.is_none() {
-                walk_camera(&mut self.camera, self.keys, &mut self.look, elapsed);
-            }
             if frame.toggle_grid && self.benchmark.is_none() {
                 self.grid_visible = !self.grid_visible;
                 self.scene.toggle_editor_grid();
@@ -517,6 +527,27 @@ impl Active {
             }
             sync_model_parts(&mut self.world, &mut editor.model_updates);
             self.world.propagate_transforms()?;
+            if let Some(walking) = &mut editor.walking {
+                if editor.events.camera_allowed() {
+                    let (movement, sprint) = walk_input(self.keys);
+                    let look = std::mem::take(&mut self.look);
+                    if movement != Vec2::ZERO {
+                        colliders::refresh(&self.world, &mut editor.colliders);
+                    }
+                    walking.advance(
+                        &mut self.camera,
+                        movement,
+                        look,
+                        sprint,
+                        elapsed,
+                        &editor.colliders,
+                    );
+                } else {
+                    walking.clear_motion_credit();
+                }
+            } else if self.benchmark.is_none() {
+                walk_camera(&mut self.camera, self.keys, &mut self.look, seconds);
+            }
             self.window.pre_present_notify();
             let (outcome, timing, stats) = block_on(
                 self.renderer.draw_studio_timed(
@@ -554,7 +585,7 @@ impl Active {
             }
             outcome
         } else {
-            walk_camera(&mut self.camera, self.keys, &mut self.look, elapsed);
+            walk_camera(&mut self.camera, self.keys, &mut self.look, seconds);
             self.window.pre_present_notify();
             block_on(self.renderer.draw_scene_timed(
                 &mut self.scene,
@@ -569,6 +600,43 @@ impl Active {
             FrameOutcome::Deferred | FrameOutcome::Recreated => Some(Instant::now() + RETRY_DELAY),
         };
         Ok(())
+    }
+
+    fn apply_walk_shortcut(&mut self, key: KeyCode, pressed: bool, repeat: bool) -> bool {
+        let Some(editor) = self.editor.as_mut().filter(|editor| editor.walk_enabled) else {
+            return false;
+        };
+        let Some(request) =
+            editor
+                .events
+                .walk_shortcut(key, pressed, repeat, editor.walking.is_some())
+        else {
+            return false;
+        };
+        match request {
+            WalkShortcut::Enter => {
+                colliders::refresh(&self.world, &mut editor.colliders);
+                editor.walking = WalkMode::enter(&mut self.camera, &editor.colliders);
+                if editor.walking.is_some() {
+                    self.window.set_title("Mythraan Editor — Walk Mode");
+                } else {
+                    eprintln!("Walk Mode needs clear ground below the current camera position.");
+                }
+            }
+            WalkShortcut::Exit => {
+                if let Some(walking) = editor.walking.take() {
+                    walking.leave(&mut self.camera);
+                    self.window.set_title(EDITOR_TITLE);
+                }
+            }
+        }
+        editor.events.set_looking(false);
+        editor.presented = None;
+        self.keys = [false; 6];
+        self.look = Vec2::ZERO;
+        self.previous_frame = Instant::now();
+        self.window.request_redraw();
+        true
     }
 
     fn route_editor_event(&mut self, event: &WindowEvent) {
@@ -602,6 +670,9 @@ impl Active {
             editor.events.set_looking(false);
             self.keys = [false; 6];
             self.look = Vec2::ZERO;
+            if let Some(walking) = &mut editor.walking {
+                walking.clear_motion_credit();
+            }
         }
     }
 
@@ -695,6 +766,16 @@ impl ApplicationHandler for App {
                     | WindowEvent::MouseWheel { .. }
                     | WindowEvent::CursorMoved { .. }
             )
+        {
+            return;
+        }
+        if let WindowEvent::KeyboardInput {
+            event,
+            is_synthetic: false,
+            ..
+        } = &event
+            && let PhysicalKey::Code(key) = event.physical_key
+            && active.apply_walk_shortcut(key, event.state.is_pressed(), event.repeat)
         {
             return;
         }
@@ -802,16 +883,17 @@ impl ApplicationHandler for App {
     }
 }
 
-fn walk_camera(camera: &mut Camera, keys: [bool; 6], look: &mut Vec2, elapsed: f32) {
+fn walk_input(keys: [bool; 6]) -> (Vec2, bool) {
     let [left, right, back, forward, _, _] = keys.map(i8::from);
-    let movement = Vec2::new(f32::from(right - left), f32::from(forward - back));
-    super::scene::walk(
-        camera,
-        movement,
-        std::mem::take(look),
-        elapsed,
+    (
+        Vec2::new(f32::from(right - left), f32::from(forward - back)),
         keys[4] || keys[5],
-    );
+    )
+}
+
+fn walk_camera(camera: &mut Camera, keys: [bool; 6], look: &mut Vec2, elapsed: f32) {
+    let (movement, sprint) = walk_input(keys);
+    super::scene::walk(camera, movement, std::mem::take(look), elapsed, sprint);
 }
 
 fn block_on<F: Future>(future: F) -> F::Output {
