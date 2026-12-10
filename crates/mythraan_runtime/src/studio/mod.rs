@@ -4,6 +4,8 @@ mod props;
 mod scene;
 #[cfg(test)]
 mod walk_collision;
+#[cfg(test)]
+mod walk_controller;
 mod window;
 
 use crate::{StudioOptions, StudioOverlay};
