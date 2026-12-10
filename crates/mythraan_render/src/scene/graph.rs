@@ -9,7 +9,10 @@ use crate::graph::{
 };
 
 use super::gpu_data::{GLOBAL_BYTES, GpuMesh, MATERIAL_BYTES, MaterialImage, SceneGpu};
-use super::shadow_resources::ShadowResources;
+use super::{
+    hdr::{self, HdrTarget},
+    shadow_resources::ShadowResources,
+};
 
 pub(super) struct SceneGraph {
     pub(super) size: [u32; 2],
@@ -17,6 +20,7 @@ pub(super) struct SceneGraph {
     pub(super) depth: DepthTextureHandle,
     pub(super) multisampled_color: Option<TextureHandle>,
     pub(super) plan: Plan,
+    pub(super) hdr: Option<HdrTarget>,
     _ownership: ResourceScope,
 }
 
@@ -73,14 +77,14 @@ impl SceneGraph {
         let material_images = catalog.active.material_images.iter().chain(catalog.images);
         let invalid = |_| GpuError::InvalidDescriptor("invalid instance graph");
         let msaa4 = shadow.is_some_and(ShadowResources::msaa4);
-        let (mut graph, mut operation) = Self::declare(
+        let (mut graph, mut operation, tone) = Self::declare_for_display(
             meshes,
             materials,
             material_images,
             object_bytes,
             color,
             output,
-            msaa4,
+            (msaa4, catalog.active.hdr_display),
         )
         .map_err(invalid)?;
         let writer = shadow.map(|s| Self::add_shadow(&mut graph, &mut operation, s.resolution));
@@ -88,7 +92,16 @@ impl SceneGraph {
         if let Some(pass) = &writer {
             graph.add_pass(pass.clone());
         }
-        let plan = Self::compile(&graph, &operation, writer.as_ref(), size).map_err(invalid)?;
+        if let Some(tone) = &tone {
+            graph.add_pass(tone.clone());
+            Self::validate_tone_source(&operation, tone).map_err(invalid)?;
+        }
+        let plan = Self::compile_ordered(&graph, &operation, writer.as_ref(), tone.as_ref(), size)
+            .map_err(invalid)?;
+        let hdr = match catalog.active.hdr_display {
+            Some(display) => Some(HdrTarget::new(gpu, size, display).await?),
+            None => None,
+        };
         let mut ownership = gpu.resource_scope()?;
         let multisampled_color = if msaa4 {
             let attachment = gpu.create_color_msaa4(size, color).await?;
@@ -109,6 +122,7 @@ impl SceneGraph {
             depth,
             multisampled_color,
             plan,
+            hdr,
             _ownership: ownership,
         })
     }
@@ -150,10 +164,21 @@ impl SceneGraph {
         }
     }
 
+    #[cfg(test)]
     fn compile(
         graph: &Graph,
         operation: &Pass,
         writer: Option<&Pass>,
+        size: [u32; 2],
+    ) -> Result<Plan, GraphError> {
+        Self::compile_ordered(graph, operation, writer, None, size)
+    }
+
+    fn compile_ordered(
+        graph: &Graph,
+        operation: &Pass,
+        writer: Option<&Pass>,
+        tone: Option<&Pass>,
         size: [u32; 2],
     ) -> Result<Plan, GraphError> {
         let plan = graph.compile(size)?;
@@ -161,7 +186,10 @@ impl SceneGraph {
             Self::validate_shadow_accesses(operation, writer)?;
         }
         plan.validate_operations(
-            writer.into_iter().chain(std::iter::once(operation)),
+            writer
+                .into_iter()
+                .chain(std::iter::once(operation))
+                .chain(tone),
             operation.name,
         )?;
         Ok(plan)
@@ -202,6 +230,18 @@ impl SceneGraph {
         Ok(())
     }
 
+    fn validate_tone_source(main: &Pass, tone: &Pass) -> Result<(), GraphError> {
+        match main.writes.first().map(|write| write.access) {
+            Some(Access::Texture(color, TextureUse::COLOR))
+                if tone.reads == [Access::Texture(color, TextureUse::SAMPLED)] =>
+            {
+                Ok(())
+            }
+            _ => Err(GraphError::InvalidOperation(hdr::PASS)),
+        }
+    }
+
+    #[cfg(test)]
     fn declare<'a>(
         meshes: impl Iterator<Item = (u64, u64)>,
         materials: usize,
@@ -211,6 +251,30 @@ impl SceneGraph {
         output: TextureUse,
         msaa4: bool,
     ) -> Result<(Graph, Pass), GraphError> {
+        let (graph, main, _) = Self::declare_for_display(
+            meshes,
+            materials,
+            material_images,
+            object_bytes,
+            color,
+            output,
+            (msaa4, None),
+        )?;
+        Ok((graph, main))
+    }
+
+    fn declare_for_display<'a>(
+        meshes: impl Iterator<Item = (u64, u64)>,
+        materials: usize,
+        material_images: impl IntoIterator<Item = &'a MaterialImage>,
+        object_bytes: u64,
+        color: ColorFormat,
+        output: TextureUse,
+        (msaa4, display): (bool, Option<ColorFormat>),
+    ) -> Result<(Graph, Pass, Option<Pass>), GraphError> {
+        if display.is_some() && (msaa4 || color != ColorFormat::Rgba16Float) {
+            return Err(GraphError::InvalidOperation(hdr::PASS));
+        }
         let mut graph = Graph::new()?;
         let output_write = if msaa4 {
             TextureUse::RESOLVE
@@ -220,12 +284,20 @@ impl SceneGraph {
         let format = Format::Color(color);
         let target = graph.texture(
             "scene output",
-            Origin::Output,
+            if display.is_some() {
+                Origin::Transient
+            } else {
+                Origin::Output
+            },
             TextureDesc {
                 extent: Extent::Drawable,
                 format,
                 samples: 1,
-                usage: output_write.also(output),
+                usage: output_write.also(if display.is_some() {
+                    TextureUse::SAMPLED
+                } else {
+                    output
+                }),
             },
         );
         let depths = graph.texture(
@@ -314,14 +386,65 @@ impl SceneGraph {
                 store: Store::Discard,
             });
         }
-        graph.export(Access::Texture(target, output));
-        Ok((graph, operation))
+        let tone = display.map(|display| {
+            let mapped = graph.texture(
+                "display output",
+                Origin::Output,
+                TextureDesc {
+                    extent: Extent::Drawable,
+                    format: Format::Color(display),
+                    samples: 1,
+                    usage: TextureUse::COLOR.also(output),
+                },
+            );
+            graph.export(Access::Texture(mapped, output));
+            Pass {
+                name: hdr::PASS,
+                reads: vec![Access::Texture(target, TextureUse::SAMPLED)],
+                writes: vec![Write {
+                    access: Access::Texture(mapped, TextureUse::COLOR),
+                    load: false,
+                    store: Store::Keep,
+                }],
+            }
+        });
+        if tone.is_none() {
+            graph.export(Access::Texture(target, output));
+        }
+        Ok((graph, operation, tone))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hdr_graph_orders_shadow_scene_and_tone_mapping_with_one_source() {
+        let (mut graph, mut scene, tone) = SceneGraph::declare_for_display(
+            [(96, 6)].into_iter(),
+            1,
+            &[],
+            112,
+            ColorFormat::Rgba16Float,
+            TextureUse::PRESENT,
+            (false, Some(ColorFormat::Bgra8Srgb)),
+        )
+        .unwrap();
+        let mut tone = tone.unwrap();
+        let writer = SceneGraph::add_shadow(&mut graph, &mut scene, 1024);
+        graph.add_pass(tone.clone());
+        graph.add_pass(scene.clone());
+        graph.add_pass(writer.clone());
+        assert!(SceneGraph::validate_tone_source(&scene, &tone).is_ok());
+        let plan = SceneGraph::compile_ordered(&graph, &scene, Some(&writer), Some(&tone), [32; 2])
+            .unwrap();
+        let source = plan.resource_at(tone.reads[0], 2).unwrap();
+        assert!(matches!(source.desc, crate::graph::Desc::Texture(desc)
+            if desc.format == Format::Color(ColorFormat::Rgba16Float) && desc.samples == 1));
+        tone.reads[0] = tone.writes[0].access;
+        assert!(SceneGraph::validate_tone_source(&scene, &tone).is_err());
+    }
 
     #[test]
     fn shadow_plan_preserves_light_binding_and_shared_depth_description() {

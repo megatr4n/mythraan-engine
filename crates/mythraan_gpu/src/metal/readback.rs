@@ -98,7 +98,39 @@ impl Gpu {
             target,
             WindowDraw::Scene(
                 &scene,
-                (attachments, None),
+                super::ScenePresentation {
+                    scene: attachments,
+                    overlay: None,
+                    hdr: None,
+                },
+                &mut BatchEncoding::default(),
+                &mut on_submit,
+            ),
+        )
+        .await
+    }
+
+    /// Reads the final sRGB output of an HDR scene and optional Studio overlay.
+    pub async fn capture_hdr_scene(
+        &mut self,
+        target: &TextureHandle,
+        scene: super::ScenePasses<'_>,
+        background: Option<&super::RenderPipelineHandle>,
+        (hdr, overlay): (super::HdrComposite<'_>, Option<super::SceneOverlay<'_>>),
+        mut on_submit: impl FnMut(),
+    ) -> Result<Vec<u8>, GpuError> {
+        self.capture_draw(
+            target,
+            WindowDraw::Scene(
+                &scene,
+                super::ScenePresentation {
+                    scene: super::SceneTarget {
+                        multisampled_color: None,
+                        background,
+                    },
+                    overlay,
+                    hdr: Some(hdr),
+                },
                 &mut BatchEncoding::default(),
                 &mut on_submit,
             ),

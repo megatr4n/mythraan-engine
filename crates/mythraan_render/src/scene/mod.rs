@@ -7,6 +7,7 @@ mod draw;
 mod extract;
 mod gpu_data;
 mod graph;
+mod hdr;
 mod instances;
 #[cfg(test)]
 mod material_tests;

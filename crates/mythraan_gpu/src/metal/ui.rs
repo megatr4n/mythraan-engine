@@ -71,6 +71,24 @@ impl Gpu {
         format: ColorFormat,
         shader: &str,
     ) -> Result<UiPainter, GpuError> {
+        self.make_ui_painter(format, shader, true).await
+    }
+
+    /// Creates a painter for display passes without a scene depth attachment.
+    pub async fn create_display_ui_painter(
+        &self,
+        format: ColorFormat,
+        shader: &str,
+    ) -> Result<UiPainter, GpuError> {
+        self.make_ui_painter(format, shader, false).await
+    }
+
+    async fn make_ui_painter(
+        &self,
+        format: ColorFormat,
+        shader: &str,
+        depth: bool,
+    ) -> Result<UiPainter, GpuError> {
         use wgpu::{BindingType, ShaderStages, TextureSampleType, TextureViewDimension};
         let format = format.backend();
         if !format.is_srgb() {
@@ -127,7 +145,7 @@ impl Gpu {
                     })],
                 }),
                 primitive: Default::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
+                depth_stencil: depth.then_some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
                     depth_write_enabled: Some(false),
                     depth_compare: Some(wgpu::CompareFunction::Always),

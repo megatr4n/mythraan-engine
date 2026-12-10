@@ -79,6 +79,24 @@ pub struct SceneTarget<'a> {
     pub background: Option<&'a RenderPipelineHandle>,
 }
 
+/// Viewport-sized linear scene color and its presentation draw.
+pub struct HdrComposite<'a> {
+    /// Single-sample RGBA16Float attachment shared by the scene writer and reader.
+    pub color: &'a super::TextureHandle,
+    /// Destination rectangle in display pixels.
+    pub viewport: crate::PixelRect,
+    /// Fullscreen triangle pipeline built for the display format.
+    pub pipeline: &'a RenderPipelineHandle,
+    /// Group containing the exact texture written by the scene.
+    pub source: &'a BindGroupHandle,
+}
+
+pub(super) struct ScenePresentation<'a> {
+    pub scene: SceneTarget<'a>,
+    pub overlay: Option<super::SceneOverlay<'a>>,
+    pub hdr: Option<HdrComposite<'a>>,
+}
+
 impl<'a> From<IndexedScene<'a>> for ScenePasses<'a> {
     fn from(main: IndexedScene<'a>) -> Self {
         Self { shadow: None, main }
@@ -104,7 +122,11 @@ impl Gpu {
         passes: &ScenePasses<'_>,
         serial: u64,
         timing: &mut BatchEncoding,
-        (target, overlay): (SceneTarget<'_>, Option<super::SceneOverlay<'_>>),
+        ScenePresentation {
+            scene: target,
+            overlay,
+            hdr,
+        }: ScenePresentation<'_>,
     ) -> Result<&super::uploads::Staging, GpuError> {
         let start = Instant::now();
         let scene = &passes.main;
@@ -122,12 +144,43 @@ impl Gpu {
                 "incompatible scene resolve attachments",
             ));
         }
-        let color = msaa.unwrap_or(output);
+        let display = output.texture();
+        let display_size = [display.width(), display.height()];
+        let color = if let Some(hdr) = &hdr {
+            let view = self.color_attachment(hdr.color)?;
+            let source = view.texture();
+            if msaa.is_some()
+                || !hdr.viewport.fits(display_size)
+                || overlay
+                    .as_ref()
+                    .is_some_and(|ui| ui.viewport != hdr.viewport)
+                || hdr.viewport.size != [source.width(), source.height()]
+                || source.format() != wgpu::TextureFormat::Rgba16Float
+                || source.sample_count() != 1
+                || display.sample_count() != 1
+                || !display.format().is_srgb()
+                || !matches!(self.group_resources(hdr.source)?, [BoundResource::Texture(key)] if key == &hdr.color.0)
+            {
+                return Err(GpuError::InvalidDescriptor(
+                    "incompatible HDR scene and composite",
+                ));
+            }
+            view
+        } else {
+            msaa.unwrap_or(output)
+        };
         let depth = self.depth_view(scene.depth, color)?;
-        let extent = [color.texture().width(), color.texture().height()];
         if let Some(ui) = &overlay {
-            ui.painter
-                .validate_target(self, ui.viewport, extent, color.texture())?;
+            ui.painter.validate_target(
+                self,
+                ui.viewport,
+                display_size,
+                if hdr.is_some() {
+                    display
+                } else {
+                    color.texture()
+                },
+            )?;
         }
         if let Some(shadow) = &passes.shadow {
             self.validate_shadow_bindings(shadow, scene)?;
@@ -160,11 +213,8 @@ impl Gpu {
             wgpu::Color { r, g, b, a },
             msaa.map(|_| output),
         );
-        if let Some(ui) = &overlay {
-            let [x, y] = ui.viewport.origin;
-            let [w, h] = ui.viewport.size;
-            pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
-            pass.set_scissor_rect(x, y, w, h);
+        if let Some(ui) = overlay.as_ref().filter(|_| hdr.is_none()) {
+            set_viewport(&mut pass, ui.viewport);
         }
         if let Some(pipeline) = target.background {
             self.encode_surface_draw(
@@ -185,10 +235,44 @@ impl Gpu {
             scene.batches,
             None,
         )?;
-        if let Some(ui) = &overlay {
-            ui.painter.encode(&mut pass, extent);
+        if let Some(ui) = overlay.as_ref().filter(|_| hdr.is_none()) {
+            ui.painter.encode(&mut pass, display_size);
         }
         drop(pass);
+        if let Some(hdr) = hdr {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: output,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            set_viewport(&mut pass, hdr.viewport);
+            self.encode_surface_draw(
+                &mut pass,
+                super::SurfaceDraw {
+                    pipeline: hdr.pipeline,
+                    groups: &[hdr.source],
+                    vertex_buffers: &[],
+                    vertices: 0..3,
+                },
+            )?;
+            if let Some(ui) = &overlay {
+                set_viewport(
+                    &mut pass,
+                    crate::PixelRect {
+                        origin: [0, 0],
+                        size: display_size,
+                    },
+                );
+                ui.painter.encode(&mut pass, display_size);
+            }
+        }
         staging.schedule_remap(encoder);
         timing.encode = start.elapsed();
         Ok(staging)
@@ -335,4 +419,11 @@ impl Gpu {
         }
         Ok(())
     }
+}
+
+fn set_viewport(pass: &mut wgpu::RenderPass<'_>, rect: crate::PixelRect) {
+    let [x, y] = rect.origin;
+    let [w, h] = rect.size;
+    pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
+    pass.set_scissor_rect(x, y, w, h);
 }

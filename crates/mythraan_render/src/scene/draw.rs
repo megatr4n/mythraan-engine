@@ -186,7 +186,27 @@ impl SceneRenderer {
                 "sRGB color target for the instanced scene",
             ));
         }
-        let gpu_data = SceneGpu::new(gpu, &resources, color).await?;
+        Self::new_with_color(gpu, resources, color, None).await
+    }
+
+    pub(crate) async fn new_hdr(
+        gpu: &mut Gpu,
+        resources: SceneResources,
+        display: ColorFormat,
+    ) -> Result<Self, GpuError> {
+        super::hdr::check_display(display)?;
+        gpu.graphics_storage_limit()?;
+        Self::new_with_color(gpu, resources, ColorFormat::Rgba16Float, Some(display)).await
+    }
+
+    async fn new_with_color(
+        gpu: &mut Gpu,
+        resources: SceneResources,
+        color: ColorFormat,
+        display: Option<ColorFormat>,
+    ) -> Result<Self, GpuError> {
+        let mut gpu_data = SceneGpu::new(gpu, &resources, color).await?;
+        gpu_data.hdr_display = display;
         Ok(Self {
             resources,
             gpu_data,
@@ -361,6 +381,9 @@ impl SceneRenderer {
         palette: ViewportPalette,
     ) -> Result<(), GpuError> {
         gpu.check_resource_scope(&self.gpu_data.ownership)?;
+        if msaa4 && self.gpu_data.hdr_display.is_some() {
+            return Err(GpuError::Unsupported("4x MSAA with HDR Studio rendering"));
+        }
         if msaa4 && self.graph.is_some() {
             return Err(GpuError::InvalidDescriptor(
                 "enable 4x MSAA before the first scene frame",
@@ -509,10 +532,15 @@ impl SceneRenderer {
             .or(self.table.as_ref())
             .ok_or(GpuError::InvalidDescriptor("missing scene table"))?;
         if replacement.is_some()
-            || !self
-                .graph
-                .as_ref()
-                .is_some_and(|graph| graph.size == extent && graph.output == output)
+            || !self.graph.as_ref().is_some_and(|graph| {
+                graph.size == extent
+                    && graph.output == output
+                    && match (graph.hdr.as_ref(), self.gpu_data.hdr_display) {
+                        (Some(hdr), Some(display)) => hdr.matches(display),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
         {
             let graph = SceneGraph::new(
                 gpu,
@@ -675,11 +703,21 @@ impl SceneRenderer {
         options: SceneOptions,
     ) -> Result<(FrameStatus, Option<FrameTiming>, SceneFrameStats), GpuError> {
         let view_size = overlay.as_ref().map_or(extent, |ui| ui.viewport.size);
+        if self.gpu_data.hdr_display.is_some() {
+            let display = gpu.surface_color_format(surface)?;
+            super::hdr::check_display(display)?;
+            self.gpu_data.hdr_display = Some(display);
+        }
+        let scene_extent = if self.gpu_data.hdr_display.is_some() {
+            view_size
+        } else {
+            extent
+        };
         let (globals, extraction) = self
             .prepare(
                 gpu,
                 world,
-                (extent, view_size),
+                (scene_extent, view_size),
                 camera,
                 TextureUse::PRESENT,
                 options,
@@ -693,18 +731,37 @@ impl SceneRenderer {
         let upload_bytes = range.len();
         let packet = draw.packet(&globals, range, extraction.visible + extraction.casters)?;
         let mut snapshot_time = Duration::ZERO;
-        let (status, timing, encoding) = gpu.draw_scene_with_ui(
-            surface,
-            packet,
-            draw.target(),
-            overlay,
-            options.measure_completion,
-            || {
-                let start = Instant::now();
-                draw.remember_upload(options.partial_uploads, snapshot);
-                snapshot_time = start.elapsed();
-            },
-        )?;
+        let on_submit = || {
+            let start = Instant::now();
+            draw.remember_upload(options.partial_uploads, snapshot);
+            snapshot_time = start.elapsed();
+        };
+        let (status, timing, encoding) = if let Some(hdr) = &draw.graph.hdr {
+            let viewport = overlay.as_ref().map_or(
+                mythraan_gpu::PixelRect {
+                    origin: [0; 2],
+                    size: view_size,
+                },
+                |ui| ui.viewport,
+            );
+            gpu.draw_hdr_scene(
+                surface,
+                packet,
+                draw.background(),
+                (hdr.composite(viewport), overlay),
+                options.measure_completion,
+                on_submit,
+            )?
+        } else {
+            gpu.draw_scene_with_ui(
+                surface,
+                packet,
+                draw.target(),
+                overlay,
+                options.measure_completion,
+                on_submit,
+            )?
+        };
         let shadow_completion = if replay
             && matches!(status, FrameStatus::Presented | FrameStatus::Suboptimal)
         {
@@ -757,11 +814,25 @@ impl SceneRenderer {
             draw.upload_range(options.partial_uploads, snapshot),
             stats.visible + stats.casters,
         )?;
-        let pixels = gpu
-            .capture_scene_to_target(target, packet, draw.target(), || {
+        let pixels = if let Some(hdr) = &draw.graph.hdr {
+            let viewport = mythraan_gpu::PixelRect {
+                origin: [0; 2],
+                size: extent,
+            };
+            gpu.capture_hdr_scene(
+                target,
+                packet,
+                draw.background(),
+                (hdr.composite(viewport), None),
+                || draw.remember_upload(options.partial_uploads, snapshot),
+            )
+            .await?
+        } else {
+            gpu.capture_scene_to_target(target, packet, draw.target(), || {
                 draw.remember_upload(options.partial_uploads, snapshot);
             })
-            .await?;
+            .await?
+        };
         #[cfg(test)]
         (self.check_readback)()?;
         Ok((pixels, stats))
@@ -841,6 +912,9 @@ impl SceneDraw<'_> {
                 });
                 return Ok(());
             }
+            if pass.name == super::hdr::PASS && self.graph.hdr.is_some() && main.is_some() {
+                return Ok(());
+            }
             if pass.name != "instanced opaque scene"
                 || writer.is_some() != self.gpu_data.shadow.is_some()
             {
@@ -914,6 +988,10 @@ fn pack_globals(
     }
     bytes
 }
+
+#[cfg(test)]
+#[path = "hdr/tests.rs"]
+mod hdr_tests;
 
 #[cfg(test)]
 mod tests {

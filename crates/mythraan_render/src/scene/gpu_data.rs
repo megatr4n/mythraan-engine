@@ -76,6 +76,7 @@ impl GpuMesh {
 }
 
 pub(super) struct SceneGpu {
+    pub(super) hdr_display: Option<ColorFormat>,
     pub(super) shadow: Option<super::shadow_resources::ShadowResources>,
     pub(super) material_layout: BindGroupLayoutHandle,
     pub(super) meshes: Vec<Option<GpuMesh>>,
@@ -170,6 +171,7 @@ impl SceneGpu {
             }
         }
         Ok(Self {
+            hdr_display: None,
             shadow: None,
             material_layout,
             meshes,

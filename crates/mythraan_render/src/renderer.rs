@@ -300,6 +300,19 @@ impl<W: WindowHandle> Renderer<W> {
         SceneRenderer::new(&mut self.gpu, resources, format).await
     }
 
+    /// Uploads a scene that renders in linear HDR before mapping to the sRGB window.
+    ///
+    /// # Errors
+    /// Returns an error if the window is unavailable or cannot use an sRGB output.
+    pub async fn prepare_hdr_scene(
+        &mut self,
+        resources: SceneResources,
+    ) -> Result<SceneRenderer, GpuError> {
+        let surface = self.surface.as_ref().ok_or(GpuError::UnconfiguredSurface)?;
+        let display = self.gpu.surface_color_format(surface)?;
+        SceneRenderer::new_hdr(&mut self.gpu, resources, display).await
+    }
+
     /// Adds one mesh to an active scene and updates its render graph.
     ///
     /// # Errors
@@ -418,6 +431,15 @@ impl<W: WindowHandle> Renderer<W> {
         let format = self.gpu.surface_color_format(surface)?;
         self.gpu
             .create_ui_painter(format, include_str!("../shaders/editor_ui.wgsl"))
+            .await
+    }
+
+    /// Creates the UI painter for the HDR mode's display pass.
+    pub async fn prepare_display_ui(&self) -> Result<UiPainter, GpuError> {
+        let surface = self.surface.as_ref().ok_or(GpuError::UnconfiguredSurface)?;
+        let format = self.gpu.surface_color_format(surface)?;
+        self.gpu
+            .create_display_ui_painter(format, include_str!("../shaders/editor_ui.wgsl"))
             .await
     }
 

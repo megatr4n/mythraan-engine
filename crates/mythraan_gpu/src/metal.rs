@@ -29,8 +29,9 @@ mod textures;
 mod ui;
 mod uploads;
 pub use crate::error::{GpuError, PresentMode};
+use batches::ScenePresentation;
 pub use batches::{
-    BatchEncoding, IndexedBatch, IndexedScene, ScenePasses, SceneTarget, ShadowPass,
+    BatchEncoding, HdrComposite, IndexedBatch, IndexedScene, ScenePasses, SceneTarget, ShadowPass,
 };
 pub use bindings::{BindGroupEntry, BindGroupHandle, Binding};
 pub use compute::ComputePipelineHandle;
@@ -95,7 +96,7 @@ enum WindowDraw<'a> {
     Indexed(&'a [IndexedPass<'a>]),
     Scene(
         &'a ScenePasses<'a>,
-        (SceneTarget<'a>, Option<SceneOverlay<'a>>),
+        ScenePresentation<'a>,
         &'a mut BatchEncoding,
         &'a mut dyn FnMut(),
     ),
@@ -447,6 +448,53 @@ impl Gpu {
         target: SceneTarget<'_>,
         overlay: Option<SceneOverlay<'_>>,
         measure_completion: bool,
+        on_submit: impl FnMut(),
+    ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
+        self.draw_scene_presentation(
+            surface,
+            scene,
+            ScenePresentation {
+                scene: target,
+                overlay,
+                hdr: None,
+            },
+            measure_completion,
+            on_submit,
+        )
+    }
+
+    /// Presents a viewport-sized HDR scene, tone map, and optional display-space UI.
+    pub fn draw_hdr_scene(
+        &mut self,
+        surface: &mut Surface,
+        scene: ScenePasses<'_>,
+        background: Option<&RenderPipelineHandle>,
+        (hdr, overlay): (HdrComposite<'_>, Option<SceneOverlay<'_>>),
+        measure_completion: bool,
+        on_submit: impl FnMut(),
+    ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
+        self.draw_scene_presentation(
+            surface,
+            scene,
+            ScenePresentation {
+                scene: SceneTarget {
+                    multisampled_color: None,
+                    background,
+                },
+                overlay,
+                hdr: Some(hdr),
+            },
+            measure_completion,
+            on_submit,
+        )
+    }
+
+    fn draw_scene_presentation(
+        &mut self,
+        surface: &mut Surface,
+        scene: ScenePasses<'_>,
+        presentation: ScenePresentation<'_>,
+        measure_completion: bool,
         mut on_submit: impl FnMut(),
     ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
         let mut encoding = BatchEncoding::default();
@@ -456,7 +504,7 @@ impl Gpu {
             measure_completion,
             Some(WindowDraw::Scene(
                 &scene,
-                (target, overlay),
+                presentation,
                 &mut encoding,
                 &mut on_submit,
             )),
