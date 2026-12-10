@@ -25,7 +25,10 @@ use winit::{
 
 use crate::{
     STUDIO_CUBE_MESH_ID, StudioInput, StudioOptions, StudioOverlay, StudioSceneRequest,
-    StudioSceneResponse, StudioView, studio_edit::sync_model_parts, studio_outliner,
+    StudioSceneResponse, StudioView,
+    studio_edit::sync_model_parts,
+    studio_outliner,
+    window::timing::{SceneTrace, Timing},
 };
 
 use super::{
@@ -86,6 +89,8 @@ struct Active {
     renderer: Renderer<Window>,
     scene: SceneRenderer,
     hdr: bool,
+    benchmark: Option<StudioMeasurements>,
+    benchmark_finished: bool,
     world: World,
     motion: Option<Schedule>,
     previous_frame: Instant,
@@ -97,6 +102,54 @@ struct Active {
     retry_at: Option<Instant>,
     grid_visible: bool,
     editor: Option<EditorWindow>,
+}
+
+struct StudioMeasurements {
+    options: crate::StudioBenchmark,
+    timing: Option<Timing>,
+    extent: Option<([u32; 2], crate::PixelRect)>,
+    present: PresentMode,
+}
+
+impl StudioMeasurements {
+    fn record(
+        &mut self,
+        hdr: bool,
+        extent: [u32; 2],
+        viewport: crate::PixelRect,
+        started: Instant,
+        timing: mythraan_render::FrameTiming,
+        stats: mythraan_render::scene::SceneFrameStats,
+    ) -> std::io::Result<bool> {
+        if let Some(fixed) = self.extent {
+            if fixed != (extent, viewport) {
+                return Err(std::io::Error::other(
+                    "Studio benchmark viewport moved or resized",
+                ));
+            }
+        } else {
+            self.extent = Some((extent, viewport));
+            eprintln!(
+                "studio_benchmark hdr={} present={:?} drawable={}x{} viewport={}x{} samples=1 shadow_map=2048 shadow_filter=pcf gpu_completion={}",
+                if hdr { "on" } else { "off" },
+                self.present,
+                extent[0],
+                extent[1],
+                viewport.size[0],
+                viewport.size[1],
+                self.options.gpu_completion,
+            );
+        }
+        self.timing
+            .get_or_insert_with(|| Timing::new(true, Some(self.options.trace.clone())))
+            .presented(
+                Instant::now(),
+                started.elapsed(),
+                timing,
+                None,
+                Some(SceneTrace::static_scene(stats)),
+            )
+    }
 }
 
 struct EditorWindow {
@@ -202,16 +255,20 @@ impl Active {
         let size = window.inner_size();
         let (mut world, resources, camera) = mode.setup()?;
         let motion = matches!(mode, Mode::Courtyard).then(|| super::scene::motion(&mut world));
+        let present = if options.immediate {
+            PresentMode::Immediate
+        } else {
+            PresentMode::Vsync
+        };
         let (renderer, scene) = block_on(async {
-            let mut renderer = Renderer::new(
-                Arc::clone(&window),
-                [size.width, size.height],
-                PresentMode::Vsync,
-            )
-            .await?;
+            let mut renderer =
+                Renderer::new(Arc::clone(&window), [size.width, size.height], present).await?;
             let scene = prepare_scene(&mut renderer, resources, mode, msaa4, options.hdr).await?;
             Ok::<_, mythraan_render::GpuError>((renderer, scene))
         })?;
+        if options.benchmark.is_some() {
+            eprintln!("{}", renderer.adapter_report()?);
+        }
         let editor = if editor {
             let props = StudioProps::new(&mut world)?;
             Some(EditorWindow {
@@ -236,6 +293,13 @@ impl Active {
             renderer,
             scene,
             hdr: options.hdr,
+            benchmark: options.benchmark.clone().map(|options| StudioMeasurements {
+                options,
+                timing: None,
+                extent: None,
+                present,
+            }),
+            benchmark_finished: false,
             world,
             motion,
             previous_frame: Instant::now(),
@@ -298,6 +362,9 @@ impl Active {
                             Some(Ok(StudioSceneResponse::Replaced))
                         }
                         Err(error) => {
+                            if self.benchmark.is_some() {
+                                return Err(error);
+                            }
                             overlay.scene_asset_open_failed(&error.to_string());
                             None
                         }
@@ -310,6 +377,11 @@ impl Active {
                     ))
                 };
                 if let Some(result) = result {
+                    if self.benchmark.is_some()
+                        && let Err(error) = result
+                    {
+                        return Err(error.into());
+                    }
                     if matches!(result, Ok(StudioSceneResponse::Replaced)) {
                         editor.presented = None;
                     }
@@ -355,7 +427,11 @@ impl Active {
                     scale: self.window.scale_factor() as f32,
                     focused: editor.events.focused,
                     time: editor.started.elapsed().as_secs_f64(),
-                    fps: editor.fps.value,
+                    fps: if self.benchmark.is_none() {
+                        editor.fps.value
+                    } else {
+                        None
+                    },
                     events: &editor.events.pending,
                     objects: &editor.objects,
                 },
@@ -373,12 +449,14 @@ impl Active {
                 self.keys = [false; 6];
                 self.look = Vec2::ZERO;
             }
-            walk_camera(&mut self.camera, self.keys, &mut self.look, elapsed);
-            if frame.toggle_grid {
+            if self.benchmark.is_none() {
+                walk_camera(&mut self.camera, self.keys, &mut self.look, elapsed);
+            }
+            if frame.toggle_grid && self.benchmark.is_none() {
                 self.grid_visible = !self.grid_visible;
                 self.scene.toggle_editor_grid();
             }
-            if let Some(prop) = frame.add_prop {
+            if let Some(prop) = frame.add_prop.filter(|_| self.benchmark.is_none()) {
                 match editor.props.add(&mut self.world, prop) {
                     Ok(object) => {
                         overlay.prop_placed(&self.world, object.0);
@@ -390,15 +468,30 @@ impl Active {
             sync_model_parts(&mut self.world, &mut editor.model_updates);
             self.world.propagate_transforms()?;
             self.window.pre_present_notify();
-            let outcome = block_on(self.renderer.draw_studio(
-                &mut self.scene,
-                &self.world,
-                self.camera,
-                frame.viewport,
-                &mut editor.painter,
-                &frame.ui,
-            ))?;
+            let (outcome, timing, stats) = block_on(
+                self.renderer.draw_studio_timed(
+                    &mut self.scene,
+                    &self.world,
+                    self.camera,
+                    (frame.viewport, &mut editor.painter, &frame.ui),
+                    self.benchmark
+                        .as_ref()
+                        .is_some_and(|bench| bench.options.gpu_completion),
+                ),
+            )?;
             if outcome == FrameOutcome::Presented {
+                if let (Some(benchmark), Some(timing), Some(stats)) =
+                    (&mut self.benchmark, timing, stats)
+                {
+                    self.benchmark_finished = benchmark.record(
+                        self.hdr,
+                        [size.width, size.height],
+                        frame.viewport,
+                        now,
+                        timing,
+                        stats,
+                    )?;
+                }
                 editor.fps.presented(Instant::now());
                 if editor.events.focused {
                     editor.presented =
@@ -544,6 +637,17 @@ impl ApplicationHandler for App {
             }
         ) && !active.captured
             && active.editor.is_none();
+        if active.benchmark.is_some()
+            && matches!(
+                event,
+                WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::CursorMoved { .. }
+            )
+        {
+            return;
+        }
         active.route_editor_event(&event);
         let result = match event {
             WindowEvent::CloseRequested => {
@@ -625,10 +729,11 @@ impl ApplicationHandler for App {
         if let Err(error) = result {
             self.error = Some(error);
             event_loop.exit();
-        } else if self
-            .overlay
-            .as_deref()
-            .is_some_and(StudioOverlay::should_close)
+        } else if active.benchmark_finished
+            || self
+                .overlay
+                .as_deref()
+                .is_some_and(StudioOverlay::should_close)
         {
             event_loop.exit();
         }

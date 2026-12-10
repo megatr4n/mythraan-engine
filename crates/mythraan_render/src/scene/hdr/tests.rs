@@ -157,3 +157,72 @@ fn hdr_scene_maps_real_highlights_and_preserves_pixels_outside_the_viewport() ->
     }
     outcome
 }
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn hdr_targets_reuse_and_retire_the_previous_extent() -> Result<(), GpuError> {
+    crate::golden::block_on(async {
+        let mut gpu = Gpu::open_headless().await?;
+        let mut scene =
+            SceneRenderer::new_hdr(&mut gpu, SceneResources::default(), ColorFormat::Rgba8Srgb)
+                .await?;
+        let world = World::new();
+        let camera = Camera::looking_at(Vec3::new(0.0, 1.0, 4.0), Vec3::ZERO, 1.0).unwrap();
+        let small = gpu.create_readback_target([16, 12]).await?;
+        let large = gpu.create_readback_target([32, 24]).await?;
+        let mut previous: Option<(TextureHandle, mythraan_gpu::DepthTextureHandle)> = None;
+        let mut stable_count = None;
+        let mut first_pixels = None;
+        for (index, (extent, output)) in [
+            ([16, 12], &small),
+            ([16, 12], &small),
+            ([32, 24], &large),
+            ([16, 12], &small),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pixels = scene
+                .capture(
+                    &mut gpu,
+                    output,
+                    &world,
+                    extent,
+                    camera,
+                    SceneOptions::default(),
+                )
+                .await?
+                .0;
+            gpu.wait_idle()?;
+            let graph = scene.graph.as_ref().unwrap();
+            let viewport = PixelRect {
+                origin: [0; 2],
+                size: extent,
+            };
+            let color = graph
+                .hdr
+                .as_ref()
+                .unwrap()
+                .composite(viewport)
+                .color
+                .clone();
+            let handles = (color, graph.depth.clone());
+            if let Some(old) = previous.as_ref() {
+                assert_eq!(&handles == old, index == 1);
+                if index > 1 {
+                    assert!(matches!(
+                        gpu.destroy_texture(&old.0),
+                        Err(GpuError::InvalidHandle(_))
+                    ));
+                }
+            }
+            previous = Some(handles);
+            let live = gpu.live_resource_count()?;
+            assert_eq!(*stable_count.get_or_insert(live), live);
+            if extent == [16, 12] {
+                assert_eq!(first_pixels.get_or_insert_with(|| pixels.clone()), &pixels);
+            }
+        }
+        Ok(())
+    })
+}

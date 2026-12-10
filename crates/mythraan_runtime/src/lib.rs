@@ -18,9 +18,9 @@ pub use studio_scene::{
 pub use studio_target::StudioTarget;
 
 pub use studio_input::{
-    PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey, StudioModifiers,
-    StudioOptions, StudioOverlay, StudioProp, StudioView, UiFrame, UiMesh, UiTextureUpdate,
-    UiVertex, run_studio, run_studio_layout_preview, run_studio_with_options,
+    PixelRect, StudioBenchmark, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey,
+    StudioModifiers, StudioOptions, StudioOverlay, StudioProp, StudioView, UiFrame, UiMesh,
+    UiTextureUpdate, UiVertex, run_studio, run_studio_layout_preview, run_studio_with_options,
 };
 
 #[cfg(target_os = "macos")]

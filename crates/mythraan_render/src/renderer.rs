@@ -453,9 +453,23 @@ impl<W: WindowHandle> Renderer<W> {
         painter: &mut UiPainter,
         frame: &UiFrame,
     ) -> Result<FrameOutcome, GpuError> {
+        self.draw_studio_timed(scene, world, camera, (viewport, painter, frame), false)
+            .await
+            .map(|(outcome, _, _)| outcome)
+    }
+
+    /// Presents Studio with detailed frame phases and optional serialized GPU completion timing.
+    pub async fn draw_studio_timed(
+        &mut self,
+        scene: &mut SceneRenderer,
+        world: &World,
+        camera: Camera,
+        (viewport, painter, frame): (PixelRect, &mut UiPainter, &UiFrame),
+        measure_completion: bool,
+    ) -> Result<(FrameOutcome, Option<FrameTiming>, Option<SceneFrameStats>), GpuError> {
         painter.prepare(&self.gpu, frame, self.size)?;
         let result = if !viewport.fits(self.size) {
-            Ok(FrameOutcome::Deferred)
+            Ok((FrameOutcome::Deferred, None, None))
         } else if let Some(surface) = self.surface.as_mut() {
             let overlay = SceneOverlay { viewport, painter };
             match scene
@@ -465,17 +479,21 @@ impl<W: WindowHandle> Renderer<W> {
                     world,
                     (self.size, Some(overlay)),
                     camera,
-                    SceneOptions::default(),
+                    SceneOptions {
+                        measure_completion,
+                        ..SceneOptions::default()
+                    },
                 )
                 .await
             {
-                Ok((status, timing, _)) => self
+                Ok((status, timing, stats)) => self
                     .finish_frame(status, timing)
-                    .map(|(outcome, _)| outcome),
+                    .map(|(outcome, timing)| (outcome, timing, Some(stats))),
                 Err(error) => Err(error),
             }
         } else {
-            self.recreate_surface().map(|(outcome, _)| outcome)
+            self.recreate_surface()
+                .map(|(outcome, timing)| (outcome, timing, None))
         };
         painter.release(&frame.release);
         result

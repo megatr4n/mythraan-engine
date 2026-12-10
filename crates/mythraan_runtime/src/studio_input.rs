@@ -236,6 +236,19 @@ pub fn run_studio(overlay: impl StudioOverlay + 'static) -> Result<(), Box<dyn s
 pub struct StudioOptions {
     /// Render the viewport through a fixed-exposure HDR intermediate.
     pub hdr: bool,
+    /// Present immediately to measure uncapped frame intervals.
+    pub immediate: bool,
+    /// Write a fixed-camera timing trace and exit after the sample window.
+    pub benchmark: Option<StudioBenchmark>,
+}
+
+/// Options for a Studio benchmark with a saved startup scene.
+#[derive(Clone)]
+pub struct StudioBenchmark {
+    /// File where the standard frame timing CSV is written.
+    pub trace: std::path::PathBuf,
+    /// Wait for the submission before presenting, for diagnostic runs.
+    pub gpu_completion: bool,
 }
 
 /// Opens Studio with explicitly selected rendering options.

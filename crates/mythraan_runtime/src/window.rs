@@ -11,7 +11,7 @@ mod cube_input;
 use cube_input::CubeInput;
 
 #[path = "window/timing.rs"]
-mod timing;
+pub(crate) mod timing;
 use timing::Timing;
 
 #[path = "window/test_scene.rs"]

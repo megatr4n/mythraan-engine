@@ -10,9 +10,18 @@ use mythraan_render::{FrameTiming, scene::SceneFrameStats};
 use super::test_scene::MotionStats;
 
 #[derive(Clone, Copy)]
-pub(super) struct SceneTrace {
+pub(crate) struct SceneTrace {
     pub(super) stats: SceneFrameStats,
     pub(super) motion: MotionStats,
+}
+
+impl SceneTrace {
+    pub(crate) fn static_scene(stats: SceneFrameStats) -> Self {
+        Self {
+            stats,
+            motion: MotionStats::default(),
+        }
+    }
 }
 
 use crate::{FrameStats, FrameSummary};
@@ -21,12 +30,12 @@ const WARMUP: Duration = Duration::from_secs(20);
 const SAMPLE: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy)]
-pub(super) struct ReloadTiming {
+pub(crate) struct ReloadTiming {
     pub(super) duration: Duration,
     pub(super) applied: bool,
 }
 
-pub(super) struct Timing {
+pub(crate) struct Timing {
     interval_start: Instant,
     interval: CpuStats,
     pub(super) total_frames: u64,
@@ -34,7 +43,7 @@ pub(super) struct Timing {
 }
 
 impl Timing {
-    pub(super) fn new(benchmark: bool, trace: Option<PathBuf>) -> Self {
+    pub(crate) fn new(benchmark: bool, trace: Option<PathBuf>) -> Self {
         Self::with_timing(benchmark, trace, WARMUP, SAMPLE)
     }
 
@@ -53,7 +62,7 @@ impl Timing {
         }
     }
 
-    pub(super) fn presented(
+    pub(crate) fn presented(
         &mut self,
         finished: Instant,
         duration: Duration,

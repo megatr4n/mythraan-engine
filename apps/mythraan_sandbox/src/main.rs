@@ -5,7 +5,7 @@
 use std::{ffi::OsString, io, path::PathBuf, process::ExitCode};
 
 use mythraan_app::App;
-use mythraan_editor::{EditorPlugin, StudioOptions};
+use mythraan_editor::{EditorPlugin, StudioBenchmark, StudioOptions};
 
 #[derive(Default)]
 struct Launch {
@@ -18,6 +18,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
     let mut launch = Launch::default();
     let mut args = args.into_iter();
     let mut hdr = None;
+    let mut immediate = None;
+    let mut trace = None;
+    let mut completion = false;
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--scene-dir") if launch.directory.is_none() => {
@@ -45,6 +48,23 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
                     },
                 );
             }
+            Some("--present") if immediate.is_none() => {
+                immediate = Some(
+                    match args.next().as_deref().and_then(|value| value.to_str()) {
+                        Some("immediate") => true,
+                        Some("vsync") => false,
+                        _ => return Err(io::Error::other("expected --present vsync|immediate")),
+                    },
+                );
+            }
+            Some("--benchmark-csv") if trace.is_none() => {
+                trace = Some(
+                    args.next()
+                        .ok_or_else(|| io::Error::other("expected --benchmark-csv <file>"))?
+                        .into(),
+                );
+            }
+            Some("--gpu-completion") if !completion => completion = true,
             _ => {
                 return Err(io::Error::other(format!(
                     "unknown or repeated Studio option {flag:?}"
@@ -52,7 +72,20 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
             }
         }
     }
+    if trace.is_some() && launch.scene.is_none() {
+        return Err(io::Error::other("--benchmark-csv requires --open-scene"));
+    }
+    if completion && trace.is_none() {
+        return Err(io::Error::other(
+            "--gpu-completion requires --benchmark-csv",
+        ));
+    }
     launch.options.hdr = hdr.unwrap_or_default();
+    launch.options.immediate = immediate.unwrap_or_default();
+    launch.options.benchmark = trace.map(|trace| StudioBenchmark {
+        trace,
+        gpu_completion: completion,
+    });
     Ok(launch)
 }
 
@@ -104,4 +137,28 @@ mod tests {
         assert!(parse_options(&["--hdr", "auto"]).is_none());
         assert!(parse_options(&["--hdr", "on", "--hdr", "off"]).is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn studio_measurement_requires_a_saved_scene_and_scopes_gpu_completion() {
+    let parse_options = |args: &[&str]| parse(args.iter().map(OsString::from)).ok();
+    assert!(parse_options(&["--benchmark-csv", "trace.csv"]).is_none());
+    assert!(parse_options(&["--gpu-completion"]).is_none());
+    let launch = parse_options(&[
+        "--hdr",
+        "on",
+        "--present",
+        "immediate",
+        "--open-scene",
+        "lantern.scene.ron",
+        "--benchmark-csv",
+        "trace.csv",
+        "--gpu-completion",
+    ])
+    .unwrap();
+    assert!(launch.options.immediate);
+    let benchmark = launch.options.benchmark.unwrap();
+    assert_eq!(benchmark.trace, PathBuf::from("trace.csv"));
+    assert!(benchmark.gpu_completion);
 }
