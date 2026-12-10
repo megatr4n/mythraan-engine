@@ -18,6 +18,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
     let mut launch = Launch::default();
     let mut args = args.into_iter();
     let mut hdr = None;
+    let mut ibl = None;
     let mut immediate = None;
     let mut trace = None;
     let mut completion = false;
@@ -45,6 +46,15 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
                         Some("on") => true,
                         Some("off") => false,
                         _ => return Err(io::Error::other("expected --hdr off|on")),
+                    },
+                );
+            }
+            Some("--ibl") if ibl.is_none() => {
+                ibl = Some(
+                    match args.next().as_deref().and_then(|value| value.to_str()) {
+                        Some("on") => true,
+                        Some("off") => false,
+                        _ => return Err(io::Error::other("expected --ibl off|on")),
                     },
                 );
             }
@@ -81,6 +91,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
         ));
     }
     launch.options.hdr = hdr.unwrap_or_default();
+    launch.options.ibl = ibl.unwrap_or_default();
     launch.options.immediate = immediate.unwrap_or_default();
     launch.options.benchmark = trace.map(|trace| StudioBenchmark {
         trace,
@@ -161,4 +172,27 @@ fn studio_measurement_requires_a_saved_scene_and_scopes_gpu_completion() {
     let benchmark = launch.options.benchmark.unwrap();
     assert_eq!(benchmark.trace, PathBuf::from("trace.csv"));
     assert!(benchmark.gpu_completion);
+}
+
+#[cfg(test)]
+#[test]
+fn studio_ibl_is_opt_in_and_independent_of_hdr() {
+    let parse_options = |args: &[&str]| parse(args.iter().map(OsString::from)).ok();
+    assert!(!parse_options(&[]).unwrap().options.ibl);
+    let launch = parse_options(&["--open-scene", "lantern.scene.ron", "--ibl", "on"]).unwrap();
+    assert!(launch.options.ibl);
+    assert!(!launch.options.hdr);
+    assert_eq!(launch.scene.as_deref(), Some("lantern.scene.ron"));
+    let hdr = parse_options(&["--hdr", "on", "--ibl", "off"]).unwrap();
+    assert!(hdr.options.hdr);
+    assert!(!hdr.options.ibl);
+    assert!(
+        parse_options(&["--hdr", "on", "--ibl", "on"])
+            .unwrap()
+            .options
+            .ibl
+    );
+    assert!(parse_options(&["--ibl", "auto"]).is_none());
+    assert!(parse_options(&["--ibl"]).is_none());
+    assert!(parse_options(&["--ibl", "on", "--ibl", "off"]).is_none());
 }

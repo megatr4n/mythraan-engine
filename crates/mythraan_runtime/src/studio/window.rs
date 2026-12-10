@@ -89,6 +89,7 @@ struct Active {
     renderer: Renderer<Window>,
     scene: SceneRenderer,
     hdr: bool,
+    ibl: bool,
     benchmark: Option<StudioMeasurements>,
     benchmark_finished: bool,
     world: World,
@@ -114,7 +115,7 @@ struct StudioMeasurements {
 impl StudioMeasurements {
     fn record(
         &mut self,
-        hdr: bool,
+        [hdr, ibl]: [bool; 2],
         extent: [u32; 2],
         viewport: crate::PixelRect,
         started: Instant,
@@ -130,8 +131,9 @@ impl StudioMeasurements {
         } else {
             self.extent = Some((extent, viewport));
             eprintln!(
-                "studio_benchmark hdr={} present={:?} drawable={}x{} viewport={}x{} samples=1 shadow_map=2048 shadow_filter=pcf gpu_completion={}",
+                "studio_benchmark hdr={} ibl={} present={:?} drawable={}x{} viewport={}x{} samples=1 shadow_map=2048 shadow_filter=pcf gpu_completion={}",
                 if hdr { "on" } else { "off" },
+                if ibl { "on" } else { "off" },
                 self.present,
                 extent[0],
                 extent[1],
@@ -169,15 +171,22 @@ async fn prepare_scene(
     mode: &Mode,
     msaa4: bool,
     hdr: bool,
+    ibl: bool,
 ) -> Result<SceneRenderer, mythraan_render::GpuError> {
     let mut scene = if hdr {
         renderer.prepare_hdr_scene(resources).await?
     } else {
         renderer.prepare_scene(resources).await?
     };
-    renderer
-        .enable_scene_shadows(&mut scene, SHADOW_DISTANCE, true)
-        .await?;
+    if ibl {
+        renderer
+            .enable_studio_ibl(&mut scene, SHADOW_DISTANCE)
+            .await?;
+    } else {
+        renderer
+            .enable_scene_shadows(&mut scene, SHADOW_DISTANCE, true)
+            .await?;
+    }
     match mode {
         Mode::Studio(daylight) => scene.set_editor_daylight(daylight.direction())?,
         Mode::Editor | Mode::LayoutPreview | Mode::ModelPreview(_) => {
@@ -202,9 +211,11 @@ async fn prepare_project_scene(
     mount: &DirVfs,
     document: &SceneDocument,
     hdr: bool,
+    ibl: bool,
 ) -> Result<(World, SceneRenderer, StudioProps), Box<dyn Error>> {
     let catalog = StudioProps::load_project_document(mount, document)?;
-    let mut scene = prepare_scene(renderer, catalog.resources, &Mode::Editor, false, hdr).await?;
+    let mut scene =
+        prepare_scene(renderer, catalog.resources, &Mode::Editor, false, hdr, ibl).await?;
     let mut props = catalog.props;
     for model in catalog.models {
         let parts = renderer
@@ -263,7 +274,15 @@ impl Active {
         let (renderer, scene) = block_on(async {
             let mut renderer =
                 Renderer::new(Arc::clone(&window), [size.width, size.height], present).await?;
-            let scene = prepare_scene(&mut renderer, resources, mode, msaa4, options.hdr).await?;
+            let scene = prepare_scene(
+                &mut renderer,
+                resources,
+                mode,
+                msaa4,
+                options.hdr,
+                options.ibl,
+            )
+            .await?;
             Ok::<_, mythraan_render::GpuError>((renderer, scene))
         })?;
         if options.benchmark.is_some() {
@@ -293,6 +312,7 @@ impl Active {
             renderer,
             scene,
             hdr: options.hdr,
+            ibl: options.ibl,
             benchmark: options.benchmark.clone().map(|options| StudioMeasurements {
                 options,
                 timing: None,
@@ -349,6 +369,7 @@ impl Active {
                         mount,
                         document,
                         self.hdr,
+                        self.ibl,
                     )) {
                         Ok((world, mut scene, mut props)) => {
                             props.inherit_mount(&editor.props, mount);
@@ -484,7 +505,7 @@ impl Active {
                     (&mut self.benchmark, timing, stats)
                 {
                     self.benchmark_finished = benchmark.record(
-                        self.hdr,
+                        [self.hdr, self.ibl],
                         [size.width, size.height],
                         frame.viewport,
                         now,

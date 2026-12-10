@@ -236,6 +236,8 @@ pub fn run_studio(overlay: impl StudioOverlay + 'static) -> Result<(), Box<dyn s
 pub struct StudioOptions {
     /// Render the viewport through a fixed-exposure HDR intermediate.
     pub hdr: bool,
+    /// Light opaque glTF materials with Studio's built-in environment.
+    pub ibl: bool,
     /// Present immediately to measure uncapped frame intervals.
     pub immediate: bool,
     /// Write a fixed-camera timing trace and exit after the sample window.
