@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, error::Error, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    io,
+};
 
 use mythraan_assets::{load_glb_metadata, load_static_model_glb, locate_glb_assets};
 use mythraan_core::vfs::DirVfs;
@@ -48,7 +52,8 @@ impl StudioProps {
             mesh,
             material,
             imported,
-            textured: Vec::new(),
+            textured: BTreeMap::new(),
+            textured_project: None,
             textured_placements: 0,
             next: next_names(document.objects()),
             placed: document.objects().len() as u64,

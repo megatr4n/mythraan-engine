@@ -77,6 +77,8 @@ enum PropGeometry {
 }
 
 pub(crate) struct ModelAsset {
+    #[cfg(target_os = "macos")]
+    pub(crate) id: AssetId,
     pub(crate) bounds: Aabb,
     pub(crate) parts: Vec<(MeshRef, MaterialRef)>,
 }
@@ -559,6 +561,8 @@ mod tests {
             max: Vec3::splat(2.0),
         };
         let model = std::sync::Arc::new(ModelAsset {
+            #[cfg(target_os = "macos")]
+            id: AssetId::from_bytes([56; 16]),
             bounds,
             parts: vec![handles.clone(), handles],
         });

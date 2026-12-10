@@ -14,9 +14,8 @@ const FIXTURE: &[u8] = include_bytes!("../../../examples/walkthrough/data/cantil
 
 #[test]
 fn textured_import_reuses_upload_preserves_other_placement_and_retries_failures() {
-    let directory =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/walkthrough/data");
-    let mount = Arc::new(DirVfs::new(directory).unwrap());
+    let project = textured_project();
+    let mount = Arc::new(DirVfs::new(&project.0).unwrap());
     let path = "signal-panel/panel.gltf";
     let (mut world, mut catalog, _) = super::super::scene::Mode::Editor.setup().unwrap();
     let mut props = StudioProps::new(&mut world).unwrap();
@@ -61,6 +60,8 @@ fn textured_import_reuses_upload_preserves_other_placement_and_retries_failures(
             .unwrap()
     };
     let other = import(&mut props, &mut world);
+    let identity = mythraan_assets::load_gltf_metadata(&mount, path).unwrap();
+    assert_eq!(identity.import(), mythraan_assets::AssetImport::StaticGltf);
     let mut rows = studio_outliner(&world);
     assert!(matches!(
         props.document_request(&mut world, &mut rows, StudioSceneRequest::Snapshot),
@@ -77,7 +78,23 @@ fn textured_import_reuses_upload_preserves_other_placement_and_retries_failures(
         assert_eq!(studio_outliner(&world).len(), before.len() + 2);
     }
     assert!(edit.remove(&mut world));
-    let third = import(&mut props, &mut world);
+    let moved = "signal-panel/renamed.gltf";
+    for suffix in ["", ".meta"] {
+        fs::rename(
+            project.0.join(format!("{path}{suffix}")),
+            project.0.join(format!("{moved}{suffix}")),
+        )
+        .unwrap();
+    }
+    let third = props
+        .import_textured(&mut world, &mount, moved, |_| {
+            panic!("identified source uploaded again")
+        })
+        .unwrap();
+    assert_eq!(
+        mythraan_assets::load_gltf_metadata(&mount, moved).unwrap(),
+        identity
+    );
     assert_ne!(world.get::<Transform>(third), Some(&other_transform));
     assert_eq!(props.textured.len(), 1);
     for entity in [third, other] {
@@ -92,6 +109,18 @@ fn textured_import_reuses_upload_preserves_other_placement_and_retries_failures(
         Ok(StudioSceneResponse::Snapshot(document)) if document.objects().len() == before.len()
     ));
     assert!(props.textured_mount().is_some());
+}
+
+fn textured_project() -> Project {
+    let project = Project::new();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/walkthrough/data/signal-panel");
+    let target = project.0.join("signal-panel");
+    fs::create_dir(&target).unwrap();
+    for file in ["panel.gltf", "mesh.bin", "plate.png"] {
+        fs::copy(source.join(file), target.join(file)).unwrap();
+    }
+    project
 }
 
 struct Project(PathBuf);

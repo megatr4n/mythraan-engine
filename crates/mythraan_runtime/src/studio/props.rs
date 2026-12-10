@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     fs::File,
     io::{self, Read},
@@ -6,7 +7,10 @@ use std::{
     sync::Arc,
 };
 
-use mythraan_assets::{import_glb_asset, load_static_material_model_gltf};
+use mythraan_assets::{
+    GlbMetadataError, import_glb_asset, import_gltf_asset, load_gltf_metadata,
+    load_static_material_model_gltf, locate_model_assets,
+};
 use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
 use mythraan_ecs::{Entity, World};
 use mythraan_math::{glam::Vec3, transform::Transform};
@@ -41,19 +45,14 @@ pub(super) struct StudioProps {
     placed: u64,
     next_id: u64,
     imported: ImportedMeshes,
-    textured: Vec<TexturedSource>,
+    textured: BTreeMap<AssetId, Arc<ModelAsset>>,
+    textured_project: Option<Arc<DirVfs>>,
     textured_placements: u64,
-}
-
-struct TexturedSource {
-    mount: Arc<DirVfs>,
-    path: String,
-    asset: Arc<ModelAsset>,
 }
 
 impl StudioProps {
     pub(super) fn textured_mount(&self) -> Option<&DirVfs> {
-        self.textured.first().map(|source| source.mount.as_ref())
+        self.textured_project.as_deref()
     }
 
     pub(super) fn new(world: &mut World) -> Result<Self, Box<dyn Error>> {
@@ -86,7 +85,8 @@ impl StudioProps {
             placed: 0,
             next_id,
             imported: ImportedMeshes::new(),
-            textured: Vec::new(),
+            textured: BTreeMap::new(),
+            textured_project: None,
             textured_placements: 0,
         })
     }
@@ -152,13 +152,9 @@ impl StudioProps {
             .file_stem()
             .and_then(|name| name.to_str())
             .ok_or_else(|| io::Error::other("expected a relative GLB filename"))?;
-        let mut bytes = [0; 16];
-        File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-        let asset = import_glb_asset(mount, path, AssetId::from_random_bytes(bytes))?;
+        let asset = import_glb_asset(mount, path, fresh_asset_id()?)?;
         let id = asset.metadata.asset_id();
-        if [STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID].contains(&id) {
-            return Err(io::Error::other("GLB metadata uses a reserved studio asset ID").into());
-        }
+        verify_model_identity(mount, path, id)?;
         let (reference, bounds) = if let Some(cached) = self.imported.get(&id) {
             cached.clone()
         } else {
@@ -196,24 +192,40 @@ impl StudioProps {
             .file_stem()
             .and_then(|name| name.to_str())
             .ok_or_else(|| io::Error::other("expected a relative glTF filename"))?;
-        let asset = if let Some(source) = self
-            .textured
-            .iter()
-            .find(|source| source.path == path && Arc::ptr_eq(&source.mount, mount))
+        if self
+            .textured_project
+            .as_ref()
+            .is_some_and(|active| !Arc::ptr_eq(active, mount))
         {
-            Arc::clone(&source.asset)
+            return Err(
+                io::Error::other("textured imports use one directory mount per scene").into(),
+            );
+        }
+        let (id, decoded) = match load_gltf_metadata(mount, path) {
+            Ok(metadata) => (metadata.asset_id(), None),
+            Err(GlbMetadataError::Read { source, .. })
+                if source.kind() == io::ErrorKind::NotFound =>
+            {
+                let imported = import_gltf_asset(mount, path, fresh_asset_id()?)?;
+                (imported.metadata.asset_id(), Some(imported.model))
+            }
+            Err(error) => return Err(error.into()),
+        };
+        verify_model_identity(mount, path, id)?;
+        let asset = if let Some(asset) = self.textured.get(&id) {
+            Arc::clone(asset)
         } else {
-            let (bounds, packed) =
-                pack_textured_model(load_static_material_model_gltf(mount, path)?)?;
+            let model = match decoded {
+                Some(model) => model,
+                None => load_static_material_model_gltf(mount, path)?,
+            };
+            let (bounds, packed) = pack_textured_model(model)?;
             let parts = upload(packed).map_err(|(stage, error)| {
                 io::Error::other(format!("{path} at {stage:?}: {error}"))
             })?;
-            let asset = Arc::new(ModelAsset { bounds, parts });
-            self.textured.push(TexturedSource {
-                mount: Arc::clone(mount),
-                path: path.to_owned(),
-                asset: Arc::clone(&asset),
-            });
+            let asset = Arc::new(ModelAsset { id, bounds, parts });
+            self.textured.insert(asset.id, Arc::clone(&asset));
+            self.textured_project = Some(Arc::clone(mount));
             asset
         };
         let placement = self.textured_placements;
@@ -237,4 +249,36 @@ impl StudioProps {
         self.textured_placements += 1;
         Ok(entity)
     }
+}
+
+fn fresh_asset_id() -> io::Result<AssetId> {
+    let mut bytes = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let id = AssetId::from_random_bytes(bytes);
+    check_model_id(id)?;
+    Ok(id)
+}
+
+fn check_model_id(id: AssetId) -> io::Result<()> {
+    if [STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID].contains(&id) {
+        return Err(io::Error::other(format!(
+            "model metadata uses reserved Studio asset ID {id}"
+        )));
+    }
+    Ok(())
+}
+
+fn verify_model_identity(mount: &DirVfs, path: &str, id: AssetId) -> Result<(), Box<dyn Error>> {
+    check_model_id(id)?;
+    if locate_model_assets(mount, &BTreeSet::from([id]))?
+        .get(&id)
+        .map(String::as_str)
+        != Some(path)
+    {
+        return Err(io::Error::other(format!(
+            "model identity {id} changed while importing '{path}'"
+        ))
+        .into());
+    }
+    Ok(())
 }
