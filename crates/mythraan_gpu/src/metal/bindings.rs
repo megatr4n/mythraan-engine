@@ -25,6 +25,8 @@ pub enum Binding<'a> {
     Buffer(&'a BufferHandle),
     /// The texture's sole mip level and layer.
     Texture(&'a TextureHandle),
+    /// A cubemap view spanning all its faces and mips.
+    CubeTexture(&'a TextureHandle),
     /// A shader-readable depth attachment.
     DepthTexture(&'a super::DepthTextureHandle),
     /// A sampler.
@@ -44,7 +46,9 @@ impl Binding<'_> {
     fn dependency(self) -> BoundResource {
         match self {
             Self::Buffer(handle) => BoundResource::Buffer(handle.0.clone()),
-            Self::Texture(handle) => BoundResource::Texture(handle.0.clone()),
+            Self::Texture(handle) | Self::CubeTexture(handle) => {
+                BoundResource::Texture(handle.0.clone())
+            }
             Self::DepthTexture(handle) => BoundResource::DepthTexture(handle.0.clone()),
             Self::Sampler(handle) => BoundResource::Sampler(handle.0.clone()),
         }
@@ -255,11 +259,23 @@ impl Gpu {
     fn resolve_binding(&self, binding: Binding<'_>) -> Result<ResolvedBinding<'_>, GpuError> {
         match binding {
             Binding::Buffer(handle) => self.buffer(handle).map(ResolvedBinding::Buffer),
-            Binding::Texture(handle) => self
-                .textures
-                .get(&handle.0)
-                .map(|texture| ResolvedBinding::Texture(texture.create_view(&Default::default())))
-                .ok_or(GpuError::InvalidHandle("texture")),
+            Binding::Texture(handle) | Binding::CubeTexture(handle) => {
+                let texture = self
+                    .textures
+                    .get(&handle.0)
+                    .ok_or(GpuError::InvalidHandle("texture"))?;
+                match (binding, &texture.cube) {
+                    (Binding::CubeTexture(_), Some(view)) => {
+                        Ok(ResolvedBinding::Texture(view.clone()))
+                    }
+                    (Binding::Texture(_), None) => Ok(ResolvedBinding::Texture(
+                        texture.create_view(&Default::default()),
+                    )),
+                    _ => Err(GpuError::InvalidDescriptor(
+                        "texture dimensions do not match binding",
+                    )),
+                }
+            }
             Binding::DepthTexture(handle) => {
                 let view = self
                     .depths
@@ -291,9 +307,13 @@ fn backend_layout(entry: &BindingLayout) -> wgpu::BindGroupLayoutEntry {
         BindingKind::Uniform => buffer_layout(Buffer::Uniform),
         BindingKind::StorageReadOnly => buffer_layout(Buffer::Storage { read_only: true }),
         BindingKind::StorageReadWrite => buffer_layout(Buffer::Storage { read_only: false }),
-        BindingKind::Texture => Kind::Texture {
+        BindingKind::Texture | BindingKind::CubeTexture => Kind::Texture {
             sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
+            view_dimension: if entry.kind == BindingKind::CubeTexture {
+                wgpu::TextureViewDimension::Cube
+            } else {
+                wgpu::TextureViewDimension::D2
+            },
             multisampled: false,
         },
         BindingKind::DepthTexture => Kind::Texture {

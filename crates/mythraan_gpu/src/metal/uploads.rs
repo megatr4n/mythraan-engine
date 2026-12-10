@@ -241,7 +241,7 @@ impl Gpu {
             .textures
             .get(&handle.0)
             .ok_or(GpuError::InvalidHandle("texture"))?;
-        if !texture.usage().contains(wgpu::TextureUsages::COPY_DST) {
+        if texture.cube.is_some() || !texture.usage().contains(wgpu::TextureUsages::COPY_DST) {
             return Err(GpuError::InvalidDescriptor(
                 "texture does not accept uploads",
             ));

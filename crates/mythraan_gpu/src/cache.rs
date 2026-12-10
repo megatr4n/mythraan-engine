@@ -20,6 +20,8 @@ pub enum BindingKind {
     StorageReadWrite,
     /// Filterable two-dimensional color texture.
     Texture,
+    /// Filterable, mipmapped color cubemap.
+    CubeTexture,
     /// Single-sampled depth texture.
     DepthTexture,
     /// Depth comparison sampler.

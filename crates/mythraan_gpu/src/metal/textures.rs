@@ -2,7 +2,7 @@ use crate::{ColorFormat, slots::Key};
 
 use super::{Gpu, GpuError};
 
-/// Identifies a two-dimensional color texture.
+/// Identifies a color texture owned by one GPU device.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct TextureHandle(pub(super) Key);
 
@@ -13,6 +13,7 @@ pub struct SamplerHandle(pub(super) Key);
 pub(super) struct ColorTexture {
     inner: wgpu::Texture,
     pub(super) attachment: Option<wgpu::TextureView>,
+    pub(super) cube: Option<wgpu::TextureView>,
 }
 
 impl std::ops::Deref for ColorTexture {
@@ -205,7 +206,11 @@ impl Gpu {
                 let attachment = usage
                     .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
                     .then(|| inner.create_view(&Default::default()));
-                ColorTexture { inner, attachment }
+                ColorTexture {
+                    inner,
+                    attachment,
+                    cube: None,
+                }
             })
             .await?;
         self.check_handle_status()?;
@@ -215,6 +220,101 @@ impl Gpu {
     /// Invalidates a texture handle and defers GPU release.
     pub fn destroy_texture(&mut self, handle: &TextureHandle) -> Result<(), GpuError> {
         self.retire_resource(&handle.0, "texture", |gpu| &mut gpu.textures)
+    }
+
+    /// Creates a linear RGBA8 cubemap with a power-of-two edge.
+    ///
+    /// Bytes are tightly packed, largest mip first. Within each mip the
+    /// six faces are ordered +X, -X, +Y, -Y, +Z, -Z.
+    pub async fn create_rgba8_cube(
+        &mut self,
+        edge: u32,
+        mips: u32,
+        bytes: &[u8],
+    ) -> Result<TextureHandle, GpuError> {
+        self.check_status()?;
+        let limits = self.device.limits();
+        if edge > limits.max_texture_dimension_2d || limits.max_texture_array_layers < 6 {
+            return Err(GpuError::Unsupported("color cubemap extent or layers"));
+        }
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let support = self.adapter.get_texture_format_features(format);
+        if !support.allowed_usages.contains(usage)
+            || !support
+                .flags
+                .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE)
+        {
+            return Err(GpuError::Unsupported("filterable linear color cubemap"));
+        }
+        let lengths = cube_mip_lengths(edge, mips)
+            .filter(|lengths| {
+                lengths
+                    .iter()
+                    .try_fold(0_usize, |sum, &len| sum.checked_add(len))
+                    == Some(bytes.len())
+            })
+            .ok_or(GpuError::InvalidDescriptor(
+                "invalid cubemap extent, mip count or byte length",
+            ))?;
+        let extent = |width| wgpu::Extent3d {
+            width,
+            height: width,
+            depth_or_array_layers: 6,
+        };
+        let texture = self
+            .checked(|device| {
+                let inner = device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: extent(edge),
+                    mip_level_count: mips,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                });
+                let mut rest = bytes;
+                for (mip, len) in (0..mips).zip(lengths) {
+                    let (pixels, tail) = rest.split_at(len);
+                    rest = tail;
+                    let width = edge >> mip;
+                    self.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &inner,
+                            mip_level: mip,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        pixels,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(width * 4),
+                            rows_per_image: Some(width),
+                        },
+                        extent(width),
+                    );
+                }
+                let cube = inner.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::Cube),
+                    ..Default::default()
+                });
+                ColorTexture {
+                    inner,
+                    attachment: None,
+                    cube: Some(cube),
+                }
+            })
+            .await?;
+        self.check_handle_status()?;
+        Ok(TextureHandle(self.textures.insert(texture)))
+    }
+
+    /// Creates a clamp-to-edge sampler that filters between mip levels.
+    pub async fn create_trilinear_sampler(&mut self) -> Result<SamplerHandle, GpuError> {
+        let mut desc = ColorSamplerDesc::clamped(Sampling::Linear).backend(None);
+        desc.mipmap_filter = wgpu::MipmapFilterMode::Linear;
+        self.make_sampler(desc).await
     }
 
     /// Creates a clamp-to-edge sampler.
@@ -257,6 +357,18 @@ impl Gpu {
     }
 }
 
+fn cube_mip_lengths(edge: u32, mips: u32) -> Option<Vec<usize>> {
+    if !edge.is_power_of_two() || mips == 0 || mips > edge.ilog2() + 1 {
+        return None;
+    }
+    (0..mips)
+        .map(|mip| {
+            let width = (edge >> mip) as usize;
+            width.checked_mul(width)?.checked_mul(24)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +386,59 @@ mod tests {
         assert_eq!(desc.min_filter, wgpu::FilterMode::Nearest);
         assert_eq!(desc.mag_filter, wgpu::FilterMode::Linear);
         assert_eq!(desc.compare, None);
+    }
+}
+
+#[cfg(test)]
+mod cube_tests {
+    use super::*;
+    use crate::{BindGroupEntry, Binding, BindingKind, BindingLayout, Visibility};
+
+    #[test]
+    fn cube_upload_counts_every_face_and_mip() {
+        assert_eq!(cube_mip_lengths(4, 3).unwrap(), [384, 96, 24]);
+        assert!(cube_mip_lengths(0, 1).is_none());
+        assert!(cube_mip_lengths(3, 2).is_none());
+        assert!(cube_mip_lengths(4, 4).is_none());
+        assert!(cube_mip_lengths(4, 0).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
+    fn cube_texture_requires_cube_binding_and_exact_upload() -> Result<(), GpuError> {
+        crate::model_test::adapter::block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            assert!(matches!(
+                gpu.create_rgba8_cube(2, 2, &[0; 119]).await,
+                Err(GpuError::InvalidDescriptor(_))
+            ));
+            let cube = gpu.create_rgba8_cube(2, 2, &[0; 120]).await?;
+            let layout = |kind| {
+                [BindingLayout {
+                    binding: 0,
+                    kind,
+                    visibility: Visibility::Graphics,
+                }]
+            };
+            let entries = [BindGroupEntry {
+                binding: 0,
+                resource: Binding::CubeTexture(&cube),
+            }];
+            let cube_layout = gpu
+                .create_bind_group_layout(&layout(BindingKind::CubeTexture))
+                .await?;
+            gpu.create_bind_group(&cube_layout, &entries).await?;
+            let flat_layout = gpu
+                .create_bind_group_layout(&layout(BindingKind::Texture))
+                .await?;
+            assert!(gpu.create_bind_group(&flat_layout, &entries).await.is_err());
+            let flat = [BindGroupEntry {
+                binding: 0,
+                resource: Binding::Texture(&cube),
+            }];
+            assert!(gpu.create_bind_group(&flat_layout, &flat).await.is_err());
+            assert!(gpu.write_texture(&cube, &[0; 16]).await.is_err());
+            Ok(())
+        })
     }
 }
