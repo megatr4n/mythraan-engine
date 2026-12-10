@@ -55,6 +55,29 @@ impl StudioProps {
         self.textured_project.as_deref()
     }
 
+    pub(super) fn has_textured_assets(&self) -> bool {
+        !self.textured.is_empty()
+    }
+
+    pub(super) fn inherit_mount(&mut self, previous: &Self, mount: &DirVfs) {
+        self.textured_project = previous
+            .textured_project
+            .as_ref()
+            .filter(|cached| std::ptr::eq(cached.as_ref(), mount))
+            .cloned();
+    }
+
+    pub(super) fn remember_model(
+        &mut self,
+        id: AssetId,
+        bounds: mythraan_math::aabb::Aabb,
+        parts: Vec<(MeshRef, MaterialRef)>,
+    ) -> Arc<ModelAsset> {
+        let asset = Arc::new(ModelAsset { id, bounds, parts });
+        self.textured.insert(asset.id, Arc::clone(&asset));
+        asset
+    }
+
     pub(super) fn new(world: &mut World) -> Result<Self, Box<dyn Error>> {
         let (mesh, material) = world
             .query::<(&MeshRef, &MaterialRef)>()
@@ -223,11 +246,9 @@ impl StudioProps {
             let parts = upload(packed).map_err(|(stage, error)| {
                 io::Error::other(format!("{path} at {stage:?}: {error}"))
             })?;
-            let asset = Arc::new(ModelAsset { id, bounds, parts });
-            self.textured.insert(asset.id, Arc::clone(&asset));
-            self.textured_project = Some(Arc::clone(mount));
-            asset
+            self.remember_model(id, bounds, parts)
         };
+        self.textured_project = Some(Arc::clone(mount));
         let placement = self.textured_placements;
         let transform = Transform {
             translation: Vec3::new(
@@ -240,7 +261,10 @@ impl StudioProps {
         let entity = spawn_textured_model(
             world,
             format!("{name} {}", self.next_id),
-            self.next_id,
+            StudioId {
+                local: self.next_id,
+                order: self.next_id,
+            },
             asset,
             transform,
         )

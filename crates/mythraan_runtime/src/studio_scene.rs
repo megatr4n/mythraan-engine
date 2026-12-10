@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use mythraan_core::asset_id::AssetId;
 use mythraan_ecs::{EntityAllocError, World, WorldInsertError};
@@ -8,7 +8,7 @@ use mythraan_scene::{SceneDocument, SceneValidationError};
 use thiserror::Error;
 
 use crate::{
-    studio_edit::{ImportedStudioMesh, StudioId, StudioName},
+    studio_edit::{ImportedStudioMesh, ModelAsset, StudioId, StudioName, spawn_textured_model},
     studio_target::identify_scene,
 };
 
@@ -73,6 +73,9 @@ pub enum StudioSceneError {
     /// A live prop has hierarchy links that version 1 cannot store.
     #[error("studio object {0} is not flat")]
     Hierarchy(u64),
+    /// The grouped render entities could not be restored for this scene object.
+    #[error("could not place textured model for scene object {0}")]
+    ModelPlacement(u64),
     /// An entity could not be allocated in the candidate world.
     #[error(transparent)]
     Spawn(#[from] EntityAllocError),
@@ -122,9 +125,46 @@ pub(crate) fn build_studio_world(
     material: &MaterialRef,
     imported: &ImportedMeshes,
 ) -> Result<World, StudioSceneError> {
+    build_studio_world_with_models(document, mesh, material, imported, &BTreeMap::new())
+}
+
+pub(crate) fn build_studio_world_with_models(
+    document: &SceneDocument,
+    mesh: &MeshRef,
+    material: &MaterialRef,
+    imported: &ImportedMeshes,
+    models: &BTreeMap<AssetId, Arc<ModelAsset>>,
+) -> Result<World, StudioSceneError> {
     document.validate()?;
     let mut world = World::new();
     for (order, object) in document.objects().iter().enumerate() {
+        if object.material != STUDIO_NEUTRAL_MATERIAL_ID {
+            return Err(StudioSceneError::UnknownMaterial {
+                id: object.id,
+                asset: object.material,
+            });
+        }
+        let transform = Transform::try_from(object.transform).map_err(|source| {
+            SceneValidationError::InvalidTransform {
+                id: object.id,
+                source,
+            }
+        })?;
+        let id = StudioId {
+            local: object.id,
+            order: order as u64,
+        };
+        if let Some(asset) = models.get(&object.mesh) {
+            spawn_textured_model(
+                &mut world,
+                object.name.clone(),
+                id,
+                Arc::clone(asset),
+                transform,
+            )
+            .ok_or(StudioSceneError::ModelPlacement(object.id))?;
+            continue;
+        }
         let (mesh, metadata) = if object.mesh == STUDIO_CUBE_MESH_ID {
             (mesh, None)
         } else {
@@ -143,26 +183,8 @@ pub(crate) fn build_studio_world(
                 }),
             )
         };
-        if object.material != STUDIO_NEUTRAL_MATERIAL_ID {
-            return Err(StudioSceneError::UnknownMaterial {
-                id: object.id,
-                asset: object.material,
-            });
-        }
-        let transform = Transform::try_from(object.transform).map_err(|source| {
-            SceneValidationError::InvalidTransform {
-                id: object.id,
-                source,
-            }
-        })?;
         let entity = world.spawn()?;
-        world.insert(
-            entity,
-            StudioId {
-                local: object.id,
-                order: order as u64,
-            },
-        )?;
+        world.insert(entity, id)?;
         world.insert(entity, StudioName(object.name.clone()))?;
         world.insert(entity, transform)?;
         world.insert(entity, mesh.clone())?;
@@ -182,6 +204,69 @@ mod tests {
     use crate::StudioTarget;
     use mythraan_math::transform::GlobalTransform;
     use mythraan_scene::SceneObject;
+
+    #[test]
+    fn restores_grouped_models_in_document_order_with_separate_transforms() {
+        use mythraan_math::glam::Vec3;
+        let (mut resources, mesh, material) = studio_catalog(EDITOR_STUDIO_SRGB);
+        let second_mesh = resources.insert_mesh(Mesh::unit_cube());
+        let id = AssetId::from_bytes([42; 16]);
+        let asset = Arc::new(ModelAsset {
+            #[cfg(target_os = "macos")]
+            id,
+            bounds: Aabb {
+                min: Vec3::splat(-0.5),
+                max: Vec3::splat(0.5),
+            },
+            parts: vec![
+                (mesh.clone(), material.clone()),
+                (second_mesh, material.clone()),
+            ],
+        });
+        let authored = [
+            (8, "Left", id, Vec3::X),
+            (9, "Cube", STUDIO_CUBE_MESH_ID, Vec3::ZERO),
+            (4, "Right", id, Vec3::Z),
+        ];
+        let objects = authored
+            .iter()
+            .map(|&(local, name, mesh, translation)| SceneObject {
+                id: local,
+                name: name.to_owned(),
+                transform: Transform {
+                    translation,
+                    ..Transform::IDENTITY
+                }
+                .into(),
+                mesh,
+                material: STUDIO_NEUTRAL_MATERIAL_ID,
+            })
+            .collect();
+        let document = SceneDocument::new(10, objects).unwrap();
+        let world = build_studio_world_with_models(
+            &document,
+            &mesh,
+            &material,
+            &ImportedMeshes::new(),
+            &BTreeMap::from([(id, asset)]),
+        )
+        .unwrap();
+        for ((entity, name), (local, expected, _, translation)) in
+            crate::studio_outliner(&world).into_iter().zip(authored)
+        {
+            assert_eq!(name, expected);
+            assert_eq!(world.get::<StudioId>(entity).unwrap().local, local);
+            assert_eq!(
+                world
+                    .get::<GlobalTransform>(entity)
+                    .unwrap()
+                    .0
+                    .transform_point3(Vec3::ZERO),
+                translation
+            );
+        }
+        assert_eq!(world.query::<&MeshRef>().count(), 5);
+    }
 
     #[test]
     fn imported_reference_restores_mesh_bounds_and_authored_identity() {

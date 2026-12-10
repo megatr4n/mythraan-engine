@@ -65,8 +65,8 @@ fn textured_import_reuses_upload_preserves_other_placement_and_retries_failures(
     let mut rows = studio_outliner(&world);
     assert!(matches!(
         props.document_request(&mut world, &mut rows, StudioSceneRequest::Snapshot),
-        Err(crate::StudioSceneError::MissingComponent { component, .. })
-            if component.contains("session-only")
+        Ok(StudioSceneResponse::Snapshot(document))
+            if document.objects().iter().filter(|object| object.mesh == identity.asset_id()).count() == 2
     ));
     let other_transform = *world.get::<Transform>(other).unwrap();
     let mut edit = StudioPropSnapshot::capture(&world, first).unwrap();
@@ -121,6 +121,143 @@ fn textured_project() -> Project {
         fs::copy(source.join(file), target.join(file)).unwrap();
     }
     project
+}
+
+#[test]
+fn textured_scene_reopens_two_independent_placements_in_v1_order() {
+    let project = textured_project();
+    let mount = Arc::new(DirVfs::new(&project.0).unwrap());
+    let path = "signal-panel/panel.gltf";
+    let (mut world, mut resources, _) = super::super::scene::Mode::Editor.setup().unwrap();
+    let mut props = StudioProps::new(&mut world).unwrap();
+    let first = props
+        .import_textured(&mut world, &mount, path, |parts| {
+            Ok(parts
+                .into_iter()
+                .map(|part| {
+                    (
+                        resources.insert_mesh(part.mesh),
+                        resources.insert_material(part.material),
+                    )
+                })
+                .collect())
+        })
+        .unwrap();
+    props.add(&mut world, StudioProp::Cube).unwrap();
+    let second = props
+        .import_textured(&mut world, &mount, path, |_| {
+            panic!("unexpected duplicate upload")
+        })
+        .unwrap();
+    for (entity, translation, scale) in [
+        (first, Vec3::new(-2.0, 0.7, 1.5), Vec3::new(1.0, 2.0, 1.0)),
+        (second, Vec3::new(2.1, 0.0, -0.25), Vec3::new(2.0, 0.5, 1.5)),
+    ] {
+        *world.get_mut::<Transform>(entity).unwrap() = Transform {
+            translation,
+            scale,
+            ..Transform::IDENTITY
+        };
+    }
+    let mut rows = studio_outliner(&world);
+    let StudioSceneResponse::Snapshot(saved) = props
+        .document_request(&mut world, &mut rows, StudioSceneRequest::Snapshot)
+        .unwrap()
+    else {
+        panic!("expected a V1 snapshot");
+    };
+    let id = mythraan_assets::load_gltf_metadata(&mount, path)
+        .unwrap()
+        .asset_id();
+    assert_eq!(saved.format_version(), 1);
+    assert_eq!(
+        saved
+            .objects()
+            .iter()
+            .filter(|object| object.mesh == id)
+            .count(),
+        2
+    );
+    assert!(!saved.to_ron().unwrap().contains(path));
+    let scene_path = "reopened.scene.ron";
+    saved.save(&mount, scene_path).unwrap();
+    let saved_bytes = fs::read(project.0.join(scene_path)).unwrap();
+    let moved = "signal-panel/renamed.gltf";
+    for suffix in ["", ".meta"] {
+        fs::rename(
+            project.0.join(format!("{path}{suffix}")),
+            project.0.join(format!("{moved}{suffix}")),
+        )
+        .unwrap();
+    }
+
+    let fresh_mount = Arc::new(DirVfs::new(&project.0).unwrap());
+    let document = SceneDocument::load(&fresh_mount, scene_path).unwrap();
+    let candidate = StudioProps::load_project_document(&fresh_mount, &document).unwrap();
+    let mut resources = candidate.resources;
+    let mut reopened_props = candidate.props;
+    let [model] = candidate
+        .models
+        .try_into()
+        .unwrap_or_else(|_| panic!("expected exactly one upload"));
+    assert_eq!((model.id, model.path.as_str()), (id, moved));
+    assert_eq!(model.parts.len(), 2);
+    assert!(model.parts[1].base_color_texture.is_some());
+    let handles = model
+        .parts
+        .into_iter()
+        .map(|part| {
+            let material = match part.base_color_texture {
+                Some(texture) => resources.insert_textured_material(part.material, texture),
+                None => resources.insert_material(part.material),
+            };
+            (resources.insert_mesh(part.mesh), material)
+        })
+        .collect();
+    reopened_props.remember_model(model.id, model.bounds, handles);
+    let mut reopened = reopened_props.restore_document(&document).unwrap();
+    let before = studio_outliner(&reopened);
+    let mut rows = before.clone();
+    let StudioSceneResponse::Snapshot(restored) = reopened_props
+        .document_request(&mut reopened, &mut rows, StudioSceneRequest::Snapshot)
+        .unwrap()
+    else {
+        panic!("expected the restored snapshot");
+    };
+    assert_eq!(restored.to_ron().unwrap(), saved.to_ron().unwrap());
+    assert_eq!(reopened.query::<&MeshRef>().count(), 9);
+    let mut copies = before.iter().filter(|(entity, _)| {
+        crate::studio_edit::textured_asset_id(&reopened, *entity) == Some(id)
+    });
+    let first = copies.next().unwrap().0;
+    let other = copies.next().unwrap().0;
+    let other_transform = *reopened.get::<Transform>(other).unwrap();
+
+    fs::remove_file(project.0.join("signal-panel/plate.png")).unwrap();
+    let error = StudioProps::load_project_document(&fresh_mount, &document)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("plate.png"));
+    assert_eq!(studio_outliner(&reopened), before);
+    assert_eq!(fs::read(project.0.join(scene_path)).unwrap(), saved_bytes);
+
+    let reuse = reopened_props
+        .import_textured(&mut reopened, &fresh_mount, moved, |_| {
+            panic!("reopened asset uploaded again")
+        })
+        .unwrap();
+    assert!(
+        StudioPropSnapshot::capture(&reopened, reuse)
+            .unwrap()
+            .remove(&mut reopened)
+    );
+    assert!(
+        StudioPropSnapshot::capture(&reopened, first)
+            .unwrap()
+            .remove(&mut reopened)
+    );
+    assert_eq!(reopened.get::<Transform>(other), Some(&other_transform));
+    assert_eq!(reopened.query::<&MeshRef>().count(), 7);
 }
 
 struct Project(PathBuf);
@@ -273,8 +410,11 @@ fn reopens_a_saved_scene_after_moving_its_model_and_preserves_live_state_if_the_
 
     let fresh_mount = DirVfs::new(&project.0).unwrap();
     let document = SceneDocument::load(&fresh_mount, "reopen.scene.ron").unwrap();
-    let (mut reopened, resources, mut reopened_props) =
-        StudioProps::load_project_document(&fresh_mount, &document).unwrap();
+    let candidate = StudioProps::load_project_document(&fresh_mount, &document).unwrap();
+    assert!(candidate.models.is_empty());
+    let resources = candidate.resources;
+    let mut reopened_props = candidate.props;
+    let mut reopened = reopened_props.restore_document(&document).unwrap();
     let mut restored_outliner = studio_outliner(&reopened);
     let StudioSceneResponse::Snapshot(restored) = reopened_props
         .document_request(

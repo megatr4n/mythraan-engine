@@ -4,28 +4,50 @@ use std::{
     io,
 };
 
-use mythraan_assets::{load_glb_metadata, load_static_model_glb, locate_glb_assets};
-use mythraan_core::vfs::DirVfs;
+use mythraan_assets::{
+    load_glb_metadata, load_gltf_metadata, load_static_material_model_gltf, load_static_model_glb,
+    locate_model_assets,
+};
+use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
 use mythraan_ecs::{Entity, World};
-use mythraan_math::transform::Transform;
-use mythraan_render::scene::{MaterialRef, MeshRef, SceneResources};
+use mythraan_math::{aabb::Aabb, transform::Transform};
+use mythraan_render::scene::{MaterialRef, MeshRef, ModelPart, SceneResources};
 use mythraan_scene::{SceneDocument, SceneObject};
 
 use crate::{
     STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioSceneError, StudioSceneRequest,
     StudioSceneResponse,
-    studio_edit::{ImportedStudioMesh, StudioId, StudioName, ordered_props, studio_outliner},
-    studio_scene::{EDITOR_STUDIO_SRGB, ImportedMeshes, build_studio_world, studio_catalog},
+    studio_edit::{
+        ImportedStudioMesh, StudioId, StudioName, ordered_props, studio_outliner, textured_asset_id,
+    },
+    studio_scene::{
+        EDITOR_STUDIO_SRGB, ImportedMeshes, build_studio_world, build_studio_world_with_models,
+        studio_catalog,
+    },
 };
 
 use super::StudioProps;
-use crate::studio::glb_preview::pack_for_studio;
+use crate::studio::glb_preview::{pack_for_studio, pack_textured_model};
+
+pub(in crate::studio) struct ProjectCatalog {
+    pub(in crate::studio) resources: SceneResources,
+    pub(in crate::studio) props: StudioProps,
+    pub(in crate::studio) models: Vec<PendingModel>,
+}
+
+pub(in crate::studio) struct PendingModel {
+    pub(in crate::studio) id: AssetId,
+    pub(in crate::studio) path: String,
+    pub(in crate::studio) bounds: Aabb,
+    pub(in crate::studio) parts: Vec<ModelPart>,
+}
 
 impl StudioProps {
     pub(in crate::studio) fn load_project_document(
         mount: &DirVfs,
         document: &SceneDocument,
-    ) -> Result<(World, SceneResources, Self), Box<dyn Error>> {
+    ) -> Result<ProjectCatalog, Box<dyn Error>> {
+        document.validate()?;
         let wanted: BTreeSet<_> = document
             .objects()
             .iter()
@@ -34,7 +56,33 @@ impl StudioProps {
             .collect();
         let mut imported = ImportedMeshes::new();
         let (mut resources, mesh, material) = studio_catalog(EDITOR_STUDIO_SRGB);
-        for (id, path) in locate_glb_assets(mount, &wanted)? {
+        let mut models = Vec::new();
+        for (id, path) in locate_model_assets(mount, &wanted)? {
+            if std::path::Path::new(&path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("gltf"))
+            {
+                let (bounds, parts) = load_static_material_model_gltf(mount, &path)
+                    .map_err(|error| io::Error::other(format!("model {id} '{path}': {error}")))
+                    .and_then(|model| {
+                        pack_textured_model(model).map_err(|error| {
+                            io::Error::other(format!("model {id} '{path}': {error}"))
+                        })
+                    })?;
+                if load_gltf_metadata(mount, &path)?.asset_id() != id {
+                    return Err(io::Error::other(format!(
+                        "asset identity {id} for '{path}' changed while opening the scene"
+                    ))
+                    .into());
+                }
+                models.push(PendingModel {
+                    id,
+                    path,
+                    bounds,
+                    parts,
+                });
+                continue;
+            }
             let model = load_static_model_glb(mount, &path)?;
             if load_glb_metadata(mount, &path)?.asset_id() != id {
                 return Err(io::Error::other(format!(
@@ -47,7 +95,6 @@ impl StudioProps {
             let bounds = packed.bounds;
             imported.insert(id, (resources.insert_mesh(packed), bounds));
         }
-        let world = build_studio_world(document, &mesh, &material, &imported)?;
         let props = Self {
             mesh,
             material,
@@ -59,7 +106,30 @@ impl StudioProps {
             placed: document.objects().len() as u64,
             next_id: document.next_local_id(),
         };
-        Ok((world, resources, props))
+        Ok(ProjectCatalog {
+            resources,
+            props,
+            models,
+        })
+    }
+
+    pub(in crate::studio) fn restore_document(
+        &mut self,
+        document: &SceneDocument,
+    ) -> Result<World, StudioSceneError> {
+        let world = build_studio_world_with_models(
+            document,
+            &self.mesh,
+            &self.material,
+            &self.imported,
+            &self.textured,
+        )?;
+        self.textured_placements = document
+            .objects()
+            .iter()
+            .filter(|object| self.textured.contains_key(&object.mesh))
+            .count() as u64;
+        Ok(world)
     }
 
     pub(in crate::studio) fn document_request(
@@ -93,15 +163,6 @@ impl StudioProps {
         let ordered = ordered_props(world);
         let mut objects = Vec::with_capacity(ordered.len());
         for (entity, StudioId { local: id, .. }) in ordered {
-            if world
-                .get::<crate::studio_edit::StudioModel>(entity)
-                .is_some()
-            {
-                return Err(StudioSceneError::MissingComponent {
-                    id,
-                    component: "a persistent asset reference (textured glTF placements are session-only)",
-                });
-            }
             if world.parent(entity).is_some() || world.children(entity).is_some() {
                 return Err(StudioSceneError::Hierarchy(id));
             }
@@ -119,20 +180,26 @@ impl StudioProps {
                         id,
                         component: "transform",
                     })?;
-            if world.get::<MeshRef>(entity).is_none() || world.get::<MaterialRef>(entity).is_none()
-            {
-                return Err(StudioSceneError::MissingComponent {
-                    id,
-                    component: "render assets",
-                });
-            }
+            let mesh = if let Some(asset) = textured_asset_id(world, entity) {
+                asset
+            } else {
+                if world.get::<MeshRef>(entity).is_none()
+                    || world.get::<MaterialRef>(entity).is_none()
+                {
+                    return Err(StudioSceneError::MissingComponent {
+                        id,
+                        component: "render assets",
+                    });
+                }
+                world
+                    .get::<ImportedStudioMesh>(entity)
+                    .map_or(STUDIO_CUBE_MESH_ID, |mesh| mesh.id)
+            };
             objects.push(SceneObject {
                 id,
                 name: name.0.clone(),
                 transform: (*transform).into(),
-                mesh: world
-                    .get::<ImportedStudioMesh>(entity)
-                    .map_or(STUDIO_CUBE_MESH_ID, |mesh| mesh.id),
+                mesh,
                 material: STUDIO_NEUTRAL_MATERIAL_ID,
             });
         }

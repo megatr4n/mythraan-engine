@@ -140,8 +140,22 @@ async fn prepare_project_scene(
     mount: &DirVfs,
     document: &SceneDocument,
 ) -> Result<(World, SceneRenderer, StudioProps), Box<dyn Error>> {
-    let (world, resources, props) = StudioProps::load_project_document(mount, document)?;
-    let scene = prepare_scene(renderer, resources, &Mode::Editor, false).await?;
+    let catalog = StudioProps::load_project_document(mount, document)?;
+    let mut scene = prepare_scene(renderer, catalog.resources, &Mode::Editor, false).await?;
+    let mut props = catalog.props;
+    for model in catalog.models {
+        let parts = renderer
+            .register_scene_model(&mut scene, model.parts)
+            .await
+            .map_err(|(stage, error)| {
+                std::io::Error::other(format!(
+                    "model {} '{}' at {stage:?}: {error}",
+                    model.id, model.path
+                ))
+            })?;
+        props.remember_model(model.id, model.bounds, parts);
+    }
+    let world = props.restore_document(document)?;
     Ok((world, scene, props))
 }
 
@@ -244,14 +258,15 @@ impl Active {
                     && let Some(mount) = overlay
                         .scene_project()
                         .or_else(|| editor.props.textured_mount())
-                    && (editor.props.textured_mount().is_some()
+                    && (editor.props.has_textured_assets()
                         || document
                             .objects()
                             .iter()
                             .any(|object| object.mesh != STUDIO_CUBE_MESH_ID))
                 {
                     match block_on(prepare_project_scene(&mut self.renderer, mount, document)) {
-                        Ok((world, mut scene, props)) => {
+                        Ok((world, mut scene, mut props)) => {
+                            props.inherit_mount(&editor.props, mount);
                             if !self.grid_visible {
                                 scene.toggle_editor_grid();
                             }

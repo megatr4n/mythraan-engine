@@ -282,19 +282,20 @@ impl PropState {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn textured_asset_id(world: &World, entity: Entity) -> Option<AssetId> {
+    world.get::<StudioModel>(entity).map(|model| model.asset.id)
+}
+
 pub(crate) fn spawn_textured_model(
     world: &mut World,
     name: String,
-    local: u64,
+    id: StudioId,
     asset: Arc<ModelAsset>,
     transform: Transform,
 ) -> Option<Entity> {
     PropState {
         name,
-        id: Some(StudioId {
-            local,
-            order: local,
-        }),
+        id: Some(id),
         transform,
         geometry: PropGeometry::Model(asset),
     }
