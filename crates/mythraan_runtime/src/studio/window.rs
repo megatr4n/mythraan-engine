@@ -90,6 +90,7 @@ struct Active {
     scene: SceneRenderer,
     hdr: bool,
     ibl: bool,
+    fog: bool,
     benchmark: Option<StudioMeasurements>,
     benchmark_finished: bool,
     world: World,
@@ -115,7 +116,7 @@ struct StudioMeasurements {
 impl StudioMeasurements {
     fn record(
         &mut self,
-        [hdr, ibl]: [bool; 2],
+        [hdr, ibl, fog]: [bool; 3],
         extent: [u32; 2],
         viewport: crate::PixelRect,
         started: Instant,
@@ -131,9 +132,10 @@ impl StudioMeasurements {
         } else {
             self.extent = Some((extent, viewport));
             eprintln!(
-                "studio_benchmark hdr={} ibl={} present={:?} drawable={}x{} viewport={}x{} samples=1 shadow_map=2048 shadow_filter=pcf gpu_completion={}",
+                "studio_benchmark hdr={} ibl={} fog={} present={:?} drawable={}x{} viewport={}x{} samples=1 shadow_map=2048 shadow_filter=pcf gpu_completion={}",
                 if hdr { "on" } else { "off" },
                 if ibl { "on" } else { "off" },
+                if fog { "on" } else { "off" },
                 self.present,
                 extent[0],
                 extent[1],
@@ -172,6 +174,7 @@ async fn prepare_scene(
     msaa4: bool,
     hdr: bool,
     ibl: bool,
+    fog: bool,
 ) -> Result<SceneRenderer, mythraan_render::GpuError> {
     let mut scene = if hdr {
         renderer.prepare_hdr_scene(resources).await?
@@ -203,6 +206,7 @@ async fn prepare_scene(
     } else {
         renderer.enable_scene_editor_viewport(&mut scene).await?;
     }
+    scene.set_distance_fog(fog);
     Ok(scene)
 }
 
@@ -212,10 +216,19 @@ async fn prepare_project_scene(
     document: &SceneDocument,
     hdr: bool,
     ibl: bool,
+    fog: bool,
 ) -> Result<(World, SceneRenderer, StudioProps), Box<dyn Error>> {
     let catalog = StudioProps::load_project_document(mount, document)?;
-    let mut scene =
-        prepare_scene(renderer, catalog.resources, &Mode::Editor, false, hdr, ibl).await?;
+    let mut scene = prepare_scene(
+        renderer,
+        catalog.resources,
+        &Mode::Editor,
+        false,
+        hdr,
+        ibl,
+        fog,
+    )
+    .await?;
     let mut props = catalog.props;
     for model in catalog.models {
         let parts = renderer
@@ -266,7 +279,9 @@ impl Active {
         let size = window.inner_size();
         let (mut world, resources, camera) = mode.setup()?;
         let motion = matches!(mode, Mode::Courtyard).then(|| super::scene::motion(&mut world));
-        let ibl = matches!(mode, Mode::Editor) && options.ibl;
+        let studio = matches!(mode, Mode::Editor);
+        let ibl = studio && options.ibl;
+        let fog = studio && options.fog;
         let present = if options.immediate {
             PresentMode::Immediate
         } else {
@@ -276,7 +291,7 @@ impl Active {
             let mut renderer =
                 Renderer::new(Arc::clone(&window), [size.width, size.height], present).await?;
             let scene =
-                prepare_scene(&mut renderer, resources, mode, msaa4, options.hdr, ibl).await?;
+                prepare_scene(&mut renderer, resources, mode, msaa4, options.hdr, ibl, fog).await?;
             Ok::<_, mythraan_render::GpuError>((renderer, scene))
         })?;
         if options.benchmark.is_some() {
@@ -307,6 +322,7 @@ impl Active {
             scene,
             hdr: options.hdr,
             ibl,
+            fog,
             benchmark: options.benchmark.clone().map(|options| StudioMeasurements {
                 options,
                 timing: None,
@@ -364,6 +380,7 @@ impl Active {
                         document,
                         self.hdr,
                         self.ibl,
+                        self.fog,
                     )) {
                         Ok((world, mut scene, mut props)) => {
                             props.inherit_mount(&editor.props, mount);
@@ -499,7 +516,7 @@ impl Active {
                     (&mut self.benchmark, timing, stats)
                 {
                     self.benchmark_finished = benchmark.record(
-                        [self.hdr, self.ibl],
+                        [self.hdr, self.ibl, self.fog],
                         [size.width, size.height],
                         frame.viewport,
                         now,

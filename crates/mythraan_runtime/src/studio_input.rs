@@ -238,6 +238,8 @@ pub struct StudioOptions {
     pub hdr: bool,
     /// Light opaque glTF materials with Studio's built-in environment. On by default.
     pub ibl: bool,
+    /// Blend distant surfaces toward the Studio horizon color. Off by default.
+    pub fog: bool,
     /// Present immediately to measure uncapped frame intervals.
     pub immediate: bool,
     /// Write a fixed-camera timing trace and exit after the sample window.
@@ -249,6 +251,7 @@ impl Default for StudioOptions {
         Self {
             hdr: false,
             ibl: true,
+            fog: false,
             immediate: false,
             benchmark: None,
         }

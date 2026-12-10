@@ -19,6 +19,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
     let mut args = args.into_iter();
     let mut hdr = None;
     let mut ibl = None;
+    let mut fog = None;
     let mut immediate = None;
     let mut trace = None;
     let mut completion = false;
@@ -58,6 +59,15 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
                     },
                 );
             }
+            Some("--fog") if fog.is_none() => {
+                fog = Some(
+                    match args.next().as_deref().and_then(|value| value.to_str()) {
+                        Some("on") => true,
+                        Some("off") => false,
+                        _ => return Err(io::Error::other("expected --fog off|on")),
+                    },
+                );
+            }
             Some("--present") if immediate.is_none() => {
                 immediate = Some(
                     match args.next().as_deref().and_then(|value| value.to_str()) {
@@ -92,6 +102,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
     }
     launch.options.hdr = hdr.unwrap_or(launch.options.hdr);
     launch.options.ibl = ibl.unwrap_or(launch.options.ibl);
+    launch.options.fog = fog.unwrap_or(launch.options.fog);
     launch.options.immediate = immediate.unwrap_or_default();
     launch.options.benchmark = trace.map(|trace| StudioBenchmark {
         trace,
@@ -200,4 +211,34 @@ fn studio_ibl_defaults_to_on_and_can_be_disabled_independently_of_hdr() {
     assert!(parse_options(&["--ibl", "auto"]).is_none());
     assert!(parse_options(&["--ibl"]).is_none());
     assert!(parse_options(&["--ibl", "on", "--ibl", "off"]).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn studio_fog_is_opt_in_and_independent_of_ibl_and_hdr() {
+    let parse_options = |args: &[&str]| parse(args.iter().map(OsString::from)).ok();
+    let default = parse_options(&[]).unwrap();
+    assert!(!default.options.fog);
+    assert!(default.options.ibl);
+    assert!(!default.options.hdr);
+
+    let on = parse_options(&[
+        "--open-scene",
+        "fog.scene.ron",
+        "--fog",
+        "on",
+        "--ibl",
+        "on",
+        "--hdr",
+        "off",
+    ])
+    .unwrap();
+    assert!(on.options.fog && on.options.ibl && !on.options.hdr);
+    assert_eq!(on.scene.as_deref(), Some("fog.scene.ron"));
+
+    let off = parse_options(&["--hdr", "on", "--ibl", "off", "--fog", "off"]).unwrap();
+    assert!(!off.options.fog && !off.options.ibl && off.options.hdr);
+    assert!(parse_options(&["--fog"]).is_none());
+    assert!(parse_options(&["--fog", "auto"]).is_none());
+    assert!(parse_options(&["--fog", "on", "--fog", "off"]).is_none());
 }
