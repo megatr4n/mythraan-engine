@@ -10,23 +10,17 @@ use mythraan_gpu::{
 
 pub(super) const LIGHT_BYTES: usize = 80;
 
-macro_rules! shadow_shader {
-    ($($extra:expr),*) => {
-        concat!(
-            include_str!("../../shaders/scene_shadow.wgsl"), "\n",
-            include_str!("../../shaders/scene_fog.wgsl"), "\n",
-            include_str!("../../shaders/scene_pbr.wgsl"), "\n",
-            $($extra),*
-        )
-    };
-}
-
-const SHADOW_SHADER: &str = shadow_shader!(include_str!("../../shaders/scene_pbr_ambient.wgsl"));
-const IBL_SHADER: &str = shadow_shader!(include_str!("../../shaders/scene_ibl.wgsl"));
-const VIEWPORT_SHADER: &str = shadow_shader!(
-    include_str!("../../shaders/scene_pbr_ambient.wgsl"),
+const SINGLE: &str = include_str!("../../shaders/scene_shadow_single.wgsl");
+const CASCADES: &str = include_str!("../../shaders/scene_shadow_cascades.wgsl");
+const AMBIENT: &str = include_str!("../../shaders/scene_pbr_ambient.wgsl");
+const IBL: &str = include_str!("../../shaders/scene_ibl.wgsl");
+const VIEWPORT: &str = include_str!("../../shaders/editor_viewport.wgsl");
+const SHADOW_COMMON: &str = concat!(
+    include_str!("../../shaders/scene_shadow.wgsl"),
     "\n",
-    include_str!("../../shaders/editor_viewport.wgsl")
+    include_str!("../../shaders/scene_fog.wgsl"),
+    "\n",
+    include_str!("../../shaders/scene_pbr.wgsl")
 );
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,9 +38,17 @@ pub(super) struct ShadowResources {
     pub empty: BindGroupHandle,
     pub writer: RenderPipelineHandle,
     pub reader: RenderPipelineHandle,
+    pub far: Option<FarShadow>,
     reader_desc: RenderPipelineDesc,
     pub viewport: Option<Viewport>,
     _ownership: ResourceScope,
+}
+
+pub(super) struct FarShadow {
+    pub resolution: u32,
+    pub map: DepthTextureHandle,
+    pub uniform: BufferHandle,
+    pub writer_group: BindGroupHandle,
 }
 
 pub(super) struct Viewport {
@@ -63,8 +65,10 @@ impl ShadowResources {
         scene: &SceneGpu,
         color: ColorFormat,
         resolution: u32,
+        far_resolution: Option<u32>,
     ) -> Result<Self, GpuError> {
-        if !gpu.shadow_capabilities()?.supports(resolution) {
+        let caps = gpu.shadow_capabilities()?;
+        if !caps.supports(resolution) || far_resolution.is_some_and(|size| !caps.supports(size)) {
             return Err(GpuError::Unsupported(
                 "requested directional shadow map resolution",
             ));
@@ -91,6 +95,12 @@ impl ShadowResources {
         ];
         if scene.environment.is_some() {
             entries.extend(EnvironmentGpu::layouts());
+        }
+        if far_resolution.is_some() {
+            entries.extend([
+                entry(8, BindingKind::Uniform),
+                entry(9, BindingKind::DepthTexture),
+            ]);
         }
         let layout = gpu.create_uncached_bind_group_layout(&entries).await?;
         ownership.track(ScopedResource::BindGroupLayout(layout.clone()));
@@ -124,16 +134,56 @@ impl ShadowResources {
         if let Some(environment) = &scene.environment {
             bindings.extend(environment.entries());
         }
+        let far = if let Some(size) = far_resolution {
+            let map = gpu.create_sampled_depth([size; 2], DepthFormat::Depth32Float)?;
+            ownership.track(ScopedResource::DepthTexture(map.clone()));
+            let uniform = gpu
+                .create_buffer(LIGHT_BYTES as u64, BufferKind::Uniform)
+                .await?;
+            ownership.track(ScopedResource::Buffer(uniform.clone()));
+            let writer_group = gpu
+                .create_bind_group(
+                    &light_layout,
+                    &[BindGroupEntry {
+                        binding: 1,
+                        resource: Binding::Buffer(&uniform),
+                    }],
+                )
+                .await?;
+            ownership.track(ScopedResource::BindGroup(writer_group.clone()));
+            Some(FarShadow {
+                resolution: size,
+                map,
+                uniform,
+                writer_group,
+            })
+        } else {
+            None
+        };
+        if let Some(far) = &far {
+            bindings.extend([
+                BindGroupEntry {
+                    binding: 8,
+                    resource: Binding::Buffer(&far.uniform),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: Binding::DepthTexture(&far.map),
+                },
+            ]);
+        }
         let reader_group = gpu.create_bind_group(&layout, &bindings).await?;
         ownership.track(ScopedResource::BindGroup(reader_group.clone()));
         let writer_group = gpu.create_bind_group(&light_layout, &[light]).await?;
         ownership.track(ScopedResource::BindGroup(writer_group.clone()));
+        let visibility = if far.is_some() { CASCADES } else { SINGLE };
+        let lighting = if scene.environment.is_some() {
+            IBL
+        } else {
+            AMBIENT
+        };
         let shader = gpu
-            .create_shader(if scene.environment.is_some() {
-                IBL_SHADER
-            } else {
-                SHADOW_SHADER
-            })
+            .create_shader(&format!("{SHADOW_COMMON}\n{visibility}\n{lighting}"))
             .await?;
         ownership.track(ScopedResource::Shader(shader.clone()));
         let vertices = opaque_vertex_layout();
@@ -173,6 +223,7 @@ impl ShadowResources {
             empty,
             writer,
             reader,
+            far,
             reader_desc,
             viewport: None,
             _ownership: ownership,
@@ -196,15 +247,15 @@ impl ShadowResources {
             };
         }
         let mut ownership = gpu.resource_scope()?;
-        let neutral_source = (palette == ViewportPalette::Neutral).then(|| {
-            format!(
-                "{VIEWPORT_SHADER}\n{}",
-                include_str!("../../shaders/editor_viewport_neutral.wgsl")
-            )
-        });
-        let shader = gpu
-            .create_shader(neutral_source.as_deref().unwrap_or(VIEWPORT_SHADER))
-            .await?;
+        let visibility = if self.far.is_some() { CASCADES } else { SINGLE };
+        let neutral_source = if palette == ViewportPalette::Neutral {
+            include_str!("../../shaders/editor_viewport_neutral.wgsl")
+        } else {
+            ""
+        };
+        let source =
+            format!("{SHADOW_COMMON}\n{visibility}\n{AMBIENT}\n{VIEWPORT}\n{neutral_source}");
+        let shader = gpu.create_shader(&source).await?;
         ownership.track(ScopedResource::Shader(shader.clone()));
         let descriptor = |fragment: &str| RenderPipelineDesc {
             shader: shader.clone(),

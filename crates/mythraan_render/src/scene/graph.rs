@@ -18,6 +18,8 @@ use super::{
     shadow_resources::ShadowResources,
 };
 
+pub(super) const SHADOW_PASSES: [&str; 2] = ["directional shadow", "far directional shadow"];
+
 pub(super) struct SceneGraph {
     pub(super) size: [u32; 2],
     pub(super) output: TextureUse,
@@ -94,17 +96,30 @@ impl SceneGraph {
         if shadow.is_some() && catalog.active.environment.is_some() {
             Self::add_environment(&mut graph, &mut operation);
         }
-        let writer = shadow.map(|s| Self::add_shadow(&mut graph, &mut operation, s.resolution));
+        let writers = [
+            shadow.map(|s| {
+                Self::add_shadow(&mut graph, &mut operation, s.resolution, SHADOW_PASSES[0])
+            }),
+            shadow.and_then(|s| s.far.as_ref()).map(|s| {
+                Self::add_shadow(&mut graph, &mut operation, s.resolution, SHADOW_PASSES[1])
+            }),
+        ];
         graph.add_pass(operation.clone());
-        if let Some(pass) = &writer {
+        for pass in writers.iter().flatten() {
             graph.add_pass(pass.clone());
         }
         if let Some(tone) = &tone {
             graph.add_pass(tone.clone());
             Self::validate_tone_source(&operation, tone).map_err(invalid)?;
         }
-        let plan = Self::compile_ordered(&graph, &operation, writer.as_ref(), tone.as_ref(), size)
-            .map_err(invalid)?;
+        let plan = Self::compile_ordered(
+            &graph,
+            &operation,
+            writers.each_ref().map(Option::as_ref),
+            tone.as_ref(),
+            size,
+        )
+        .map_err(invalid)?;
         let hdr = match catalog.active.hdr_display {
             Some(display) => Some(HdrTarget::new(gpu, size, display).await?),
             None => None,
@@ -164,9 +179,9 @@ impl SceneGraph {
         }
     }
 
-    fn add_shadow(graph: &mut Graph, main: &mut Pass, resolution: u32) -> Pass {
+    fn add_shadow(graph: &mut Graph, main: &mut Pass, resolution: u32, name: &'static str) -> Pass {
         let map = graph.texture(
-            "directional shadow",
+            name,
             Origin::Transient,
             TextureDesc {
                 extent: Extent::Fixed([resolution; 2]),
@@ -191,7 +206,7 @@ impl SceneGraph {
         main.reads
             .extend([light, Access::Texture(map, TextureUse::SAMPLED)]);
         Pass {
-            name: "directional shadow",
+            name,
             reads,
             writes: vec![Write {
                 access: Access::Texture(map, TextureUse::DEPTH),
@@ -208,23 +223,34 @@ impl SceneGraph {
         writer: Option<&Pass>,
         size: [u32; 2],
     ) -> Result<Plan, GraphError> {
-        Self::compile_ordered(graph, operation, writer, None, size)
+        Self::compile_ordered(graph, operation, [writer, None], None, size)
     }
 
     fn compile_ordered(
         graph: &Graph,
         operation: &Pass,
-        writer: Option<&Pass>,
+        writers: [Option<&Pass>; 2],
         tone: Option<&Pass>,
         size: [u32; 2],
     ) -> Result<Plan, GraphError> {
         let plan = graph.compile(size)?;
-        if let Some(writer) = writer {
-            Self::validate_shadow_accesses(operation, writer)?;
+        let bindings = writers.into_iter().flatten().count() * 2;
+        let start = operation
+            .reads
+            .len()
+            .checked_sub(bindings)
+            .ok_or(GraphError::InvalidOperation(operation.name))?;
+        for (writer, bindings) in writers
+            .into_iter()
+            .flatten()
+            .zip(operation.reads[start..].as_chunks::<2>().0)
+        {
+            Self::validate_shadow_accesses(operation, writer, bindings)?;
         }
         plan.validate_operations(
-            writer
+            writers
                 .into_iter()
+                .flatten()
                 .chain(std::iter::once(operation))
                 .chain(tone),
             operation.name,
@@ -241,13 +267,16 @@ impl SceneGraph {
         })
     }
 
-    fn validate_shadow_accesses(main: &Pass, writer: &Pass) -> Result<(), GraphError> {
+    fn validate_shadow_accesses(
+        main: &Pass,
+        writer: &Pass,
+        bindings: &[Access],
+    ) -> Result<(), GraphError> {
         let mismatch = || GraphError::InvalidOperation(writer.name);
         let [
-            ..,
             light @ Access::Buffer(_, BufferUse::UNIFORM),
             Access::Texture(map, TextureUse::SAMPLED),
-        ] = main.reads.as_slice()
+        ] = bindings
         else {
             return Err(mismatch());
         };
@@ -469,13 +498,19 @@ mod tests {
         )
         .unwrap();
         let mut tone = tone.unwrap();
-        let writer = SceneGraph::add_shadow(&mut graph, &mut scene, 1024);
+        let writer = SceneGraph::add_shadow(&mut graph, &mut scene, 1024, SHADOW_PASSES[0]);
         graph.add_pass(tone.clone());
         graph.add_pass(scene.clone());
         graph.add_pass(writer.clone());
         assert!(SceneGraph::validate_tone_source(&scene, &tone).is_ok());
-        let plan = SceneGraph::compile_ordered(&graph, &scene, Some(&writer), Some(&tone), [32; 2])
-            .unwrap();
+        let plan = SceneGraph::compile_ordered(
+            &graph,
+            &scene,
+            [Some(&writer), None],
+            Some(&tone),
+            [32; 2],
+        )
+        .unwrap();
         let source = plan.resource_at(tone.reads[0], 2).unwrap();
         assert!(matches!(source.desc, crate::graph::Desc::Texture(desc)
             if desc.format == Format::Color(ColorFormat::Rgba16Float) && desc.samples == 1));
@@ -496,7 +531,7 @@ mod tests {
                 false,
             )
             .unwrap();
-            let writer = SceneGraph::add_shadow(&mut graph, &mut main, size);
+            let writer = SceneGraph::add_shadow(&mut graph, &mut main, size, SHADOW_PASSES[0]);
             graph.add_pass(main.clone());
             graph.add_pass(writer.clone());
             let plan = SceneGraph::compile(&graph, &main, Some(&writer), [64, 64]).unwrap();
@@ -509,6 +544,38 @@ mod tests {
                     if d.dimensions([64, 64]) == [size; 2] && d.format == expected && d.samples == 1));
             }
         }
+    }
+
+    #[test]
+    fn cascade_graph_requires_both_exact_depth_writers_before_main() {
+        let (mut graph, mut main) = SceneGraph::declare(
+            [(96, 6)].into_iter(),
+            1,
+            &[],
+            336,
+            ColorFormat::Rgba8Srgb,
+            TextureUse::COPY_SRC,
+            false,
+        )
+        .unwrap();
+        let near = SceneGraph::add_shadow(&mut graph, &mut main, 1024, SHADOW_PASSES[0]);
+        let far = SceneGraph::add_shadow(&mut graph, &mut main, 2048, SHADOW_PASSES[1]);
+        graph.add_pass(main.clone());
+        graph.add_pass(near.clone());
+        graph.add_pass(far.clone());
+        let writers = [Some(&near), Some(&far)];
+        let compile =
+            |pass: &Pass| SceneGraph::compile_ordered(&graph, pass, writers, None, [64; 2]);
+        let plan = compile(&main).unwrap();
+        assert_ne!(near.writes[0].access, far.writes[0].access);
+        for (i, (writer, size)) in [(&near, 1024), (&far, 2048)].into_iter().enumerate() {
+            let source = plan.resource_at(writer.writes[0].access, i).unwrap();
+            assert!(matches!(source.desc, crate::graph::Desc::Texture(d)
+                if d.dimensions([64; 2]) == [size; 2] && d.samples == 1 && d.format == Format::Depth(DepthFormat::Depth32Float)));
+        }
+        let end = main.reads.len();
+        main.reads.swap(end - 1, end - 3);
+        assert!(SceneGraph::compile_ordered(&graph, &main, writers, None, [64; 2]).is_err());
     }
 
     #[test]
@@ -526,7 +593,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let writer = SceneGraph::add_shadow(&mut graph, &mut main, 1024);
+        let writer = SceneGraph::add_shadow(&mut graph, &mut main, 1024, SHADOW_PASSES[0]);
         assert!(
             writer
                 .reads
@@ -572,7 +639,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let mut writer = SceneGraph::add_shadow(&mut graph, &mut main, 2048);
+        let mut writer = SceneGraph::add_shadow(&mut graph, &mut main, 2048, SHADOW_PASSES[0]);
         writer.reads.pop();
         graph.add_pass(main.clone());
         graph.add_pass(writer.clone());

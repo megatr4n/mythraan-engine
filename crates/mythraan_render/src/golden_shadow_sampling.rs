@@ -12,7 +12,7 @@ async fn visibility_samples() -> Result<Vec<u8>, Box<dyn Error>> {
     let mut gpu = Gpu::open_headless().await?;
     let map = gpu.create_sampled_depth([16; 2], DepthFormat::Depth32Float)?;
     let sampler = gpu.create_shadow_sampler().await?;
-    let frame = gpu.create_buffer(176, BufferKind::Uniform).await?;
+    let frame = gpu.create_buffer(192, BufferKind::Uniform).await?;
     let light = gpu.create_buffer(80, BufferKind::Uniform).await?;
     let layout = |binding, kind| BindingLayout {
         binding,
@@ -51,8 +51,13 @@ async fn visibility_samples() -> Result<Vec<u8>, Box<dyn Error>> {
     let shader = gpu
         .create_shader(concat!(
             include_str!("../shaders/scene_shadow.wgsl"),
+            include_str!("../shaders/scene_shadow_single.wgsl"),
             "\n",
             include_str!("../shaders/scene_pbr.wgsl"),
+            include_str!("../shaders/scene_pbr_ambient.wgsl"),
+            "\n",
+            include_str!("../shaders/scene_fog.wgsl"),
+            "\n",
             r"
         @vertex fn sample_vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
             let corners = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
@@ -113,7 +118,7 @@ async fn visibility_samples() -> Result<Vec<u8>, Box<dyn Error>> {
         material: empty.clone(),
         instances: 0..1,
     }];
-    let mut frame_bytes = [0; 160];
+    let mut frame_bytes = [0; 192];
     let light_bytes: Vec<_> = Mat4::IDENTITY
         .to_cols_array()
         .into_iter()
@@ -128,7 +133,7 @@ async fn visibility_samples() -> Result<Vec<u8>, Box<dyn Error>> {
     {
         *bytes = v.to_le_bytes();
     }
-    gpu.grow_frame_uploads(240).await?;
+    gpu.grow_frame_uploads(272).await?;
     let image = gpu
         .capture_scene_passes_rgba8_on_submit(
             &target,
@@ -173,7 +178,8 @@ async fn visibility_samples() -> Result<Vec<u8>, Box<dyn Error>> {
 #[test]
 #[ignore = "requires a native Metal adapter"]
 fn pcf_treats_taps_on_the_upper_boundary_as_outside() -> Result<(), Box<dyn Error>> {
-    let pixels = block_on(visibility_samples())?;
+    let pixels =
+        block_on(visibility_samples()).map_err(|error| io::Error::other(error.to_string()))?;
     let code = |x: usize| pixels[x * 4];
     // sRGB codes for 1/3, 5/9 and zero visibility.
     for (x, expected) in [(0, 156), (1, 156), (3, 197), (4, 0)] {
@@ -189,7 +195,8 @@ fn pcf_treats_taps_on_the_upper_boundary_as_outside() -> Result<(), Box<dyn Erro
 #[test]
 #[ignore = "requires a native Metal adapter"]
 fn receiver_strictly_outside_shadow_volume_is_fully_lit() -> Result<(), Box<dyn Error>> {
-    let pixels = block_on(visibility_samples())?;
+    let pixels =
+        block_on(visibility_samples()).map_err(|error| io::Error::other(error.to_string()))?;
     // The fullscreen depth writer occludes z = 0.75 at the centre. The
     // analytic receivers outside XY and outside far depth must stay lit.
     assert_eq!((pixels[2 * 4], pixels[4 * 4], pixels[5 * 4]), (255, 0, 255));

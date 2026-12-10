@@ -64,25 +64,22 @@ fn caster(@location(0) position: vec3f, @builtin(instance_index) instance: u32) 
     return shadow.light_vp * objects[instance].model * vec4f(position, 1.0);
 }
 
-fn visibility(position: vec3f, normal: vec3f, incidence: f32) -> f32 {
-    if incidence <= 0.0 || -(frame.view * vec4f(position, 1.0)).z > shadow.parameters.w {
-        return 1.0;
-    }
-    let receiver = position + normal * (shadow.parameters.y * shadow.parameters.z * (1.0 - incidence));
-    let projected = shadow.light_vp * vec4f(receiver, 1.0);
+fn shadow_sample(position: vec3f, normal: vec3f, incidence: f32, projection: ShadowUniform, map: texture_depth_2d) -> f32 {
+    let receiver = position + normal * (projection.parameters.y * projection.parameters.z * (1.0 - incidence));
+    let projected = projection.light_vp * vec4f(receiver, 1.0);
     let uv = projected.xy * vec2f(0.5, -0.5) + 0.5;
     if any(uv < vec2f(0)) || any(uv > vec2f(1)) || projected.z < 0.0 || projected.z > 1.0 {
         return 1.0;
     }
-    if shadow.parameters.x == 0.0 {
-        return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, projected.z);
+    if projection.parameters.x == 0.0 {
+        return textureSampleCompareLevel(map, shadow_sampler, uv, projected.z);
     }
     var sum = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
-            let tap = uv + vec2f(f32(x), f32(y)) * shadow.parameters.x;
+            let tap = uv + vec2f(f32(x), f32(y)) * projection.parameters.x;
             if all(tap >= vec2f(0)) && all(tap < vec2f(1)) {
-                sum += textureSampleCompareLevel(shadow_map, shadow_sampler, tap, projected.z);
+                sum += textureSampleCompareLevel(map, shadow_sampler, tap, projected.z);
             } else {
                 sum += 1.0;
             }
