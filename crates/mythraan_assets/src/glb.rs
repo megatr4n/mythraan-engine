@@ -19,8 +19,9 @@ use budget::MeshBudget;
 use document::{ShapeCheck, parse_document};
 pub use external::{GltfLoadError, load_static_model_gltf};
 pub use materials::{
-    BaseColorTexture, GltfMaterialError, StaticMaterialModel, StaticMaterialPart,
-    load_static_material_model_gltf,
+    BaseColorTexture, GltfMaterialError, MetallicRoughness, MetallicRoughnessTexture,
+    StaticMaterialModel, StaticMaterialPart, StaticPbrModel, StaticPbrPart,
+    load_static_material_model_gltf, load_static_pbr_model_gltf,
 };
 pub use model::{StaticModel, StaticPart, decode_static_model_glb};
 use node::NodeTransform;

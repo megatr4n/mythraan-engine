@@ -43,6 +43,14 @@ impl DecodedTexture {
     pub fn rgba8(&self) -> &[u8] {
         &self.rgba8
     }
+
+    pub(crate) fn copy_with_role(&self, role: TextureRole) -> Self {
+        Self {
+            extent: self.extent,
+            role,
+            rgba8: self.rgba8.clone(),
+        }
+    }
 }
 
 /// A source texture could not be decoded within the import limits.

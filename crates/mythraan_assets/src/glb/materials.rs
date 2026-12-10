@@ -9,7 +9,7 @@ use mythraan_math::aabb::Aabb;
 use thiserror::Error;
 
 use crate::{
-    DecodedTexture, TextureLoadError, TextureRole,
+    DecodedTexture, TextureDecodeError, TextureLoadError, TextureRole,
     texture::{decode_texture_with_budget, texture_format},
 };
 
@@ -49,7 +49,45 @@ pub struct BaseColorTexture {
     pub sampler: TextureSampler,
 }
 
-/// A mounted glTF model or one of its base color materials failed import.
+/// Baked static glTF geometry and its opaque metallic-roughness materials.
+#[derive(Debug, PartialEq)]
+pub struct StaticPbrModel {
+    /// Parts in the same scene order as the geometry-only importer.
+    pub parts: Vec<StaticPbrPart>,
+    /// Bounds enclosing all baked parts.
+    pub bounds: Aabb,
+}
+
+/// One baked primitive with both its base color and surface response.
+#[derive(Debug, PartialEq)]
+pub struct StaticPbrPart {
+    /// Baked geometry and base color data.
+    pub base: StaticMaterialPart,
+    /// Authored factors and optional packed data texture.
+    pub surface: MetallicRoughness,
+}
+
+/// Linear multipliers and optional packed texture for one opaque material.
+#[derive(Debug, PartialEq)]
+pub struct MetallicRoughness {
+    /// Multiplier for the blue channel of the packed texture.
+    pub metallic: f32,
+    /// Multiplier for the green channel of the packed texture.
+    pub roughness: f32,
+    /// When absent, both channels sample as one.
+    pub texture: Option<MetallicRoughnessTexture>,
+}
+
+/// Shared linear data and the sampler for its material reference.
+#[derive(Debug, PartialEq)]
+pub struct MetallicRoughnessTexture {
+    /// Linear RGBA8 pixels with roughness in G and metalness in B.
+    pub pixels: Arc<DecodedTexture>,
+    /// Filtering and wrapping for the packed map.
+    pub sampler: TextureSampler,
+}
+
+/// A mounted glTF model or one of its opaque materials failed import.
 #[derive(Debug, Error)]
 pub enum GltfMaterialError {
     /// The document, buffers, or geometry failed to load.
@@ -96,6 +134,59 @@ pub fn load_static_material_model_gltf(
     mount: &DirVfs,
     path: &str,
 ) -> Result<StaticMaterialModel, GltfMaterialError> {
+    let (parts, bounds) = load_parts(mount, path, |_, _, _, base| Ok(base))?;
+    Ok(StaticMaterialModel { parts, bounds })
+}
+
+/// Loads opaque metallic-roughness materials with the mounted base color limits.
+///
+/// Color and data maps interpret the image bytes in sRGB and linear space.
+/// Both maps share the per-model encoded and decoded byte budgets.
+///
+/// # Errors
+/// Returns a model, material, or image error if either texture or a factor is
+/// invalid, unsupported, or over budget.
+pub fn load_static_pbr_model_gltf(
+    mount: &DirVfs,
+    path: &str,
+) -> Result<StaticPbrModel, GltfMaterialError> {
+    let (parts, bounds) = load_parts(mount, path, |images, primitive, material, base| {
+        let (metallic, roughness, info) =
+            pbr_surface(material).map_err(|reason| part_error(path, &base.primitive, reason))?;
+        let texture = images
+            .resolve_texture(
+                primitive,
+                info,
+                "metallic-roughness texture requires TEXCOORD_0",
+            )
+            .map_err(|reason| part_error(path, &base.primitive, reason))?
+            .map(|texture| {
+                let (pixels, sampler) = images.load_texture(texture, TextureRole::Linear)?;
+                Ok::<_, GltfMaterialError>(MetallicRoughnessTexture { pixels, sampler })
+            })
+            .transpose()?;
+        Ok(StaticPbrPart {
+            base,
+            surface: MetallicRoughness {
+                metallic,
+                roughness,
+                texture,
+            },
+        })
+    })?;
+    Ok(StaticPbrModel { parts, bounds })
+}
+
+fn load_parts<T>(
+    mount: &DirVfs,
+    path: &str,
+    mut finish: impl FnMut(
+        &mut ImageCache<'_>,
+        &json::mesh::Primitive,
+        Option<&json::material::PbrMetallicRoughness>,
+        StaticMaterialPart,
+    ) -> Result<T, GltfMaterialError>,
+) -> Result<(Vec<T>, Aabb), GltfMaterialError> {
     let source = read_gltf_source(mount, path)?;
     let model = source.bake(path)?;
     let root = source.document.as_json();
@@ -111,35 +202,62 @@ pub fn load_static_material_model_gltf(
         .parts
         .into_iter()
         .map(|primitive| {
-            let (base_color_factor, texture) = base_color(root, &primitive)
-                .map_err(|reason| part_error(path, &primitive, reason))?;
-            let base_color_texture = texture
-                .map(|texture| images.load_texture(texture))
+            let invalid = |reason| part_error(path, &primitive, reason);
+            let (source_primitive, material) =
+                source_material(root, &primitive).map_err(invalid)?;
+            let base_color_factor = material.map_or([1.0; 4], |value| value.base_color_factor.0);
+            if !base_color_factor
+                .iter()
+                .all(|value| (0.0..=1.0).contains(value))
+            {
+                return Err(invalid(
+                    "base color factor must contain four values in [0, 1]",
+                ));
+            }
+            let base_color_texture = images
+                .resolve_texture(
+                    source_primitive,
+                    material.and_then(|value| value.base_color_texture.as_ref()),
+                    "base color texture requires TEXCOORD_0",
+                )
+                .map_err(invalid)?
+                .map(|texture| {
+                    let (pixels, sampler) = images.load_texture(texture, TextureRole::Srgb)?;
+                    Ok::<_, GltfMaterialError>(BaseColorTexture { pixels, sampler })
+                })
                 .transpose()?;
-            Ok(StaticMaterialPart {
-                primitive,
-                base_color_factor,
-                base_color_texture,
-            })
+            finish(
+                &mut images,
+                source_primitive,
+                material,
+                StaticMaterialPart {
+                    primitive,
+                    base_color_factor,
+                    base_color_texture,
+                },
+            )
         })
         .collect::<Result<Vec<_>, GltfMaterialError>>()?;
-    Ok(StaticMaterialModel {
-        parts,
-        bounds: model.bounds,
-    })
+    Ok((parts, model.bounds))
 }
 
-fn base_color<'a>(
+fn source_material<'a>(
     root: &'a json::Root,
     part: &StaticPart,
-) -> Result<([f32; 4], Option<&'a json::Texture>), &'static str> {
+) -> Result<
+    (
+        &'a json::mesh::Primitive,
+        Option<&'a json::material::PbrMetallicRoughness>,
+    ),
+    &'static str,
+> {
     let primitive = root
         .meshes
         .get(part.mesh_index)
         .and_then(|mesh| mesh.primitives.get(part.primitive_index))
         .ok_or("missing source primitive")?;
     let Some(index) = primitive.material else {
-        return Ok(([1.0; 4], None));
+        return Ok((primitive, None));
     };
     let material = root
         .materials
@@ -148,28 +266,28 @@ fn base_color<'a>(
     if material.alpha_mode != Checked::Valid(AlphaMode::Opaque) {
         return Err("only opaque materials are supported");
     }
-    let base = &material.pbr_metallic_roughness;
-    let factor = base.base_color_factor.0;
-    if !factor.iter().all(|value| (0.0..=1.0).contains(value)) {
-        return Err("base color factor must contain four values in [0, 1]");
+    Ok((primitive, Some(&material.pbr_metallic_roughness)))
+}
+
+fn pbr_surface(
+    material: Option<&json::material::PbrMetallicRoughness>,
+) -> Result<(f32, f32, Option<&json::texture::Info>), &'static str> {
+    let Some(material) = material else {
+        return Ok((1.0, 1.0, None));
+    };
+    let metallic = material.metallic_factor.0;
+    let roughness = material.roughness_factor.0;
+    if !(0.0..=1.0).contains(&metallic) {
+        return Err("metallic factor must be in [0, 1]");
     }
-    let texture = base
-        .base_color_texture
-        .as_ref()
-        .map(|info| {
-            if info.tex_coord != 0
-                || !primitive
-                    .attributes
-                    .contains_key(&Checked::Valid(Semantic::TexCoords(0)))
-            {
-                return Err("base color texture requires TEXCOORD_0");
-            }
-            root.textures
-                .get(info.index.value())
-                .ok_or("missing texture")
-        })
-        .transpose()?;
-    Ok((factor, texture))
+    if !(0.0..=1.0).contains(&roughness) {
+        return Err("roughness factor must be in [0, 1]");
+    }
+    Ok((
+        metallic,
+        roughness,
+        material.metallic_roughness_texture.as_ref(),
+    ))
 }
 
 fn part_error(path: &str, part: &StaticPart, reason: &'static str) -> GltfMaterialError {
@@ -187,26 +305,71 @@ struct ImageCache<'a> {
     source: &'a GltfSource,
     external_bytes_left: usize,
     rgba8_bytes_left: usize,
-    decoded: BTreeMap<usize, Arc<DecodedTexture>>,
+    decoded: BTreeMap<(usize, bool), (Arc<DecodedTexture>, String)>,
 }
 
-impl ImageCache<'_> {
+impl<'a> ImageCache<'a> {
+    fn resolve_texture(
+        &self,
+        primitive: &json::mesh::Primitive,
+        info: Option<&json::texture::Info>,
+        uv_error: &'static str,
+    ) -> Result<Option<&'a json::Texture>, &'static str> {
+        info.map(|info| {
+            if info.tex_coord != 0
+                || !primitive
+                    .attributes
+                    .contains_key(&Checked::Valid(Semantic::TexCoords(0)))
+            {
+                return Err(uv_error);
+            }
+            self.source
+                .document
+                .as_json()
+                .textures
+                .get(info.index.value())
+                .ok_or("missing texture")
+        })
+        .transpose()
+    }
+
     fn load_texture(
         &mut self,
         texture: &json::Texture,
-    ) -> Result<BaseColorTexture, GltfMaterialError> {
+        role: TextureRole,
+    ) -> Result<(Arc<DecodedTexture>, TextureSampler), GltfMaterialError> {
         let root = self.source.document.as_json();
         let sampler = texture
             .sampler
             .and_then(|index| root.samplers.get(index.value()))
             .map_or_else(TextureSampler::default, TextureSampler::from_gltf);
-        let pixels = self.load_image(texture.source.value())?;
-        Ok(BaseColorTexture { pixels, sampler })
+        Ok((self.load_image(texture.source.value(), role)?, sampler))
     }
 
-    fn load_image(&mut self, index: usize) -> Result<Arc<DecodedTexture>, GltfMaterialError> {
-        if let Some(texture) = self.decoded.get(&index) {
+    fn load_image(
+        &mut self,
+        index: usize,
+        role: TextureRole,
+    ) -> Result<Arc<DecodedTexture>, GltfMaterialError> {
+        let linear = role == TextureRole::Linear;
+        let key = (index, linear);
+        if let Some((texture, _)) = self.decoded.get(&key) {
             return Ok(Arc::clone(texture));
+        }
+        if let Some((texture, location)) = self.decoded.get(&(index, !linear)) {
+            let bytes = texture.rgba8().len();
+            if bytes > self.rgba8_bytes_left {
+                return Err(TextureLoadError::Decode {
+                    path: location.clone(),
+                    source: TextureDecodeError::ImageLimit,
+                }
+                .into());
+            }
+            let texture = Arc::new(texture.copy_with_role(role));
+            self.rgba8_bytes_left -= bytes;
+            self.decoded
+                .insert(key, (Arc::clone(&texture), location.clone()));
+            return Ok(texture);
         }
         let invalid = |reason| GltfMaterialError::ImageSource {
             path: self.manifest.into(),
@@ -258,14 +421,16 @@ impl ImageCache<'_> {
                 "image MIME type does not match encoded PNG or JPEG data",
             ));
         }
-        let texture = decode_texture_with_budget(&bytes, TextureRole::Srgb, self.rgba8_bytes_left)
-            .map_err(|source| TextureLoadError::Decode {
-                path: location,
-                source,
+        let texture =
+            decode_texture_with_budget(&bytes, role, self.rgba8_bytes_left).map_err(|source| {
+                TextureLoadError::Decode {
+                    path: location.clone(),
+                    source,
+                }
             })?;
         self.rgba8_bytes_left -= texture.rgba8().len();
         let texture = Arc::new(texture);
-        self.decoded.insert(index, Arc::clone(&texture));
+        self.decoded.insert(key, (Arc::clone(&texture), location));
         Ok(texture)
     }
 }

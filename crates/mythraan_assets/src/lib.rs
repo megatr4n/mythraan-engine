@@ -9,10 +9,11 @@ mod source;
 mod texture;
 
 pub use glb::{
-    BaseColorTexture, GlbError, GltfLoadError, GltfMaterialError, StaticMaterialModel,
-    StaticMaterialPart, StaticMesh, StaticModel, StaticPart, StaticVertex, TextureFilter,
-    TextureSampler, TextureWrap, decode_static_glb, decode_static_model_glb,
-    load_static_material_model_gltf, load_static_model_gltf,
+    BaseColorTexture, GlbError, GltfLoadError, GltfMaterialError, MetallicRoughness,
+    MetallicRoughnessTexture, StaticMaterialModel, StaticMaterialPart, StaticMesh, StaticModel,
+    StaticPart, StaticPbrModel, StaticPbrPart, StaticVertex, TextureFilter, TextureSampler,
+    TextureWrap, decode_static_glb, decode_static_model_glb, load_static_material_model_gltf,
+    load_static_model_gltf, load_static_pbr_model_gltf,
 };
 pub use metadata::{AssetImport, AssetMetadata, AssetMetadataError};
 pub use metadata_source::{
