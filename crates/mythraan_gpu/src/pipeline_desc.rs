@@ -19,6 +19,8 @@ pub enum ColorFormat {
     Bgra8,
     /// sRGB BGRA with eight bits per channel.
     Bgra8Srgb,
+    /// Linear RGBA with 16-bit floating-point channels.
+    Rgba16Float,
 }
 
 /// Format of a floating-point vertex attribute.

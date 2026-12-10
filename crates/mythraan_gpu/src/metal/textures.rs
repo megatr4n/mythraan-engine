@@ -30,6 +30,7 @@ impl ColorFormat {
             Self::Rgba8Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
             Self::Bgra8 => wgpu::TextureFormat::Bgra8Unorm,
             Self::Bgra8Srgb => wgpu::TextureFormat::Bgra8UnormSrgb,
+            Self::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
         }
     }
 }
@@ -106,6 +107,21 @@ impl ColorSamplerDesc {
 }
 
 impl Gpu {
+    /// Creates the single-sample linear attachment used by HDR scene rendering.
+    ///
+    /// # Errors
+    /// Returns an error if the device cannot render to and sample the format
+    /// or the extent exceeds its texture limits.
+    pub async fn create_hdr_color(&mut self, size: [u32; 2]) -> Result<TextureHandle, GpuError> {
+        self.create_color_texture(
+            size,
+            ColorFormat::Rgba16Float,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            1,
+        )
+        .await
+    }
+
     /// Creates a single-mip, two-dimensional color texture.
     pub async fn create_texture(
         &mut self,

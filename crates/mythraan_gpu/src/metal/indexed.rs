@@ -175,6 +175,36 @@ mod tests {
 
     #[test]
     #[ignore = "requires a native Metal adapter"]
+    fn hdr_color_attachment_can_be_bound_for_sampling() -> Result<(), GpuError> {
+        use crate::{BindGroupEntry, Binding, BindingKind, BindingLayout, Visibility};
+
+        block_on(async {
+            let mut gpu = Gpu::open_headless().await?;
+            let color = gpu.create_hdr_color([16, 8]).await?;
+            let view = gpu.color_attachment(&color)?;
+            assert_eq!(view.texture().format(), wgpu::TextureFormat::Rgba16Float);
+            assert_eq!(view.texture().sample_count(), 1);
+            let layout = gpu
+                .create_bind_group_layout(&[BindingLayout {
+                    binding: 0,
+                    kind: BindingKind::Texture,
+                    visibility: Visibility::Graphics,
+                }])
+                .await?;
+            gpu.create_bind_group(
+                &layout,
+                &[BindGroupEntry {
+                    binding: 0,
+                    resource: Binding::Texture(&color),
+                }],
+            )
+            .await?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires a native Metal adapter"]
     fn secondary_color_view_is_cached_with_the_texture_generation() -> Result<(), GpuError> {
         block_on(async {
             let mut gpu = Gpu::open_headless().await?;
