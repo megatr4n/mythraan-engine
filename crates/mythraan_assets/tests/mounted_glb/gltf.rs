@@ -4,6 +4,8 @@ use mythraan_assets::{GltfLoadError, decode_static_model_glb, load_static_model_
 use mythraan_core::vfs::DirVfs;
 use std::{fs, io};
 
+#[path = "gltf/identity.rs"]
+mod identity;
 #[path = "gltf/materials.rs"]
 mod materials;
 

@@ -10,6 +10,8 @@ const FORMAT_VERSION: u32 = 1;
 pub enum AssetImport {
     /// Imports the selected GLB scene as static geometry.
     StaticGlb,
+    /// Imports a static glTF scene with opaque base color materials.
+    StaticGltf,
 }
 
 /// Stable identity and import settings for one source asset.
