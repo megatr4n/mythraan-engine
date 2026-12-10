@@ -1,9 +1,10 @@
-use mythraan_assets::BaseColorTexture;
+use mythraan_assets::{BaseColorTexture, MetallicRoughness};
 use mythraan_gpu::{Gpu, GpuError};
 
 use super::SceneRenderer;
 use crate::scene::{
     Material, MaterialRef, Mesh, MeshRef,
+    components::SceneMaterial,
     gpu_data::{GpuMesh, MaterialUploads},
     graph::{GraphCatalog, SceneGraph},
 };
@@ -20,6 +21,32 @@ pub struct ModelPart {
     pub material: Material,
     /// Optional decoded sRGB base color image and sampler settings.
     pub base_color_texture: Option<BaseColorTexture>,
+}
+
+/// One decoded opaque model part using glTF metallic-roughness lighting.
+pub struct PbrModelPart {
+    /// Mesh and base color, with the same layout as legacy opaque parts.
+    pub base: ModelPart,
+    /// Surface factors and optional linear G/B map.
+    pub surface: MetallicRoughness,
+}
+
+struct UploadPart {
+    mesh: Mesh,
+    material: SceneMaterial,
+}
+
+impl UploadPart {
+    fn new(base: ModelPart, surface: Option<MetallicRoughness>) -> Self {
+        Self {
+            mesh: base.mesh,
+            material: SceneMaterial {
+                color: base.material,
+                texture: base.base_color_texture,
+                surface,
+            },
+        }
+    }
 }
 
 /// Where registration failed. Part numbers start at one in source order.
@@ -64,6 +91,38 @@ impl SceneRenderer {
         &mut self,
         gpu: &mut Gpu,
         parts: Vec<ModelPart>,
+        check: impl FnMut(ModelUploadStage) -> Result<(), GpuError>,
+    ) -> Result<Vec<(MeshRef, MaterialRef)>, ModelUploadError> {
+        let parts = parts
+            .into_iter()
+            .map(|part| UploadPart::new(part, None))
+            .collect();
+        self.register_batch(gpu, parts, check).await
+    }
+
+    /// Registers opaque metallic-roughness parts in one atomic batch.
+    ///
+    /// Returns references in source order under the same limits as
+    /// `register_model`. Both texture roles share the image byte budget.
+    ///
+    /// # Errors
+    /// Returns the failed stage and its cause while preserving the active scene.
+    pub async fn register_pbr_model(
+        &mut self,
+        gpu: &mut Gpu,
+        parts: Vec<PbrModelPart>,
+    ) -> Result<Vec<(MeshRef, MaterialRef)>, ModelUploadError> {
+        let parts = parts
+            .into_iter()
+            .map(|part| UploadPart::new(part.base, Some(part.surface)))
+            .collect();
+        self.register_batch(gpu, parts, |_| Ok(())).await
+    }
+
+    async fn register_batch(
+        &mut self,
+        gpu: &mut Gpu,
+        parts: Vec<UploadPart>,
         mut check: impl FnMut(ModelUploadStage) -> Result<(), GpuError>,
     ) -> Result<Vec<(MeshRef, MaterialRef)>, ModelUploadError> {
         let device_error = |error| (ModelUploadStage::Model, error);
@@ -71,7 +130,7 @@ impl SceneRenderer {
             .map_err(device_error)?;
         limits::validate(&parts)?;
         let mut ownership = gpu.resource_scope().map_err(device_error)?;
-        let mut uploads = MaterialUploads::default();
+        let mut uploads = MaterialUploads::new(self.gpu_data.surface_fallback.clone());
         let mut meshes = Vec::with_capacity(parts.len());
         let mut groups = Vec::with_capacity(parts.len());
         for (index, part) in parts.iter().enumerate() {
@@ -86,7 +145,6 @@ impl SceneRenderer {
                     &mut ownership,
                     &self.gpu_data.material_layout,
                     &part.material,
-                    part.base_color_texture.as_ref(),
                 )
                 .await
                 .map_err(material_error)?;
@@ -126,12 +184,7 @@ impl SceneRenderer {
         let mut references = Vec::with_capacity(parts.len());
         for ((part, mesh), group) in parts.into_iter().zip(meshes).zip(groups) {
             let mesh_ref = self.resources.insert_mesh(part.mesh);
-            let material_ref = match part.base_color_texture {
-                Some(texture) => self
-                    .resources
-                    .insert_textured_material(part.material, texture),
-                None => self.resources.insert_material(part.material),
-            };
+            let material_ref = self.resources.insert_model_material(part.material);
             set_slot(&mut self.gpu_data.meshes, mesh_ref.slot(), mesh);
             set_slot(&mut self.gpu_data.materials, material_ref.slot(), group);
             references.push((mesh_ref, material_ref));

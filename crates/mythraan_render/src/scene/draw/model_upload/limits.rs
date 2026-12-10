@@ -1,16 +1,16 @@
 use std::{collections::HashSet, sync::Arc};
 
-use mythraan_assets::TextureRole;
+use mythraan_assets::{DecodedTexture, TextureRole};
 use mythraan_gpu::GpuError;
 
-use super::{ModelPart, ModelUploadError, ModelUploadStage};
+use super::{ModelUploadError, ModelUploadStage, UploadPart};
 use crate::scene::gpu_data::GpuMesh;
 
 const MAX_PARTS: usize = 128;
 const MAX_AXIS: u32 = 4096;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
-pub(super) fn validate(parts: &[ModelPart]) -> Result<(), ModelUploadError> {
+pub(super) fn validate(parts: &[UploadPart]) -> Result<(), ModelUploadError> {
     check_part_count(parts.len()).map_err(|error| (ModelUploadStage::Model, error))?;
     let mut budget = Budget::default();
     for (index, part) in parts.iter().enumerate() {
@@ -19,18 +19,34 @@ pub(super) fn validate(parts: &[ModelPart]) -> Result<(), ModelUploadError> {
         budget
             .mesh(part.mesh.vertices.len(), part.mesh.indices.len())
             .map_err(mesh_error)?;
-        if let Some(image) = &part.base_color_texture {
-            let material_error = |error| (ModelUploadStage::Material(index + 1), error);
-            if image.pixels.role() != TextureRole::Srgb {
-                return Err(material_error(GpuError::InvalidDescriptor(
+        let material_error = |error| (ModelUploadStage::Material(index + 1), error);
+        if let Some(image) = &part.material.texture {
+            budget
+                .check_image(
+                    &image.pixels,
+                    TextureRole::Srgb,
                     "base color image must be sRGB",
+                )
+                .map_err(material_error)?;
+        }
+        if let Some(surface) = &part.material.surface {
+            if ![surface.metallic, surface.roughness]
+                .into_iter()
+                .all(|value| (0.0..=1.0).contains(&value))
+            {
+                return Err(material_error(GpuError::InvalidDescriptor(
+                    "surface factors must be in [0, 1]",
                 )));
             }
-            let bytes = image.pixels.rgba8().len();
-            check_image_size(image.pixels.extent(), bytes).map_err(material_error)?;
-            budget
-                .image(Arc::as_ptr(&image.pixels).addr(), bytes)
-                .map_err(material_error)?;
+            if let Some(image) = &surface.texture {
+                budget
+                    .check_image(
+                        &image.pixels,
+                        TextureRole::Linear,
+                        "metallic-roughness image must be linear",
+                    )
+                    .map_err(material_error)?;
+            }
         }
     }
     Ok(())
@@ -67,6 +83,20 @@ struct Budget {
 }
 
 impl Budget {
+    fn check_image(
+        &mut self,
+        image: &Arc<DecodedTexture>,
+        role: TextureRole,
+        reason: &'static str,
+    ) -> Result<(), GpuError> {
+        if image.role() != role {
+            return Err(GpuError::InvalidDescriptor(reason));
+        }
+        let bytes = image.rgba8().len();
+        check_image_size(image.extent(), bytes)?;
+        self.image(Arc::as_ptr(image).addr(), bytes)
+    }
+
     fn mesh(&mut self, vertices: usize, indices: usize) -> Result<(), GpuError> {
         let bytes = indices
             .checked_next_multiple_of(4)
@@ -102,6 +132,7 @@ fn add_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::ModelPart;
     use crate::scene::{Material, Mesh, material_tests::base_color_texture};
 
     #[test]
@@ -142,14 +173,19 @@ mod tests {
 
     #[test]
     fn model_upload_limits_report_the_part_and_kind_of_descriptor_error() {
-        let make_part = || ModelPart {
-            mesh: Mesh::unit_cube(),
-            material: Material { base: [1.0; 4] },
-            base_color_texture: Some(base_color_texture(TextureRole::Srgb)),
+        let make_part = || {
+            UploadPart::new(
+                ModelPart {
+                    mesh: Mesh::unit_cube(),
+                    material: Material { base: [1.0; 4] },
+                    base_color_texture: Some(base_color_texture(TextureRole::Srgb)),
+                },
+                None,
+            )
         };
         let mut parts = [make_part(), make_part()];
         assert!(validate(&parts).is_ok());
-        parts[1].base_color_texture = Some(base_color_texture(TextureRole::Linear));
+        parts[1].material.texture = Some(base_color_texture(TextureRole::Linear));
         assert!(matches!(
             validate(&parts),
             Err((

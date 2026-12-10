@@ -7,11 +7,17 @@ use mythraan_gpu::{
 
 pub(super) const LIGHT_BYTES: usize = 80;
 
-const VIEWPORT_SHADER: &str = concat!(
-    include_str!("../../shaders/scene_shadow.wgsl"),
-    "\n",
-    include_str!("../../shaders/editor_viewport.wgsl"),
-);
+macro_rules! shadow_shader {
+    ($($extra:expr),*) => {
+        concat!(
+            include_str!("../../shaders/scene_shadow.wgsl"), "\n",
+            include_str!("../../shaders/scene_pbr.wgsl"), "\n",
+            $($extra),*
+        )
+    };
+}
+
+const VIEWPORT_SHADER: &str = shadow_shader!(include_str!("../../shaders/editor_viewport.wgsl"));
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ViewportPalette {
@@ -111,9 +117,7 @@ impl ShadowResources {
         ownership.track(ScopedResource::BindGroup(reader_group.clone()));
         let writer_group = gpu.create_bind_group(&light_layout, &[light]).await?;
         ownership.track(ScopedResource::BindGroup(writer_group.clone()));
-        let shader = gpu
-            .create_shader(include_str!("../../shaders/scene_shadow.wgsl"))
-            .await?;
+        let shader = gpu.create_shader(shadow_shader!()).await?;
         ownership.track(ScopedResource::Shader(shader.clone()));
         let vertices = opaque_vertex_layout();
         let writer = gpu

@@ -12,7 +12,7 @@ async fn visibility_samples() -> Result<Vec<u8>, Box<dyn Error>> {
     let mut gpu = Gpu::open_headless().await?;
     let map = gpu.create_sampled_depth([16; 2], DepthFormat::Depth32Float)?;
     let sampler = gpu.create_shadow_sampler().await?;
-    let frame = gpu.create_buffer(160, BufferKind::Uniform).await?;
+    let frame = gpu.create_buffer(176, BufferKind::Uniform).await?;
     let light = gpu.create_buffer(80, BufferKind::Uniform).await?;
     let layout = |binding, kind| BindingLayout {
         binding,
@@ -51,6 +51,8 @@ async fn visibility_samples() -> Result<Vec<u8>, Box<dyn Error>> {
     let shader = gpu
         .create_shader(concat!(
             include_str!("../shaders/scene_shadow.wgsl"),
+            "\n",
+            include_str!("../shaders/scene_pbr.wgsl"),
             r"
         @vertex fn sample_vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
             let corners = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));

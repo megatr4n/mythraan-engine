@@ -228,7 +228,14 @@ fn textured_materials_share_uploads_and_release_gpu_resources() {
         let uploaded = SceneGpu::new(&mut gpu, &catalog, ColorFormat::Rgba8Srgb)
             .await
             .unwrap();
-        assert_eq!(uploaded.material_images, [[2, 2], [1; 2]]);
+        assert_eq!(
+            uploaded.material_images,
+            [
+                ([1; 2], ColorFormat::Rgba8),
+                ([2; 2], ColorFormat::Rgba8Srgb),
+                ([1; 2], ColorFormat::Rgba8Srgb),
+            ]
+        );
         assert!(gpu.live_resource_count().unwrap() > baseline);
         drop(uploaded);
         gpu.wait_idle().unwrap();
@@ -245,4 +252,183 @@ fn textured_materials_share_uploads_and_release_gpu_resources() {
         gpu.wait_idle().unwrap();
         assert_eq!(gpu.live_resource_count().unwrap(), baseline);
     });
+}
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn pbr_packed_samples_match_linear_scalar_controls_with_and_without_shadows() {
+    use mythraan_assets::{MetallicRoughness, MetallicRoughnessTexture};
+
+    use super::draw::model_upload::{ModelPart, PbrModelPart};
+
+    crate::golden::block_on(async {
+        let mut gpu = Gpu::open_headless().await.unwrap();
+        let extent = [64; 2];
+        let target = gpu.create_readback_target(extent).await.unwrap();
+        let mut scene =
+            SceneRenderer::new(&mut gpu, SceneResources::default(), ColorFormat::Rgba8Srgb)
+                .await
+                .unwrap();
+        let image = base_color_texture(TextureRole::Linear);
+        let make_part = |metallic, roughness, texture| PbrModelPart {
+            base: ModelPart {
+                mesh: quad(),
+                material: Material { base: FACTOR },
+                base_color_texture: None,
+            },
+            surface: MetallicRoughness {
+                metallic,
+                roughness,
+                texture,
+            },
+        };
+        let g = f32::from(PIXELS[2][1]) / 255.0;
+        let b = f32::from(PIXELS[2][2]) / 255.0;
+        let [
+            (mesh, mapped),
+            (_, expected),
+            (_, swapped),
+            (_, srgb),
+            (_, unit),
+        ] = scene
+            .register_pbr_model(
+                &mut gpu,
+                vec![
+                    make_part(
+                        0.8,
+                        0.75,
+                        Some(MetallicRoughnessTexture {
+                            pixels: image.pixels,
+                            sampler: image.sampler,
+                        }),
+                    ),
+                    make_part(b * 0.8, g * 0.75, None),
+                    make_part(g * 0.8, b * 0.75, None),
+                    make_part(srgb_to_linear(b) * 0.8, srgb_to_linear(g) * 0.75, None),
+                    make_part(b, g, None),
+                ],
+            )
+            .await
+            .unwrap()
+            .try_into()
+            .unwrap_or_else(|_| panic!("expected five material bindings"));
+        let mut world = World::new();
+        let entity = world.spawn().unwrap();
+        world.insert(entity, mesh).unwrap();
+        world.insert(entity, Transform::IDENTITY).unwrap();
+        world.propagate_transforms().unwrap();
+        let camera = Camera::looking_at(Vec3::new(0., 0., 3.), Vec3::ZERO, 1.).unwrap();
+        let offset = (20 * 64 + 20) * 4;
+        for shadows in [ShadowMap::Off, ShadowMap::Map1024] {
+            scene
+                .configure_shadows(&mut gpu, shadows, 8.0)
+                .await
+                .unwrap();
+            let mut samples = Vec::new();
+            for material in [&mapped, &expected, &swapped, &srgb, &unit] {
+                world.insert(entity, material.clone()).unwrap();
+                let (pixels, stats) = scene
+                    .capture(
+                        &mut gpu,
+                        &target,
+                        &world,
+                        extent,
+                        camera,
+                        SceneOptions::default(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(stats.visible, 1);
+                samples.push(<[u8; 4]>::try_from(&pixels[offset..offset + 4]).unwrap());
+            }
+            assert_eq!(samples[0], samples[1]);
+            let edge = 3.0 * 30.0_f32.to_radians().tan();
+            let xy = (20.5 / 32.0 - 1.0) * edge;
+            let expected = expected_pbr_pixel(Vec3::new(-xy, xy, 3.0), b * 0.8, g * 0.75);
+            assert!(
+                samples[0]
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(gpu, cpu)| gpu.abs_diff(cpu) <= 2),
+                "{shadows:?}: GPU {:?}, CPU {expected:?}",
+                samples[0]
+            );
+            assert!(
+                samples[2..].iter().all(|control| *control != samples[0]),
+                "{samples:?}"
+            );
+        }
+    });
+}
+
+fn expected_pbr_pixel(view: Vec3, metallic: f32, roughness: f32) -> [u8; 4] {
+    let [[x, y, z, ambient], [r, g, b, intensity]] = crate::cube_lighting::light_uniforms();
+    let base = Vec3::from_array([FACTOR[0], FACTOR[1], FACTOR[2]]);
+    let rgb = pbr_reference(base, Vec3::new(x, y, z), view, metallic, roughness, 0.0)
+        * Vec3::new(r, g, b)
+        * intensity
+        + base * ((1.0 - metallic) * ambient);
+    let [r, g, b] = rgb.to_array().map(|value| {
+        let srgb = if value <= 0.003_130_8 {
+            12.92 * value
+        } else {
+            1.055 * value.powf(1.0 / 2.4) - 0.055
+        };
+        (srgb * 255.0).round() as u8
+    });
+    [r, g, b, 255]
+}
+
+// Reference for a Z-facing surface with unit incident light. The fixture's
+// light color and intensity are applied to the direct response only.
+fn pbr_reference(
+    base: Vec3,
+    light: Vec3,
+    to_eye: Vec3,
+    metallic: f32,
+    roughness: f32,
+    ambient: f32,
+) -> Vec3 {
+    let fill = base * ((1.0 - metallic) * ambient);
+    let Some(view) = to_eye.try_normalize() else {
+        return fill;
+    };
+    let Some(half) = (light + view).try_normalize() else {
+        return fill;
+    };
+    if light.z <= 0.0 || view.z <= 0.0 {
+        return fill;
+    }
+    let alpha2 = roughness.max(0.09).powi(4);
+    let d = alpha2 / (std::f32::consts::PI * (1.0 - (1.0 - alpha2) * half.z.powi(2)).powi(2));
+    let projected_area = |n: f32| (n.powi(2) + alpha2 * (1.0 - n.powi(2))).sqrt();
+    let g = 0.5 / (light.z * projected_area(view.z) + view.z * projected_area(light.z)).max(1e-5);
+    let f0 = Vec3::splat(0.04).lerp(base, metallic);
+    let f = f0.lerp(Vec3::ONE, (1.0 - view.dot(half).clamp(0.0, 1.0)).powi(5));
+    let lambert = base * ((1.0 - metallic) / std::f32::consts::PI);
+    fill + ((Vec3::ONE - f) * lambert + d * g * f) * light.z
+}
+
+#[test]
+fn pbr_reference_distinguishes_metal_and_roughness_and_is_finite_at_grazing_angles() {
+    let base = Vec3::splat(0.55);
+    let reference =
+        |light, eye, metal, roughness| pbr_reference(base, light, eye, metal, roughness, 0.12);
+    assert_eq!(reference(-Vec3::Z, Vec3::Z, 1.0, 0.3), Vec3::ZERO);
+    assert_eq!(reference(-Vec3::Z, Vec3::Z, 0.0, 0.3), base * 0.12);
+    assert!(reference(Vec3::Z, Vec3::Z, 1.0, 0.2).x > reference(Vec3::Z, Vec3::Z, 1.0, 0.7).x);
+    let off_normal = Vec3::new(0.6, 0.0, 0.8);
+    assert!(
+        reference(Vec3::Z, off_normal, 1.0, 0.7).x > reference(Vec3::Z, off_normal, 1.0, 0.2).x
+    );
+    let grazing = Vec3::new(1.0, 0.0, 1e-5).normalize();
+    assert!(reference(grazing, grazing, 1.0, 0.0).is_finite());
+}
+
+fn srgb_to_linear(value: f32) -> f32 {
+    if value <= 0.040_45 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
 }

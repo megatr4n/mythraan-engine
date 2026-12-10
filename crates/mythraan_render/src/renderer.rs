@@ -9,8 +9,8 @@ use mythraan_ecs::World;
 use mythraan_math::camera::Camera;
 
 use crate::scene::{
-    MaterialRef, Mesh, MeshRef, ModelPart, ModelUploadError, SceneFrameStats, SceneOptions,
-    SceneRenderer, SceneResources, ShadowMap,
+    MaterialRef, Mesh, MeshRef, ModelPart, ModelUploadError, PbrModelPart, SceneFrameStats,
+    SceneOptions, SceneRenderer, SceneResources, ShadowMap,
 };
 
 use crate::{
@@ -325,6 +325,18 @@ impl<W: WindowHandle> Renderer<W> {
         parts: Vec<ModelPart>,
     ) -> Result<Vec<(MeshRef, MaterialRef)>, ModelUploadError> {
         scene.register_model(&mut self.gpu, parts).await
+    }
+
+    /// Atomically registers an opaque glTF model with metallic-roughness materials.
+    ///
+    /// # Errors
+    /// Reports the failed upload stage and preserves the active scene.
+    pub async fn register_scene_pbr_model(
+        &mut self,
+        scene: &mut SceneRenderer,
+        parts: Vec<PbrModelPart>,
+    ) -> Result<Vec<(MeshRef, MaterialRef)>, ModelUploadError> {
+        scene.register_pbr_model(&mut self.gpu, parts).await
     }
 
     /// Enables directional shadows for a grid. A required mode reports unavailable hardware.

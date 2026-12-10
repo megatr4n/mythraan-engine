@@ -8,7 +8,7 @@ use crate::graph::{
     TextureDesc, TextureUse, Write,
 };
 
-use super::gpu_data::{GLOBAL_BYTES, GpuMesh, SceneGpu};
+use super::gpu_data::{GLOBAL_BYTES, GpuMesh, MATERIAL_BYTES, MaterialImage, SceneGpu};
 use super::shadow_resources::ShadowResources;
 
 pub(super) struct SceneGraph {
@@ -24,7 +24,7 @@ pub(super) struct GraphCatalog<'a> {
     pub(super) active: &'a SceneGpu,
     // Every added mesh has one additional material group.
     pub(super) meshes: &'a [GpuMesh],
-    pub(super) images: &'a [[u32; 2]],
+    pub(super) images: &'a [MaterialImage],
 }
 
 impl SceneGraph {
@@ -205,7 +205,7 @@ impl SceneGraph {
     fn declare<'a>(
         meshes: impl Iterator<Item = (u64, u64)>,
         materials: usize,
-        material_images: impl IntoIterator<Item = &'a [u32; 2]>,
+        material_images: impl IntoIterator<Item = &'a MaterialImage>,
         object_bytes: u64,
         color: ColorFormat,
         output: TextureUse,
@@ -262,15 +262,19 @@ impl SceneGraph {
             ]);
         }
         for _ in 0..materials {
-            reads.push(read("material", 16, BufferUse::UNIFORM));
+            reads.push(read("material", MATERIAL_BYTES as u64, BufferUse::UNIFORM));
         }
-        for &extent in material_images {
+        for &(extent, image_format) in material_images {
             let image = graph.texture(
-                "base color image",
+                if image_format == ColorFormat::Rgba8Srgb {
+                    "base color image"
+                } else {
+                    "metallic-roughness image"
+                },
                 Origin::Input,
                 TextureDesc {
                     extent: Extent::Fixed(extent),
-                    format: Format::Color(ColorFormat::Rgba8Srgb),
+                    format: Format::Color(image_format),
                     samples: 1,
                     usage: TextureUse::SAMPLED.also(TextureUse::COPY_DST),
                 },
@@ -325,7 +329,7 @@ mod tests {
             let (mut graph, mut main) = SceneGraph::declare(
                 [(96, 6)].into_iter(),
                 1,
-                &[[1; 2]],
+                &[([1; 2], ColorFormat::Rgba8Srgb)],
                 112,
                 ColorFormat::Rgba8Srgb,
                 TextureUse::COPY_SRC,
@@ -348,11 +352,14 @@ mod tests {
     }
 
     #[test]
-    fn scene_declares_srgb_material_images_only_in_the_opaque_pass() {
+    fn scene_declares_material_images_with_their_formats_only_in_the_opaque_pass() {
         let (mut graph, mut main) = SceneGraph::declare(
             [(96, 6)].into_iter(),
             2,
-            &[[1; 2], [4, 8]],
+            &[
+                ([1; 2], ColorFormat::Rgba8Srgb),
+                ([4, 8], ColorFormat::Rgba8),
+            ],
             112,
             ColorFormat::Rgba8Srgb,
             TextureUse::COPY_SRC,
@@ -377,11 +384,20 @@ mod tests {
                 let crate::graph::Desc::Texture(desc) = resource.desc else {
                     return None;
                 };
-                (desc.format == Format::Color(ColorFormat::Rgba8Srgb))
-                    .then(|| desc.dimensions([64; 2]))
+                if let Format::Color(format) = desc.format {
+                    Some((desc.dimensions([64; 2]), format))
+                } else {
+                    None
+                }
             })
             .collect();
-        assert_eq!(sizes, [[1; 2], [4, 8]]);
+        assert_eq!(
+            sizes,
+            [
+                ([1; 2], ColorFormat::Rgba8Srgb),
+                ([4, 8], ColorFormat::Rgba8)
+            ]
+        );
     }
 
     #[test]
@@ -389,7 +405,7 @@ mod tests {
         let (mut graph, mut main) = SceneGraph::declare(
             [(96, 6)].into_iter(),
             1,
-            &[[1; 2]],
+            &[([1; 2], ColorFormat::Rgba8Srgb)],
             112,
             ColorFormat::Rgba8Srgb,
             TextureUse::COPY_SRC,
@@ -411,7 +427,7 @@ mod tests {
         let (mut graph, operation) = SceneGraph::declare(
             [(96, 6)].into_iter(),
             1,
-            &[[1; 2]],
+            &[([1; 2], ColorFormat::Rgba8Srgb)],
             112,
             ColorFormat::Rgba8Srgb,
             TextureUse::COPY_SRC,

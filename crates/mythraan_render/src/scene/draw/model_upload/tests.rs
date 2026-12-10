@@ -183,6 +183,53 @@ fn test_rollback(stage: ModelUploadStage) {
 
 #[test]
 #[ignore = "requires a native Metal adapter"]
+fn pbr_failed_packed_material_upload_retires_the_whole_candidate() {
+    use mythraan_assets::{MetallicRoughness, MetallicRoughnessTexture};
+
+    crate::golden::block_on(async {
+        let mut gpu = Gpu::open_headless().await.unwrap();
+        let target = gpu.create_readback_target(SIZE).await.unwrap();
+        let (resources, world) = baseline();
+        let mut scene = shadowed_scene(&mut gpu, resources).await;
+        let before = capture(&mut scene, &mut gpu, &target, &world).await;
+        gpu.wait_idle().unwrap();
+        let before_counts = counts(&gpu);
+        let packed = base_color_texture(TextureRole::Linear);
+        let mut candidate: Vec<_> = parts(2)
+            .into_iter()
+            .map(|part| UploadPart::new(part, None))
+            .collect();
+        candidate[1].material.surface = Some(MetallicRoughness {
+            metallic: 0.7,
+            roughness: 0.4,
+            texture: Some(MetallicRoughnessTexture {
+                pixels: packed.pixels,
+                sampler: packed.sampler,
+            }),
+        });
+        let result = scene
+            .register_batch(&mut gpu, candidate, |stage| {
+                if stage == ModelUploadStage::Material(2) {
+                    return Err(GpuError::InvalidDescriptor("injected packed-map failure"));
+                }
+                Ok(())
+            })
+            .await;
+        assert!(matches!(
+            result,
+            Err((
+                ModelUploadStage::Material(2),
+                GpuError::InvalidDescriptor("injected packed-map failure"),
+            ))
+        ));
+        gpu.wait_idle().unwrap();
+        assert_eq!(counts(&gpu), before_counts);
+        assert_eq!(capture(&mut scene, &mut gpu, &target, &world).await, before);
+    });
+}
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
 fn model_upload_rolls_back_second_mesh() {
     test_rollback(ModelUploadStage::Mesh(2));
 }

@@ -3,6 +3,7 @@ struct FrameUniform {
     projection: mat4x4f,
     light_direction_ambient: vec4f,
     light_color_intensity: vec4f,
+    eye: vec4f,
 }
 
 struct ShadowUniform {
@@ -15,6 +16,8 @@ struct ShadowUniform {
 
 struct Material {
     base: vec4f,
+    // Metallic factor, roughness factor, PBR mode, padding.
+    surface: vec4f,
 }
 
 struct Object {
@@ -28,6 +31,8 @@ struct Object {
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var base_color_image: texture_2d<f32>;
 @group(1) @binding(2) var base_color_sampler: sampler;
+@group(1) @binding(3) var surface_image: texture_2d<f32>;
+@group(1) @binding(4) var surface_sampler: sampler;
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
@@ -92,6 +97,9 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     let direct = frame.light_color_intensity.xyz * (frame.light_color_intensity.w * incidence);
     let shadow_visibility = visibility(input.world_position, normal, incidence);
     let base = material.base.rgb * textureSample(base_color_image, base_color_sampler, input.uv).rgb;
+    if material.surface.z != 0.0 {
+        return vec4f(metallic_roughness_lighting(input, normal, incidence, base, shadow_visibility), material.base.a);
+    }
     let linear_rgb = base * (vec3f(frame.light_direction_ambient.w) + shadow_visibility * direct);
     return vec4f(linear_rgb, material.base.a);
 }

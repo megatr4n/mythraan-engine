@@ -1,4 +1,4 @@
-use mythraan_assets::BaseColorTexture;
+use mythraan_assets::{BaseColorTexture, MetallicRoughness};
 use mythraan_core::{arena::Arena, handle::Handle};
 use mythraan_math::aabb::Aabb;
 
@@ -29,6 +29,7 @@ pub struct Material {
 pub(super) struct SceneMaterial {
     pub(super) color: Material,
     pub(super) texture: Option<BaseColorTexture>,
+    pub(super) surface: Option<MetallicRoughness>,
 }
 
 /// Mesh and material registry used by ECS scene extraction.
@@ -78,6 +79,7 @@ impl SceneResources {
         MaterialRef(self.materials.insert(SceneMaterial {
             color: material,
             texture: None,
+            surface: None,
         }))
     }
 
@@ -94,7 +96,12 @@ impl SceneResources {
         MaterialRef(self.materials.insert(SceneMaterial {
             color: material,
             texture: Some(texture),
+            surface: None,
         }))
+    }
+
+    pub(super) fn insert_model_material(&mut self, material: SceneMaterial) -> MaterialRef {
+        MaterialRef(self.materials.insert(material))
     }
 
     /// Unregisters a mesh from this CPU catalog.

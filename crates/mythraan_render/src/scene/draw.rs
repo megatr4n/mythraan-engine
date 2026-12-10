@@ -625,7 +625,10 @@ impl SceneRenderer {
             });
         }
         stats.collect = started.elapsed();
-        Ok((pack_globals(view, projection, self.lighting), stats))
+        Ok((
+            pack_globals(view, projection, self.lighting, camera.position()),
+            stats,
+        ))
     }
 
     fn draw_parts(&mut self) -> Result<(SceneDraw<'_>, &mut Vec<u8>), GpuError> {
@@ -893,12 +896,18 @@ fn allocation_error(_: std::collections::TryReserveError) -> GpuError {
     GpuError::InvalidDescriptor("scene scratch allocation failed")
 }
 
-fn pack_globals(view: Mat4, projection: Mat4, lighting: [[f32; 4]; 2]) -> [u8; GLOBAL_BYTES] {
+fn pack_globals(
+    view: Mat4,
+    projection: Mat4,
+    lighting: [[f32; 4]; 2],
+    eye: Vec3,
+) -> [u8; GLOBAL_BYTES] {
     let values = view
         .to_cols_array()
         .into_iter()
         .chain(projection.to_cols_array())
-        .chain(lighting.into_iter().flatten());
+        .chain(lighting.into_iter().flatten())
+        .chain(eye.extend(0.0).to_array());
     let mut bytes = [0; GLOBAL_BYTES];
     for (output, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(values) {
         *output = value.to_le_bytes();
