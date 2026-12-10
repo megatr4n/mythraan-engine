@@ -385,6 +385,13 @@ impl SceneRenderer {
                 ),
                 _ => None,
             };
+            if let Some(table) = &self.table {
+                // The existing instance table can fit both ranges while staging still
+                // needs room for the additional light uniform.
+                let maps = usize::from(resolution.is_some()) + usize::from(far.is_some());
+                gpu.grow_frame_uploads((table.bytes + GLOBAL_BYTES + maps * LIGHT_BYTES) as u64)
+                    .await?;
+            }
             self.gpu_data.shadow = replacement;
             self.rebuilt |= graph.is_some();
             self.graph = graph;

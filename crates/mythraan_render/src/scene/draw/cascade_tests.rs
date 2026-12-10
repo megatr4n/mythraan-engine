@@ -184,3 +184,59 @@ fn cascades_cast_contact_shadows_across_the_split_and_reuse_maps_on_resize() -> 
         Ok(())
     })
 }
+
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn enabling_cascades_grows_staging_when_the_instance_table_still_fits() -> Result<(), GpuError> {
+    crate::golden::block_on(async {
+        let mut gpu = Gpu::open_headless().await?;
+        let size = [32; 2];
+        let target = gpu.create_readback_target(size).await?;
+        let mut resources = SceneResources::default();
+        let mesh = resources.insert_mesh(Mesh::unit_cube());
+        let material = resources.insert_material(crate::scene::Material { base: [0.5; 4] });
+        let mut scene = SceneRenderer::new(&mut gpu, resources, ColorFormat::Rgba8Srgb).await?;
+        scene.enable_shadows(&mut gpu, 30.0).await?;
+        let camera = Camera::looking_at(Vec3::ZERO, Vec3::NEG_Z, 1.).unwrap();
+        let mut world = World::new();
+        let entities = std::array::from_fn::<_, 3, _>(|index| {
+            let entity = world.spawn().unwrap();
+            world.insert(entity, mesh.clone()).unwrap();
+            world.insert(entity, material.clone()).unwrap();
+            world
+                .insert(
+                    entity,
+                    GlobalTransform(Mat4::from_translation(Vec3::new(index as f32, 0., -5.))),
+                )
+                .unwrap();
+            entity
+        });
+        let (_, single) = scene
+            .capture(
+                &mut gpu,
+                &target,
+                &world,
+                size,
+                camera,
+                SceneOptions::default(),
+            )
+            .await?;
+        assert_eq!(single.visible + single.casters, 6);
+        let storage = scene.table.as_ref().unwrap().buffer.clone();
+        assert!(world.despawn(entities[2]));
+        scene.configure_shadow_cascades(&mut gpu).await?;
+        let (_, cascaded) = scene
+            .capture(
+                &mut gpu,
+                &target,
+                &world,
+                size,
+                camera,
+                SceneOptions::default(),
+            )
+            .await?;
+        assert_eq!((cascaded.visible, cascaded.cascade_casters), (2, [2, 2]));
+        assert_eq!(scene.table.as_ref().unwrap().buffer, storage);
+        Ok(())
+    })
+}
