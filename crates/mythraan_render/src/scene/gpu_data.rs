@@ -77,6 +77,7 @@ impl GpuMesh {
 
 pub(super) struct SceneGpu {
     pub(super) hdr_display: Option<ColorFormat>,
+    pub(super) environment: Option<std::sync::Arc<super::EnvironmentGpu>>,
     pub(super) shadow: Option<super::shadow_resources::ShadowResources>,
     pub(super) material_layout: BindGroupLayoutHandle,
     pub(super) meshes: Vec<Option<GpuMesh>>,
@@ -123,6 +124,8 @@ impl SceneGpu {
                 include_str!("../../shaders/scene_lit.wgsl"),
                 "\n",
                 include_str!("../../shaders/scene_pbr.wgsl"),
+                "\n",
+                include_str!("../../shaders/scene_pbr_ambient.wgsl"),
             ))
             .await?;
         ownership.track(ScopedResource::Shader(shader.clone()));
@@ -172,6 +175,7 @@ impl SceneGpu {
         }
         Ok(Self {
             hdr_display: None,
+            environment: None,
             shadow: None,
             material_layout,
             meshes,

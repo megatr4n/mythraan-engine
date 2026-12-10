@@ -5,13 +5,13 @@ fn metallic_roughness_lighting(
     let packed = textureSample(surface_image, surface_sampler, input.uv);
     let metallic = material.surface.x * packed.b;
     let roughness = max(0.09, material.surface.y * packed.g);
-    let ambient = base * ((1.0 - metallic) * frame.light_direction_ambient.w);
     let to_eye = frame.eye.xyz - input.world_position;
     let eye_length2 = dot(to_eye, to_eye);
+    let view = select(normal, to_eye * inverseSqrt(max(eye_length2, 1e-10)), eye_length2 > 1e-10);
+    let ambient = pbr_indirect(normal, view, base, metallic, roughness);
     if incidence <= 0.0 || eye_length2 <= 1e-10 {
         return ambient;
     }
-    let view = to_eye * inverseSqrt(eye_length2);
     let nv = dot(normal, view);
     let half_sum = frame.light_direction_ambient.xyz + view;
     let half_length2 = dot(half_sum, half_sum);

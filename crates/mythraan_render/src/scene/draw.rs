@@ -26,6 +26,8 @@ use super::{
 use crate::{graph::TextureUse, shadow::ShadowFit};
 use mythraan_gpu::{SceneOverlay, ScenePasses, SceneTarget, ShadowPass};
 
+#[path = "ibl/scene.rs"]
+mod ibl;
 pub(super) mod model_upload;
 
 const NORMAL_OFFSET_LIMIT_TEXELS: f32 = 2.5;

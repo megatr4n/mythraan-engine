@@ -1,4 +1,7 @@
-use super::gpu_data::{SceneGpu, opaque_vertex_layout};
+use super::{
+    EnvironmentGpu,
+    gpu_data::{SceneGpu, opaque_vertex_layout},
+};
 use mythraan_gpu::{
     BindGroupEntry, BindGroupHandle, Binding, BindingKind, BindingLayout, BufferHandle, BufferKind,
     ColorFormat, DepthFormat, DepthTextureHandle, Gpu, GpuError, RenderPipelineDesc,
@@ -17,7 +20,13 @@ macro_rules! shadow_shader {
     };
 }
 
-const VIEWPORT_SHADER: &str = shadow_shader!(include_str!("../../shaders/editor_viewport.wgsl"));
+const SHADOW_SHADER: &str = shadow_shader!(include_str!("../../shaders/scene_pbr_ambient.wgsl"));
+const IBL_SHADER: &str = shadow_shader!(include_str!("../../shaders/scene_ibl.wgsl"));
+const VIEWPORT_SHADER: &str = shadow_shader!(
+    include_str!("../../shaders/scene_pbr_ambient.wgsl"),
+    "\n",
+    include_str!("../../shaders/editor_viewport.wgsl")
+);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ViewportPalette {
@@ -73,14 +82,16 @@ impl ShadowResources {
             kind,
             visibility: Visibility::Graphics,
         };
-        let layout = gpu
-            .create_uncached_bind_group_layout(&[
-                entry(0, BindingKind::Uniform),
-                entry(1, BindingKind::Uniform),
-                entry(2, BindingKind::DepthTexture),
-                entry(3, BindingKind::ComparisonSampler),
-            ])
-            .await?;
+        let mut entries = vec![
+            entry(0, BindingKind::Uniform),
+            entry(1, BindingKind::Uniform),
+            entry(2, BindingKind::DepthTexture),
+            entry(3, BindingKind::ComparisonSampler),
+        ];
+        if scene.environment.is_some() {
+            entries.extend(EnvironmentGpu::layouts());
+        }
+        let layout = gpu.create_uncached_bind_group_layout(&entries).await?;
         ownership.track(ScopedResource::BindGroupLayout(layout.clone()));
         let light_layout = gpu
             .create_uncached_bind_group_layout(&[entry(1, BindingKind::Uniform)])
@@ -94,30 +105,35 @@ impl ShadowResources {
             binding: 1,
             resource: Binding::Buffer(&uniform),
         };
-        let reader_group = gpu
-            .create_bind_group(
-                &layout,
-                &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: Binding::Buffer(&scene.globals),
-                    },
-                    light,
-                    BindGroupEntry {
-                        binding: 2,
-                        resource: Binding::DepthTexture(&map),
-                    },
-                    BindGroupEntry {
-                        binding: 3,
-                        resource: Binding::Sampler(&sampler),
-                    },
-                ],
-            )
-            .await?;
+        let mut bindings = vec![
+            BindGroupEntry {
+                binding: 0,
+                resource: Binding::Buffer(&scene.globals),
+            },
+            light,
+            BindGroupEntry {
+                binding: 2,
+                resource: Binding::DepthTexture(&map),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: Binding::Sampler(&sampler),
+            },
+        ];
+        if let Some(environment) = &scene.environment {
+            bindings.extend(environment.entries());
+        }
+        let reader_group = gpu.create_bind_group(&layout, &bindings).await?;
         ownership.track(ScopedResource::BindGroup(reader_group.clone()));
         let writer_group = gpu.create_bind_group(&light_layout, &[light]).await?;
         ownership.track(ScopedResource::BindGroup(writer_group.clone()));
-        let shader = gpu.create_shader(shadow_shader!()).await?;
+        let shader = gpu
+            .create_shader(if scene.environment.is_some() {
+                IBL_SHADER
+            } else {
+                SHADOW_SHADER
+            })
+            .await?;
         ownership.track(ScopedResource::Shader(shader.clone()));
         let vertices = opaque_vertex_layout();
         let writer = gpu

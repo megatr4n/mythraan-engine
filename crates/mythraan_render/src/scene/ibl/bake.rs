@@ -5,18 +5,18 @@ use std::{
 
 use mythraan_math::glam::Vec3;
 
-pub(super) const CUBE_EDGE: usize = 64;
-pub(super) const CUBE_MIPS: u32 = CUBE_EDGE.ilog2() + 1;
-pub(super) const LUT_EDGE: usize = 64;
+pub(in crate::scene) const CUBE_EDGE: usize = 64;
+pub(in crate::scene) const CUBE_MIPS: u32 = CUBE_EDGE.ilog2() + 1;
+pub(in crate::scene) const LUT_EDGE: usize = 64;
 
-pub(super) struct Bake {
+pub(in crate::scene) struct Bake {
     pub cube: Vec<u8>,
     pub lut: Vec<u8>,
     // Irradiance divided by PI, in real SH order (l = 0, 1, 2).
     pub sh: [Vec3; 9],
 }
 
-pub(super) fn studio_bake() -> &'static Bake {
+pub(in crate::scene) fn studio_bake() -> &'static Bake {
     static BAKE: OnceLock<Bake> = OnceLock::new();
     BAKE.get_or_init(|| bake(CUBE_EDGE, 4096, 128))
 }

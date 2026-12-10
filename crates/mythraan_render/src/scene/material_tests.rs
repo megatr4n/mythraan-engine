@@ -46,7 +46,7 @@ fn textured_material_generations_preserve_the_existing_color_catalog_api() {
     assert!(catalog.materials().next().unwrap().1.texture.is_none());
 }
 
-fn quad() -> Mesh {
+pub(super) fn quad() -> Mesh {
     let vertices: [[f32; 8]; 4] = [
         [-1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, -1.0],
         [1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 2.0, -1.0],

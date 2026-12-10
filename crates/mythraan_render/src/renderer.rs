@@ -9,8 +9,8 @@ use mythraan_ecs::World;
 use mythraan_math::camera::Camera;
 
 use crate::scene::{
-    MaterialRef, Mesh, MeshRef, ModelPart, ModelUploadError, PbrModelPart, SceneFrameStats,
-    SceneOptions, SceneRenderer, SceneResources, ShadowMap,
+    EnvironmentGpu, MaterialRef, Mesh, MeshRef, ModelPart, ModelUploadError, PbrModelPart,
+    SceneFrameStats, SceneOptions, SceneRenderer, SceneResources, ShadowMap,
 };
 
 use crate::{
@@ -99,6 +99,7 @@ pub struct Renderer<W> {
     mode: PresentMode,
     triangle: Option<Triangle>,
     cube: Option<Cube>,
+    environment: Option<Arc<EnvironmentGpu>>,
     #[cfg(feature = "shader-hot-reload")]
     shader_watch: Option<crate::shader_watch::ShaderWatch>,
 }
@@ -115,6 +116,7 @@ impl<W: WindowHandle> Renderer<W> {
             mode,
             triangle: None,
             cube: None,
+            environment: None,
             #[cfg(feature = "shader-hot-reload")]
             shader_watch: None,
         };
@@ -350,6 +352,28 @@ impl<W: WindowHandle> Renderer<W> {
         parts: Vec<PbrModelPart>,
     ) -> Result<Vec<(MeshRef, MaterialRef)>, ModelUploadError> {
         scene.register_pbr_model(&mut self.gpu, parts).await
+    }
+
+    /// Configures Studio's built-in IBL and directional shadows before the first frame.
+    ///
+    /// The environment is uploaded once per device and reused when projects reopen.
+    /// Explicit selection returns an error if the adapter cannot support the resources.
+    pub async fn enable_studio_ibl(
+        &mut self,
+        scene: &mut SceneRenderer,
+        shadow_distance: f64,
+    ) -> Result<(), GpuError> {
+        let environment = match &self.environment {
+            Some(environment) => Arc::clone(environment),
+            None => {
+                let environment = Arc::new(EnvironmentGpu::studio(&mut self.gpu).await?);
+                self.environment = Some(Arc::clone(&environment));
+                environment
+            }
+        };
+        scene
+            .enable_ibl_shadows(&mut self.gpu, environment, shadow_distance)
+            .await
     }
 
     /// Enables directional shadows for a grid. A required mode reports unavailable hardware.

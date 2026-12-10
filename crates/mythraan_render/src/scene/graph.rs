@@ -11,6 +11,10 @@ use crate::graph::{
 use super::gpu_data::{GLOBAL_BYTES, GpuMesh, MATERIAL_BYTES, MaterialImage, SceneGpu};
 use super::{
     hdr::{self, HdrTarget},
+    ibl::{
+        SH_BYTES,
+        bake::{CUBE_EDGE, LUT_EDGE},
+    },
     shadow_resources::ShadowResources,
 };
 
@@ -87,6 +91,9 @@ impl SceneGraph {
             (msaa4, catalog.active.hdr_display),
         )
         .map_err(invalid)?;
+        if shadow.is_some() && catalog.active.environment.is_some() {
+            Self::add_environment(&mut graph, &mut operation);
+        }
         let writer = shadow.map(|s| Self::add_shadow(&mut graph, &mut operation, s.resolution));
         graph.add_pass(operation.clone());
         if let Some(pass) = &writer {
@@ -125,6 +132,36 @@ impl SceneGraph {
             hdr,
             _ownership: ownership,
         })
+    }
+
+    fn add_environment(graph: &mut Graph, main: &mut Pass) {
+        let coefficients = graph.buffer(
+            "diffuse environment",
+            Origin::Input,
+            BufferDesc {
+                bytes: SH_BYTES as u64,
+                usage: BufferUse::UNIFORM,
+            },
+        );
+        main.reads
+            .push(Access::Buffer(coefficients, BufferUse::UNIFORM));
+        // The graph records each external texture as a whole resource.
+        for (name, edge) in [
+            ("specular environment", CUBE_EDGE),
+            ("environment BRDF", LUT_EDGE),
+        ] {
+            let image = graph.texture(
+                name,
+                Origin::Input,
+                TextureDesc {
+                    extent: Extent::Fixed([edge as u32; 2]),
+                    format: Format::Color(ColorFormat::Rgba8),
+                    samples: 1,
+                    usage: TextureUse::SAMPLED,
+                },
+            );
+            main.reads.push(Access::Texture(image, TextureUse::SAMPLED));
+        }
     }
 
     fn add_shadow(graph: &mut Graph, main: &mut Pass, resolution: u32) -> Pass {
