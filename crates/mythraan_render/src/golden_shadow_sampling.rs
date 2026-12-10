@@ -96,9 +96,15 @@ async fn visibility_samples(cascaded: bool) -> Result<Vec<u8>, Box<dyn Error>> {
             include_str!("../shaders/scene_pbr_ambient.wgsl"),
             include_str!("../shaders/scene_fog.wgsl"),
             r"
-        @vertex fn sample_vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+        fn sample_corner(i: u32) -> vec2f {
             let corners = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
-            return vec4f(corners[i], 0.5, 1);
+            return corners[i];
+        }
+        @vertex fn sample_vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+            return vec4f(sample_corner(i), 0.5, 1);
+        }
+        @vertex fn sample_caster(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+            return vec4f(sample_corner(i), shadow.parameters.y, 1);
         }
         "
         ))
@@ -107,7 +113,7 @@ async fn visibility_samples(cascaded: bool) -> Result<Vec<u8>, Box<dyn Error>> {
         .create_shadow_pipeline(ShadowPipelineDesc {
             shader: shader.clone(),
             groups: vec![writer_layout, empty_layout.clone(), empty_layout.clone()],
-            vertex_entry: "sample_vertex".into(),
+            vertex_entry: "sample_caster".into(),
             vertex_buffers: vec![],
             constant_bias: 0,
             slope_bias: 0.0,
@@ -144,28 +150,29 @@ async fn visibility_samples(cascaded: bool) -> Result<Vec<u8>, Box<dyn Error>> {
         instances: 0..1,
     }];
     let mut frame_bytes = [0; 192];
-    let pack = |matrix: Mat4, limit: f32| -> Vec<u8> {
+    let pack = |matrix: Mat4, depth: f32, limit: f32| -> Vec<u8> {
         matrix
             .to_cols_array()
             .into_iter()
-            .chain([1.0 / 16.0, 0.0, 0.0, limit])
+            .chain([1.0 / 16.0, depth, 0.0, limit])
             .flat_map(f32::to_le_bytes)
             .collect()
     };
-    let projection = |sign| {
+    let projection = |sign: f32, depth: f32| {
         Mat4::from_cols(
             Vec4::ZERO,
-            Vec4::Z * sign,
+            Vec4::Z * (0.72 * sign),
             Vec4::ZERO,
-            Vec4::new(0.0, 0.0, 0.5, 1.0),
+            Vec4::new(0.0, 0.0, depth, 1.0),
         )
     };
     let light_bytes = if cascaded {
-        pack(projection(1.0), 11.0)
+        pack(projection(1.0, 0.5), 0.5, 11.0)
     } else {
-        pack(Mat4::IDENTITY, 100.0)
+        pack(Mat4::IDENTITY, 0.5, 100.0)
     };
-    let far_bytes = pack(projection(-1.0), 30.0);
+    // Distinct stored depths make a near/far texture swap fail the same readback.
+    let far_bytes = pack(projection(-1.0, 0.8), 0.8, 30.0);
     for (bytes, v) in frame_bytes[..64]
         .as_chunks_mut::<4>()
         .0
