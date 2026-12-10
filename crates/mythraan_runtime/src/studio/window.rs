@@ -241,11 +241,14 @@ impl Active {
             let size = self.window.inner_size();
             if let Some(request) = overlay.take_scene_request() {
                 let result = if let StudioSceneRequest::Replace(document) = &request
-                    && let Some(mount) = overlay.scene_project()
-                    && document
-                        .objects()
-                        .iter()
-                        .any(|object| object.mesh != STUDIO_CUBE_MESH_ID)
+                    && let Some(mount) = overlay
+                        .scene_project()
+                        .or_else(|| editor.props.textured_mount())
+                    && (editor.props.textured_mount().is_some()
+                        || document
+                            .objects()
+                            .iter()
+                            .any(|object| object.mesh != STUDIO_CUBE_MESH_ID))
                 {
                     match block_on(prepare_project_scene(&mut self.renderer, mount, document)) {
                         Ok((world, mut scene, props)) => {

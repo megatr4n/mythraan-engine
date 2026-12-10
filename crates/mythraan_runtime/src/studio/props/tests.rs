@@ -61,6 +61,12 @@ fn textured_import_reuses_upload_preserves_other_placement_and_retries_failures(
             .unwrap()
     };
     let other = import(&mut props, &mut world);
+    let mut rows = studio_outliner(&world);
+    assert!(matches!(
+        props.document_request(&mut world, &mut rows, StudioSceneRequest::Snapshot),
+        Err(crate::StudioSceneError::MissingComponent { component, .. })
+            if component.contains("session-only")
+    ));
     let other_transform = *world.get::<Transform>(other).unwrap();
     let mut edit = StudioPropSnapshot::capture(&world, first).unwrap();
     for _ in 0..5 {
@@ -74,6 +80,18 @@ fn textured_import_reuses_upload_preserves_other_placement_and_retries_failures(
     let third = import(&mut props, &mut world);
     assert_ne!(world.get::<Transform>(third), Some(&other_transform));
     assert_eq!(props.textured.len(), 1);
+    for entity in [third, other] {
+        assert!(
+            StudioPropSnapshot::capture(&world, entity)
+                .unwrap()
+                .remove(&mut world)
+        );
+    }
+    assert!(matches!(
+        props.document_request(&mut world, &mut rows, StudioSceneRequest::Snapshot),
+        Ok(StudioSceneResponse::Snapshot(document)) if document.objects().len() == before.len()
+    ));
+    assert!(props.textured_mount().is_some());
 }
 
 struct Project(PathBuf);

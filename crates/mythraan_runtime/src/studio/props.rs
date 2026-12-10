@@ -52,6 +52,10 @@ struct TexturedSource {
 }
 
 impl StudioProps {
+    pub(super) fn textured_mount(&self) -> Option<&DirVfs> {
+        self.textured.first().map(|source| source.mount.as_ref())
+    }
+
     pub(super) fn new(world: &mut World) -> Result<Self, Box<dyn Error>> {
         let (mesh, material) = world
             .query::<(&MeshRef, &MaterialRef)>()

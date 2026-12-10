@@ -88,6 +88,15 @@ impl StudioProps {
         let ordered = ordered_props(world);
         let mut objects = Vec::with_capacity(ordered.len());
         for (entity, StudioId { local: id, .. }) in ordered {
+            if world
+                .get::<crate::studio_edit::StudioModel>(entity)
+                .is_some()
+            {
+                return Err(StudioSceneError::MissingComponent {
+                    id,
+                    component: "a persistent asset reference (textured glTF placements are session-only)",
+                });
+            }
             if world.parent(entity).is_some() || world.children(entity).is_some() {
                 return Err(StudioSceneError::Hierarchy(id));
             }
