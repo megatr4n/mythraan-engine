@@ -240,6 +240,10 @@ pub struct StudioOptions {
     pub ibl: bool,
     /// Blend distant surfaces toward the Studio horizon color. Off by default.
     pub fog: bool,
+    /// Use 1024 and 2048 directional shadow cascades. Off by default.
+    pub cascaded_shadows: bool,
+    /// Override the single-map shadow reach in metres.
+    pub shadow_distance: Option<f64>,
     /// Present immediately to measure uncapped frame intervals.
     pub immediate: bool,
     /// Write a fixed-camera timing trace and exit after the sample window.
@@ -252,6 +256,8 @@ impl Default for StudioOptions {
             hdr: false,
             ibl: true,
             fog: false,
+            cascaded_shadows: false,
+            shadow_distance: None,
             immediate: false,
             benchmark: None,
         }

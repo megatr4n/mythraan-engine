@@ -377,6 +377,14 @@ impl<W: WindowHandle> Renderer<W> {
             .await
     }
 
+    /// Enables two fixed directional shadow cascades in a Studio SDR scene.
+    pub async fn enable_studio_shadow_cascades(
+        &mut self,
+        scene: &mut SceneRenderer,
+    ) -> Result<(), GpuError> {
+        scene.configure_shadow_cascades(&mut self.gpu).await
+    }
+
     /// Enables directional shadows for a grid. A required mode reports unavailable hardware.
     /// Automatic selection keeps the unshadowed scene on devices lacking the format or sampler.
     pub async fn enable_scene_shadows(

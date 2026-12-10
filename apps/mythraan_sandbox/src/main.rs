@@ -20,6 +20,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
     let mut hdr = None;
     let mut ibl = None;
     let mut fog = None;
+    let mut shadow_mode = None;
+    let mut shadow_distance = None;
     let mut immediate = None;
     let mut trace = None;
     let mut completion = false;
@@ -68,6 +70,33 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
                     },
                 );
             }
+            Some("--shadow-mode") if shadow_mode.is_none() => {
+                shadow_mode = Some(
+                    match args.next().as_deref().and_then(|value| value.to_str()) {
+                        Some("single") => false,
+                        Some("cascaded") => true,
+                        _ => {
+                            return Err(io::Error::other("expected --shadow-mode single|cascaded"));
+                        }
+                    },
+                );
+            }
+            Some("--shadow-distance") if shadow_distance.is_none() => {
+                shadow_distance = Some(
+                    args.next()
+                        .as_deref()
+                        .and_then(|value| value.to_str())
+                        .and_then(|value| value.parse::<f64>().ok())
+                        .filter(|value| {
+                            value.is_finite() && *value > 0.1 && *value <= f32::MAX as f64
+                        })
+                        .ok_or_else(|| {
+                            io::Error::other(
+                                "expected a finite --shadow-distance greater than 0.1 m",
+                            )
+                        })?,
+                );
+            }
             Some("--present") if immediate.is_none() => {
                 immediate = Some(
                     match args.next().as_deref().and_then(|value| value.to_str()) {
@@ -103,6 +132,15 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
     launch.options.hdr = hdr.unwrap_or(launch.options.hdr);
     launch.options.ibl = ibl.unwrap_or(launch.options.ibl);
     launch.options.fog = fog.unwrap_or(launch.options.fog);
+    launch.options.cascaded_shadows = shadow_mode.unwrap_or_default();
+    launch.options.shadow_distance = shadow_distance;
+    if launch.options.cascaded_shadows
+        && (launch.options.hdr || shadow_distance.is_some_and(|distance| distance != 30.0))
+    {
+        return Err(io::Error::other(
+            "cascaded shadows require HDR off and a 30 m shadow distance",
+        ));
+    }
     launch.options.immediate = immediate.unwrap_or_default();
     launch.options.benchmark = trace.map(|trace| StudioBenchmark {
         trace,
@@ -241,4 +279,19 @@ fn studio_fog_is_opt_in_and_independent_of_ibl_and_hdr() {
     assert!(parse_options(&["--fog"]).is_none());
     assert!(parse_options(&["--fog", "auto"]).is_none());
     assert!(parse_options(&["--fog", "on", "--fog", "off"]).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn studio_shadow_modes_are_explicit_and_cascades_use_the_fixed_range() {
+    let parse_options = |args: &[&str]| parse(args.iter().map(OsString::from)).ok();
+    let defaults = parse_options(&[]).unwrap().options;
+    assert!(!defaults.cascaded_shadows);
+    assert_eq!(defaults.shadow_distance, None);
+    let launch = parse_options(&["--shadow-distance", "30", "--shadow-mode", "cascaded"]).unwrap();
+    assert!(launch.options.cascaded_shadows);
+    assert_eq!(launch.options.shadow_distance, Some(30.0));
+    assert!(parse_options(&["--shadow-mode", "cascaded", "--shadow-distance", "16"]).is_none());
+    assert!(parse_options(&["--shadow-mode", "cascaded", "--hdr", "on"]).is_none());
+    assert!(parse_options(&["--shadow-distance", "NaN"]).is_none());
 }

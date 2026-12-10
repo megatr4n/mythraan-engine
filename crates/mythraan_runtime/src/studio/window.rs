@@ -84,13 +84,20 @@ struct App {
     error: Option<Box<dyn Error>>,
 }
 
+#[derive(Clone, Copy)]
+struct SceneLighting {
+    hdr: bool,
+    ibl: bool,
+    fog: bool,
+    cascades: bool,
+    shadow_distance: f64,
+}
+
 struct Active {
     window: Arc<Window>,
     renderer: Renderer<Window>,
     scene: SceneRenderer,
-    hdr: bool,
-    ibl: bool,
-    fog: bool,
+    lighting: SceneLighting,
     benchmark: Option<StudioMeasurements>,
     benchmark_finished: bool,
     world: World,
@@ -116,7 +123,7 @@ struct StudioMeasurements {
 impl StudioMeasurements {
     fn record(
         &mut self,
-        [hdr, ibl, fog]: [bool; 3],
+        lighting: SceneLighting,
         extent: [u32; 2],
         viewport: crate::PixelRect,
         started: Instant,
@@ -132,16 +139,27 @@ impl StudioMeasurements {
         } else {
             self.extent = Some((extent, viewport));
             eprintln!(
-                "studio_benchmark hdr={} ibl={} fog={} present={:?} drawable={}x{} viewport={}x{} samples=1 shadow_map=2048 shadow_filter=pcf gpu_completion={}",
-                if hdr { "on" } else { "off" },
-                if ibl { "on" } else { "off" },
-                if fog { "on" } else { "off" },
+                "studio_benchmark hdr={} ibl={} fog={} present={:?} drawable={}x{} viewport={}x{} samples=1 shadow_map={} shadow_filter=pcf gpu_completion={} shadow_mode={} shadow_distance_m={}",
+                if lighting.hdr { "on" } else { "off" },
+                if lighting.ibl { "on" } else { "off" },
+                if lighting.fog { "on" } else { "off" },
                 self.present,
                 extent[0],
                 extent[1],
                 viewport.size[0],
                 viewport.size[1],
+                if lighting.cascades {
+                    "1024+2048"
+                } else {
+                    "2048"
+                },
                 self.options.gpu_completion,
+                if lighting.cascades {
+                    "cascaded"
+                } else {
+                    "single"
+                },
+                lighting.shadow_distance,
             );
         }
         self.timing
@@ -172,23 +190,24 @@ async fn prepare_scene(
     resources: SceneResources,
     mode: &Mode,
     msaa4: bool,
-    hdr: bool,
-    ibl: bool,
-    fog: bool,
+    lighting: SceneLighting,
 ) -> Result<SceneRenderer, mythraan_render::GpuError> {
-    let mut scene = if hdr {
+    let mut scene = if lighting.hdr {
         renderer.prepare_hdr_scene(resources).await?
     } else {
         renderer.prepare_scene(resources).await?
     };
-    if ibl {
+    if lighting.ibl {
         renderer
-            .enable_studio_ibl(&mut scene, SHADOW_DISTANCE)
+            .enable_studio_ibl(&mut scene, lighting.shadow_distance)
             .await?;
     } else {
         renderer
-            .enable_scene_shadows(&mut scene, SHADOW_DISTANCE, true)
+            .enable_scene_shadows(&mut scene, lighting.shadow_distance, true)
             .await?;
+    }
+    if lighting.cascades {
+        renderer.enable_studio_shadow_cascades(&mut scene).await?;
     }
     match mode {
         Mode::Studio(daylight) => scene.set_editor_daylight(daylight.direction())?,
@@ -206,7 +225,7 @@ async fn prepare_scene(
     } else {
         renderer.enable_scene_editor_viewport(&mut scene).await?;
     }
-    scene.set_distance_fog(fog);
+    scene.set_distance_fog(lighting.fog);
     Ok(scene)
 }
 
@@ -214,21 +233,11 @@ async fn prepare_project_scene(
     renderer: &mut Renderer<Window>,
     mount: &DirVfs,
     document: &SceneDocument,
-    hdr: bool,
-    ibl: bool,
-    fog: bool,
+    lighting: SceneLighting,
 ) -> Result<(World, SceneRenderer, StudioProps), Box<dyn Error>> {
     let catalog = StudioProps::load_project_document(mount, document)?;
-    let mut scene = prepare_scene(
-        renderer,
-        catalog.resources,
-        &Mode::Editor,
-        false,
-        hdr,
-        ibl,
-        fog,
-    )
-    .await?;
+    let mut scene =
+        prepare_scene(renderer, catalog.resources, &Mode::Editor, false, lighting).await?;
     let mut props = catalog.props;
     for model in catalog.models {
         let parts = renderer
@@ -280,8 +289,22 @@ impl Active {
         let (mut world, resources, camera) = mode.setup()?;
         let motion = matches!(mode, Mode::Courtyard).then(|| super::scene::motion(&mut world));
         let studio = matches!(mode, Mode::Editor);
-        let ibl = studio && options.ibl;
-        let fog = studio && options.fog;
+        let lighting = SceneLighting {
+            hdr: options.hdr,
+            ibl: studio && options.ibl,
+            fog: studio && options.fog,
+            cascades: studio && options.cascaded_shadows,
+            shadow_distance: options.shadow_distance.unwrap_or(
+                if studio && options.cascaded_shadows {
+                    30.0
+                } else {
+                    SHADOW_DISTANCE
+                },
+            ),
+        };
+        if lighting.cascades && lighting.shadow_distance != 30.0 {
+            return Err(std::io::Error::other("cascaded shadows have a fixed 30 m range").into());
+        }
         let present = if options.immediate {
             PresentMode::Immediate
         } else {
@@ -290,8 +313,7 @@ impl Active {
         let (renderer, scene) = block_on(async {
             let mut renderer =
                 Renderer::new(Arc::clone(&window), [size.width, size.height], present).await?;
-            let scene =
-                prepare_scene(&mut renderer, resources, mode, msaa4, options.hdr, ibl, fog).await?;
+            let scene = prepare_scene(&mut renderer, resources, mode, msaa4, lighting).await?;
             Ok::<_, mythraan_render::GpuError>((renderer, scene))
         })?;
         if options.benchmark.is_some() {
@@ -320,9 +342,7 @@ impl Active {
             window,
             renderer,
             scene,
-            hdr: options.hdr,
-            ibl,
-            fog,
+            lighting,
             benchmark: options.benchmark.clone().map(|options| StudioMeasurements {
                 options,
                 timing: None,
@@ -378,9 +398,7 @@ impl Active {
                         &mut self.renderer,
                         mount,
                         document,
-                        self.hdr,
-                        self.ibl,
-                        self.fog,
+                        self.lighting,
                     )) {
                         Ok((world, mut scene, mut props)) => {
                             props.inherit_mount(&editor.props, mount);
@@ -516,7 +534,7 @@ impl Active {
                     (&mut self.benchmark, timing, stats)
                 {
                     self.benchmark_finished = benchmark.record(
-                        [self.hdr, self.ibl, self.fog],
+                        self.lighting,
                         [size.width, size.height],
                         frame.viewport,
                         now,
