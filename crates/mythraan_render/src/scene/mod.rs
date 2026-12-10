@@ -8,6 +8,9 @@ mod extract;
 mod gpu_data;
 mod graph;
 mod hdr;
+#[cfg(test)]
+#[path = "ibl/bake.rs"]
+mod ibl_bake;
 mod instances;
 #[cfg(test)]
 mod material_tests;
