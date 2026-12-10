@@ -18,7 +18,7 @@ fn preview_pixel(ndc: vec2f, grid_enabled: bool) -> ViewportPixel {
     let eye = basis * -frame.view[3].xyz;
     let ray = basis * vec3f(ndc.x / frame.projection[0].x, ndc.y / frame.projection[1].y, -1);
     let direction = normalize(ray);
-    let horizon = preview_linear(vec3f(124, 132, 141));
+    let horizon = studio_horizon_color();
     let zenith = preview_linear(vec3f(58, 68, 80));
     var color = mix(horizon, zenith, smoothstep(0.0, 0.36, direction.y));
     let sun = smoothstep(0.9985, 0.9992, dot(direction, frame.light_direction_ambient.xyz));
@@ -44,7 +44,7 @@ fn preview_pixel(ndc: vec2f, grid_enabled: bool) -> ViewportPixel {
             let incidence = max(frame.light_direction_ambient.y, 0.0);
             let direct = frame.light_color_intensity.rgb * frame.light_color_intensity.w * incidence;
             let light = vec3f(frame.light_direction_ambient.w) + visibility(ground, normal, incidence) * direct;
-            color = mix(color, albedo * light, weight);
+            color = mix(color, apply_distance_fog(albedo * light, ground), weight);
         }
     }
     let corner = (ndc + 1.0) / max(fwidth(ndc), vec2f(1e-6)) - vec2f(40);

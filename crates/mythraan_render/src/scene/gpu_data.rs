@@ -123,6 +123,8 @@ impl SceneGpu {
             .create_shader(concat!(
                 include_str!("../../shaders/scene_lit.wgsl"),
                 "\n",
+                include_str!("../../shaders/scene_fog.wgsl"),
+                "\n",
                 include_str!("../../shaders/scene_pbr.wgsl"),
                 "\n",
                 include_str!("../../shaders/scene_pbr_ambient.wgsl"),

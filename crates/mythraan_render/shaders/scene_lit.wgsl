@@ -58,8 +58,9 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     let direct = frame.light_color_intensity.xyz * (frame.light_color_intensity.w * incidence);
     let base = material.base.rgb * textureSample(base_color_image, base_color_sampler, input.uv).rgb;
     if material.surface.z != 0.0 {
-        return vec4f(metallic_roughness_lighting(input, normal, incidence, base, 1.0), material.base.a);
+        let linear_rgb = metallic_roughness_lighting(input, normal, incidence, base, 1.0);
+        return vec4f(apply_distance_fog(linear_rgb, input.world_position), material.base.a);
     }
     let linear_rgb = base * (vec3f(frame.light_direction_ambient.w) + direct);
-    return vec4f(linear_rgb, material.base.a);
+    return vec4f(apply_distance_fog(linear_rgb, input.world_position), material.base.a);
 }

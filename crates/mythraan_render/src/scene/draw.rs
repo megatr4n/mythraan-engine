@@ -164,6 +164,7 @@ pub struct SceneRenderer {
     light_bytes: [u8; LIGHT_BYTES],
     lighting: [[f32; 4]; 2],
     editor_grid: bool,
+    distance_fog: bool,
     log_fit: bool,
     replay_shadow: bool,
     filter: ShadowFilter,
@@ -176,6 +177,13 @@ pub struct SceneRenderer {
 }
 
 impl SceneRenderer {
+    /// Enables the built-in distance fog for the scene color and Studio ground.
+    ///
+    /// The flag is read on the next draw. Existing targets and pipelines are reused.
+    pub fn set_distance_fog(&mut self, enabled: bool) {
+        self.distance_fog = enabled;
+    }
+
     /// Uploads the immutable scene catalog using the given color target format.
     pub async fn new(
         gpu: &mut Gpu,
@@ -223,6 +231,7 @@ impl SceneRenderer {
             light_bytes: [0; LIGHT_BYTES],
             lighting: crate::cube_lighting::light_uniforms(),
             editor_grid: true,
+            distance_fog: false,
             log_fit: false,
             replay_shadow: false,
             filter: ShadowFilter::Pcf,
@@ -661,7 +670,13 @@ impl SceneRenderer {
         }
         stats.collect = started.elapsed();
         Ok((
-            pack_globals(view, projection, self.lighting, camera.position(), false),
+            pack_globals(
+                view,
+                projection,
+                self.lighting,
+                camera.position(),
+                self.distance_fog,
+            ),
             stats,
         ))
     }
@@ -1026,6 +1041,10 @@ fn frame_uniform_packs_distance_fog_after_the_camera() {
     assert_eq!(decode(&on[176..]), [12.0, 1.0 / 20.0, 1.0, 0.0]);
     assert_eq!(&off[176..], &[0; 16]);
 }
+
+#[cfg(test)]
+#[path = "fog_metal_tests.rs"]
+mod fog_metal_tests;
 
 #[cfg(test)]
 #[path = "hdr/tests.rs"]

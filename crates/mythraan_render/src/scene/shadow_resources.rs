@@ -14,6 +14,7 @@ macro_rules! shadow_shader {
     ($($extra:expr),*) => {
         concat!(
             include_str!("../../shaders/scene_shadow.wgsl"), "\n",
+            include_str!("../../shaders/scene_fog.wgsl"), "\n",
             include_str!("../../shaders/scene_pbr.wgsl"), "\n",
             $($extra),*
         )
