@@ -2,6 +2,8 @@ mod events;
 mod glb_preview;
 mod props;
 mod scene;
+#[cfg(test)]
+mod walk_collision;
 mod window;
 
 use crate::{StudioOptions, StudioOverlay};
