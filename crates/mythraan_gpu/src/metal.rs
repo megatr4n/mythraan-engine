@@ -450,6 +450,26 @@ impl Gpu {
         measure_completion: bool,
         on_submit: impl FnMut(),
     ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
+        self.draw_scene_with_cascades(
+            surface,
+            (scene, None),
+            target,
+            overlay,
+            measure_completion,
+            on_submit,
+        )
+    }
+
+    /// Presents a scene with an optional far depth writer after the near writer.
+    pub fn draw_scene_with_cascades(
+        &mut self,
+        surface: &mut Surface,
+        (scene, far_shadow): (ScenePasses<'_>, Option<ShadowPass<'_>>),
+        target: SceneTarget<'_>,
+        overlay: Option<SceneOverlay<'_>>,
+        measure_completion: bool,
+        on_submit: impl FnMut(),
+    ) -> Result<(FrameStatus, Option<FrameTiming>, BatchEncoding), GpuError> {
         self.draw_scene_presentation(
             surface,
             scene,
@@ -457,6 +477,7 @@ impl Gpu {
                 scene: target,
                 overlay,
                 hdr: None,
+                far_shadow,
             },
             measure_completion,
             on_submit,
@@ -483,6 +504,7 @@ impl Gpu {
                 },
                 overlay,
                 hdr: Some(hdr),
+                far_shadow: None,
             },
             measure_completion,
             on_submit,

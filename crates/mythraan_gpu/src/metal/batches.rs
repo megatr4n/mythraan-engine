@@ -94,6 +94,7 @@ pub struct HdrComposite<'a> {
 pub(super) struct ScenePresentation<'a> {
     pub scene: SceneTarget<'a>,
     pub overlay: Option<super::SceneOverlay<'a>>,
+    pub far_shadow: Option<ShadowPass<'a>>,
     pub hdr: Option<HdrComposite<'a>>,
 }
 
@@ -112,6 +113,8 @@ pub struct BatchEncoding {
     pub encode: Duration,
     /// CPU time encoding the optional shadow writer.
     pub shadow_encode: Duration,
+    /// CPU time encoding the far writer, when cascades are enabled.
+    pub far_shadow_encode: Duration,
 }
 
 impl Gpu {
@@ -125,6 +128,7 @@ impl Gpu {
         ScenePresentation {
             scene: target,
             overlay,
+            far_shadow,
             hdr,
         }: ScenePresentation<'_>,
     ) -> Result<&super::uploads::Staging, GpuError> {
@@ -182,27 +186,37 @@ impl Gpu {
                 },
             )?;
         }
-        if let Some(shadow) = &passes.shadow {
-            self.validate_shadow_bindings(shadow, scene)?;
-        }
+        let shadows = [passes.shadow.as_ref(), far_shadow.as_ref()];
+        self.validate_shadow_maps(shadows, scene)?;
         let uniform = wgpu::BufferUsages::UNIFORM;
         let globals = (&scene.frame_upload, uniform);
-        let instance = scene
-            .instance_upload
-            .as_ref()
-            .map(|u| (u, wgpu::BufferUsages::STORAGE));
-        let light = passes.shadow.as_ref().map(|pass| (&pass.upload, uniform));
-        let staging = match (light, instance) {
-            (Some(l), Some(i)) => self.stage_frame_buffers(encoder, serial, &[globals, l, i])?,
-            (Some(l), None) => self.stage_frame_buffers(encoder, serial, &[globals, l])?,
-            (None, Some(i)) => self.stage_frame_buffers(encoder, serial, &[globals, i])?,
-            (None, None) => self.stage_frame_buffers(encoder, serial, &[globals])?,
-        };
+        let mut uploads = [globals; 4];
+        let source_uploads = shadows
+            .into_iter()
+            .flatten()
+            .map(|pass| (&pass.upload, uniform))
+            .chain(
+                scene
+                    .instance_upload
+                    .as_ref()
+                    .map(|u| (u, wgpu::BufferUsages::STORAGE)),
+            );
+        let mut count = 1;
+        for upload in source_uploads {
+            uploads[count] = upload;
+            count += 1;
+        }
+        let staging = self.stage_frame_buffers(encoder, serial, &uploads[..count])?;
         timing.upload = start.elapsed();
-        if let Some(shadow) = &passes.shadow {
-            let started = Instant::now();
-            self.encode_shadow(encoder, shadow, scene)?;
-            timing.shadow_encode = started.elapsed();
+        for (shadow, elapsed) in shadows
+            .into_iter()
+            .zip([&mut timing.shadow_encode, &mut timing.far_shadow_encode])
+        {
+            if let Some(shadow) = shadow {
+                let started = Instant::now();
+                self.encode_shadow(encoder, shadow, scene)?;
+                *elapsed = started.elapsed();
+            }
         }
 
         let [r, g, b, a] = scene.clear;
@@ -278,20 +292,31 @@ impl Gpu {
         Ok(staging)
     }
 
-    fn validate_shadow_bindings(
+    fn validate_shadow_maps(
         &self,
-        shadow: &ShadowPass<'_>,
+        [near, far]: [Option<&ShadowPass<'_>>; 2],
         scene: &IndexedScene<'_>,
     ) -> Result<(), GpuError> {
+        let Some(near) = near else {
+            return if far.is_some() {
+                Err(GpuError::InvalidDescriptor(
+                    "far shadow requires a near writer",
+                ))
+            } else {
+                Ok(())
+            };
+        };
         let reader = self.group_resources(scene.frame)?;
-        let mut maps = reader.iter().filter_map(|resource| match resource {
+        let maps = reader.iter().filter_map(|resource| match resource {
             BoundResource::DepthTexture(map) => Some(map),
             _ => None,
         });
-        // The same live view has the same extent, format, and sample count.
-        if maps.next() != Some(&shadow.map.0) || maps.next().is_some() {
+        // Identical live views have identical size, format and sample count.
+        if far.is_some_and(|far| near.map.0 == far.map.0)
+            || !maps.eq(std::iter::once(&near.map.0).chain(far.map(|pass| &pass.map.0)))
+        {
             return Err(GpuError::InvalidDescriptor(
-                "shadow writer and reader must use the same map",
+                "shadow writers and reader must use the same maps in order",
             ));
         }
         let bound_buffer = |resources: &[BoundResource], buffer: &BufferHandle| {
@@ -299,12 +324,14 @@ impl Gpu {
                 .iter()
                 .any(|resource| matches!(resource, BoundResource::Buffer(key) if *key == buffer.0))
         };
-        if !bound_buffer(reader, shadow.upload.buffer)
-            || !bound_buffer(self.group_resources(shadow.light)?, shadow.upload.buffer)
-        {
-            return Err(GpuError::InvalidDescriptor(
-                "shadow light upload does not match both passes",
-            ));
+        for shadow in std::iter::once(near).chain(far) {
+            if !bound_buffer(reader, shadow.upload.buffer)
+                || !bound_buffer(self.group_resources(shadow.light)?, shadow.upload.buffer)
+            {
+                return Err(GpuError::InvalidDescriptor(
+                    "shadow light upload does not match both passes",
+                ));
+            }
         }
         if let Some(upload) = &scene.instance_upload
             && !bound_buffer(self.group_resources(scene.objects)?, upload.buffer)
@@ -361,7 +388,7 @@ impl Gpu {
         let shadow = passes.shadow.as_ref().ok_or(GpuError::InvalidDescriptor(
             "shadow diagnostic requires a writer",
         ))?;
-        self.validate_shadow_bindings(shadow, &passes.main)?;
+        self.validate_shadow_maps([Some(shadow), None], &passes.main)?;
         self.wait_idle()?;
         let mut times = [Duration::ZERO; 2];
         for (writer, elapsed) in [false, true].into_iter().zip(&mut times) {

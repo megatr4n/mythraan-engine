@@ -92,6 +92,18 @@ impl Gpu {
         target: &TextureHandle,
         scene: super::ScenePasses<'_>,
         attachments: super::SceneTarget<'_>,
+        on_submit: impl FnMut(),
+    ) -> Result<Vec<u8>, GpuError> {
+        self.capture_scene_with_cascades(target, (scene, None), attachments, on_submit)
+            .await
+    }
+
+    /// Captures the opaque scene with an optional second depth writer.
+    pub async fn capture_scene_with_cascades(
+        &mut self,
+        target: &TextureHandle,
+        (scene, far_shadow): (super::ScenePasses<'_>, Option<super::ShadowPass<'_>>),
+        attachments: super::SceneTarget<'_>,
         mut on_submit: impl FnMut(),
     ) -> Result<Vec<u8>, GpuError> {
         self.capture_draw(
@@ -102,6 +114,7 @@ impl Gpu {
                     scene: attachments,
                     overlay: None,
                     hdr: None,
+                    far_shadow,
                 },
                 &mut BatchEncoding::default(),
                 &mut on_submit,
@@ -130,6 +143,7 @@ impl Gpu {
                     },
                     overlay,
                     hdr: Some(hdr),
+                    far_shadow: None,
                 },
                 &mut BatchEncoding::default(),
                 &mut on_submit,
