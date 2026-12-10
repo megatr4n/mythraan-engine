@@ -6,6 +6,9 @@ use mythraan_math::{
     glam::{DMat4, DVec2, DVec3, Mat4},
 };
 
+/// Receiver start, end and map size for the near and far Studio cascades.
+pub const CASCADES: [(f64, f64, u32); 2] = [(0.1, 11.0, 1024), (9.0, 30.0, 2048)];
+
 /// The light-space footprint of a finite camera frustum.
 #[derive(Clone, Copy, Debug)]
 pub struct ShadowFit {
@@ -31,10 +34,23 @@ impl ShadowFit {
         light: DVec3,
         resolution: u32,
     ) -> Option<Self> {
+        Self::slice(camera, aspect, [0.1, distance], light, resolution)
+    }
+
+    /// Fits a finite slice of the scene camera in double precision.
+    pub fn slice(
+        camera: Camera,
+        aspect: f64,
+        [near, distance]: [f64; 2],
+        light: DVec3,
+        resolution: u32,
+    ) -> Option<Self> {
         if !aspect.is_finite()
             || aspect <= 0.0
             || !distance.is_finite()
-            || distance <= 0.1
+            || !near.is_finite()
+            || near <= 0.0
+            || distance <= near
             || resolution <= 8
         {
             return None;
@@ -47,7 +63,7 @@ impl ShadowFit {
         };
         let basis = DMat4::look_to_rh(DVec3::ZERO, -light, up);
         let tan = 1.0 / 3.0_f64.sqrt();
-        let middle = (distance + 0.1) * 0.5;
+        let middle = (distance + near) * 0.5;
         let radius =
             DVec3::new(distance * tan * aspect, distance * tan, distance - middle).length();
         let n = f64::from(resolution);
@@ -126,6 +142,47 @@ impl ShadowFit {
 mod tests {
     use super::*;
     use mythraan_math::glam::Vec3;
+
+    #[test]
+    fn cascade_fits_cover_the_overlap_and_snap_in_world_space() {
+        let light = DVec3::new(-3., 5., 4.).normalize();
+        for z in [0.0, 65_536.0, 4_194_304.0] {
+            let p = Vec3::Z * z;
+            let camera = Camera::looking_at(p, p - Vec3::Z, 1.0).unwrap();
+            let turned = Camera::looking_at(p, p + Vec3::new(0.1, 0.2, -1.), 1.0).unwrap();
+            let moved = Camera::looking_at(p + Vec3::X, p + Vec3::X - Vec3::Z, 1.0).unwrap();
+            for (start, end, resolution) in CASCADES {
+                let fit = ShadowFit::slice(camera, 1.5, [start, end], light, resolution).unwrap();
+                let rotated =
+                    ShadowFit::slice(turned, 1.5, [start, end], light, resolution).unwrap();
+                let shifted =
+                    ShadowFit::slice(moved, 1.5, [start, end], light, resolution).unwrap();
+                assert_eq!(fit.radius, rotated.radius);
+                let cells = (shifted.center - fit.center) / fit.texel;
+                assert!(cells.abs_diff_eq(cells.round(), 1e-7));
+                assert!(fit.half_width >= fit.radius + 4.0 * fit.texel - 1e-12);
+                for distance in [9., 11.] {
+                    let h = distance / 3.0_f64.sqrt();
+                    for x in [-1.5, 1.5] {
+                        for y in [-1., 1.] {
+                            let receiver = p.as_dvec3() + DVec3::new(x * h, y * h, -distance);
+                            for upstream in [0., 120.] {
+                                let caster = receiver + light * upstream;
+                                let b = Aabb {
+                                    min: (caster - DVec3::splat(0.025)).as_vec3(),
+                                    max: (caster + DVec3::splat(0.025)).as_vec3(),
+                                };
+                                assert!({
+                                    let mut fit = fit;
+                                    fit.include_caster(&b)
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn snap_moves_by_whole_texels_and_keeps_large_coordinate_casters() {
