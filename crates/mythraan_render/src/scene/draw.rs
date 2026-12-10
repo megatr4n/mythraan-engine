@@ -1619,3 +1619,7 @@ mod tests {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "draw/cascade_tests.rs"]
+mod cascade_tests;
