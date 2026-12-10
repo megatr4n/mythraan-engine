@@ -11,7 +11,7 @@ use mythraan_gpu::{
 
 use super::{Mesh, SceneResources, components::SceneMaterial};
 
-pub(super) const GLOBAL_BYTES: usize = 176;
+pub(super) const GLOBAL_BYTES: usize = 192;
 pub(super) const MATERIAL_BYTES: usize = 32;
 pub(super) type MaterialImage = ([u32; 2], ColorFormat);
 

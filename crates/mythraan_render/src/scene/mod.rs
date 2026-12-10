@@ -5,6 +5,7 @@ use mythraan_math::{camera::reversed_perspective, glam::Mat4};
 mod components;
 mod draw;
 mod extract;
+mod fog;
 mod gpu_data;
 mod graph;
 mod hdr;

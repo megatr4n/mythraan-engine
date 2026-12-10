@@ -4,6 +4,7 @@ struct FrameUniform {
     light_direction_ambient: vec4f,
     light_color_intensity: vec4f,
     eye: vec4f,
+    fog: vec4f,
 }
 
 struct ShadowUniform {

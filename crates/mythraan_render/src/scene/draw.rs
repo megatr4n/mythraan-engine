@@ -661,7 +661,7 @@ impl SceneRenderer {
         }
         stats.collect = started.elapsed();
         Ok((
-            pack_globals(view, projection, self.lighting, camera.position()),
+            pack_globals(view, projection, self.lighting, camera.position(), false),
             stats,
         ))
     }
@@ -982,18 +982,49 @@ fn pack_globals(
     projection: Mat4,
     lighting: [[f32; 4]; 2],
     eye: Vec3,
+    fog_enabled: bool,
 ) -> [u8; GLOBAL_BYTES] {
     let values = view
         .to_cols_array()
         .into_iter()
         .chain(projection.to_cols_array())
         .chain(lighting.into_iter().flatten())
-        .chain(eye.extend(0.0).to_array());
+        .chain(eye.extend(0.0).to_array())
+        .chain(super::fog::uniform(fog_enabled));
     let mut bytes = [0; GLOBAL_BYTES];
     for (output, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(values) {
         *output = value.to_le_bytes();
     }
     bytes
+}
+
+#[cfg(test)]
+#[test]
+fn frame_uniform_packs_distance_fog_after_the_camera() {
+    let view = Mat4::IDENTITY;
+    let projection = Mat4::from_scale(Vec3::new(2.0, 3.0, 4.0));
+    let lights = [[3.0, 2.0, 1.0, 0.25], [0.25, 0.5, 0.75, 1.0]];
+    let eye = Vec3::new(1.0, 2.0, 3.0);
+    let off = pack_globals(view, projection, lights, eye, false);
+    let on = pack_globals(view, projection, lights, eye, true);
+    let decode = |bytes: &[u8]| {
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| f32::from_le_bytes(*word))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(on.len(), 192);
+    assert_eq!(&on[..176], &off[..176]);
+    assert_eq!(
+        decode(&on[..128]),
+        [view.to_cols_array(), projection.to_cols_array()].concat()
+    );
+    assert_eq!(decode(&on[128..160]), lights.concat());
+    assert_eq!(decode(&on[160..176]), [1.0, 2.0, 3.0, 0.0]);
+    assert_eq!(decode(&on[176..]), [12.0, 1.0 / 20.0, 1.0, 0.0]);
+    assert_eq!(&off[176..], &[0; 16]);
 }
 
 #[cfg(test)]
