@@ -24,8 +24,8 @@ use winit::{
 };
 
 use crate::{
-    STUDIO_CUBE_MESH_ID, StudioInput, StudioOverlay, StudioSceneRequest, StudioSceneResponse,
-    StudioView, studio_edit::sync_model_parts, studio_outliner,
+    STUDIO_CUBE_MESH_ID, StudioInput, StudioOptions, StudioOverlay, StudioSceneRequest,
+    StudioSceneResponse, StudioView, studio_edit::sync_model_parts, studio_outliner,
 };
 
 use super::{
@@ -49,6 +49,7 @@ pub(super) fn run(
     mode: Mode,
     msaa4: bool,
     overlay: Option<Box<dyn StudioOverlay>>,
+    options: StudioOptions,
 ) -> Result<(), Box<dyn Error>> {
     if overlay.is_some() {
         eprintln!(
@@ -64,6 +65,7 @@ pub(super) fn run(
         msaa4,
         active: None,
         overlay,
+        options,
         error: None,
     };
     EventLoop::new()?.run_app(&mut app)?;
@@ -75,6 +77,7 @@ struct App {
     msaa4: bool,
     active: Option<Active>,
     overlay: Option<Box<dyn StudioOverlay>>,
+    options: StudioOptions,
     error: Option<Box<dyn Error>>,
 }
 
@@ -82,6 +85,7 @@ struct Active {
     window: Arc<Window>,
     renderer: Renderer<Window>,
     scene: SceneRenderer,
+    hdr: bool,
     world: World,
     motion: Option<Schedule>,
     previous_frame: Instant,
@@ -111,8 +115,13 @@ async fn prepare_scene(
     resources: SceneResources,
     mode: &Mode,
     msaa4: bool,
+    hdr: bool,
 ) -> Result<SceneRenderer, mythraan_render::GpuError> {
-    let mut scene = renderer.prepare_scene(resources).await?;
+    let mut scene = if hdr {
+        renderer.prepare_hdr_scene(resources).await?
+    } else {
+        renderer.prepare_scene(resources).await?
+    };
     renderer
         .enable_scene_shadows(&mut scene, SHADOW_DISTANCE, true)
         .await?;
@@ -139,9 +148,10 @@ async fn prepare_project_scene(
     renderer: &mut Renderer<Window>,
     mount: &DirVfs,
     document: &SceneDocument,
+    hdr: bool,
 ) -> Result<(World, SceneRenderer, StudioProps), Box<dyn Error>> {
     let catalog = StudioProps::load_project_document(mount, document)?;
-    let mut scene = prepare_scene(renderer, catalog.resources, &Mode::Editor, false).await?;
+    let mut scene = prepare_scene(renderer, catalog.resources, &Mode::Editor, false, hdr).await?;
     let mut props = catalog.props;
     for model in catalog.models {
         let parts = renderer
@@ -165,6 +175,7 @@ impl Active {
         mode: &Mode,
         msaa4: bool,
         editor: bool,
+        options: &StudioOptions,
     ) -> Result<Self, Box<dyn Error>> {
         let attributes = Window::default_attributes();
         let attributes = if matches!(mode, Mode::LayoutPreview) {
@@ -198,13 +209,17 @@ impl Active {
                 PresentMode::Vsync,
             )
             .await?;
-            let scene = prepare_scene(&mut renderer, resources, mode, msaa4).await?;
+            let scene = prepare_scene(&mut renderer, resources, mode, msaa4, options.hdr).await?;
             Ok::<_, mythraan_render::GpuError>((renderer, scene))
         })?;
         let editor = if editor {
             let props = StudioProps::new(&mut world)?;
             Some(EditorWindow {
-                painter: block_on(renderer.prepare_ui())?,
+                painter: if options.hdr {
+                    block_on(renderer.prepare_display_ui())?
+                } else {
+                    block_on(renderer.prepare_ui())?
+                },
                 events: Events::default(),
                 fps: Fps::default(),
                 started: Instant::now(),
@@ -220,6 +235,7 @@ impl Active {
             window,
             renderer,
             scene,
+            hdr: options.hdr,
             world,
             motion,
             previous_frame: Instant::now(),
@@ -264,7 +280,12 @@ impl Active {
                             .iter()
                             .any(|object| object.mesh != STUDIO_CUBE_MESH_ID))
                 {
-                    match block_on(prepare_project_scene(&mut self.renderer, mount, document)) {
+                    match block_on(prepare_project_scene(
+                        &mut self.renderer,
+                        mount,
+                        document,
+                        self.hdr,
+                    )) {
                         Ok((world, mut scene, mut props)) => {
                             props.inherit_mount(&editor.props, mount);
                             if !self.grid_visible {
@@ -473,7 +494,13 @@ impl Drop for Active {
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.active.is_none() {
-            match Active::open(event_loop, &self.mode, self.msaa4, self.overlay.is_some()) {
+            match Active::open(
+                event_loop,
+                &self.mode,
+                self.msaa4,
+                self.overlay.is_some(),
+                &self.options,
+            ) {
                 Ok(window) => self.active = Some(window),
                 Err(error) => {
                     self.error = Some(error);

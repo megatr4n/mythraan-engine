@@ -226,18 +226,22 @@ impl SceneFiles {
     fn proceed(&mut self, leave: Leave) {
         match leave {
             Leave::Close => self.close = true,
-            Leave::Open(path) => match self.mounted().and_then(|mount| {
-                SceneDocument::load(mount, &path).map_err(|error| error.to_string())
-            }) {
-                Ok(document) => {
-                    self.pending = Some((
-                        Some(StudioSceneRequest::Replace(document)),
-                        Operation::Open(path),
-                    ))
+            Leave::Open(path) => {
+                if let Err(error) = self.open(path) {
+                    self.dialog = Some(Dialog::Error(error));
                 }
-                Err(error) => self.dialog = Some(Dialog::Error(error)),
-            },
+            }
         }
+    }
+
+    pub(crate) fn open(&mut self, path: String) -> Result<(), String> {
+        let document = SceneDocument::load(self.mounted()?, &path)
+            .map_err(|error| format!("{path}: {error}"))?;
+        self.pending = Some((
+            Some(StudioSceneRequest::Replace(document)),
+            Operation::Open(path),
+        ));
+        Ok(())
     }
 
     fn save(&mut self, then: Option<Leave>) {

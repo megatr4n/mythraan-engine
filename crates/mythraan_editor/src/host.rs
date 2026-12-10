@@ -6,8 +6,9 @@ use mythraan_ecs::{Entity, World};
 use mythraan_reflect::RegisterTypeError;
 use mythraan_runtime::{
     DeleteStudioProp, PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey,
-    StudioModifiers, StudioOverlay, StudioSceneError, StudioSceneRequest, StudioSceneResponse,
-    StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio,
+    StudioModifiers, StudioOptions, StudioOverlay, StudioSceneError, StudioSceneRequest,
+    StudioSceneResponse, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex,
+    run_studio_with_options,
 };
 
 use crate::{
@@ -34,6 +35,16 @@ pub fn run_with_scene_directory(
     app: &mut App,
     directory: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    run_with_options(app, directory, None, StudioOptions::default())
+}
+
+/// Opens the editor with a mounted directory, optional scene path, and window options.
+pub fn run_with_options(
+    app: &mut App,
+    directory: &Path,
+    scene: Option<String>,
+    options: StudioOptions,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mount = DirVfs::new(directory)?;
     let mut panels = app
         .world_mut()
@@ -43,12 +54,18 @@ pub fn run_with_scene_directory(
             std::io::Error::other("register EditorPlugin before launching the studio")
         })??;
     panels.files.mount = Some(Arc::new(mount));
-    run_studio(Host {
-        panels,
-        modifiers: StudioModifiers::default(),
-        view: None,
-        primary_down: false,
-    })
+    if let Some(scene) = scene {
+        panels.files.open(scene).map_err(io::Error::other)?;
+    }
+    run_studio_with_options(
+        Host {
+            panels,
+            modifiers: StudioModifiers::default(),
+            view: None,
+            primary_down: false,
+        },
+        options,
+    )
 }
 
 struct Host {

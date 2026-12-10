@@ -228,27 +228,43 @@ pub trait StudioOverlay {
 
 /// Runs the studio scene with an editor overlay on a supported native platform.
 pub fn run_studio(overlay: impl StudioOverlay + 'static) -> Result<(), Box<dyn std::error::Error>> {
-    run_studio_window(overlay, false)
+    run_studio_window(overlay, false, StudioOptions::default())
+}
+
+/// Options for opening the Studio window.
+#[derive(Clone, Default)]
+pub struct StudioOptions {
+    /// Render the viewport through a fixed-exposure HDR intermediate.
+    pub hdr: bool,
+}
+
+/// Opens Studio with explicitly selected rendering options.
+pub fn run_studio_with_options(
+    overlay: impl StudioOverlay + 'static,
+    options: StudioOptions,
+) -> Result<(), Box<dyn std::error::Error>> {
+    run_studio_window(overlay, false, options)
 }
 
 /// Opens the neutral studio viewport in a 1440 × 900 reference drawable.
 pub fn run_studio_layout_preview(
     overlay: impl StudioOverlay + 'static,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    run_studio_window(overlay, true)
+    run_studio_window(overlay, true, StudioOptions::default())
 }
 
 fn run_studio_window(
     overlay: impl StudioOverlay + 'static,
     layout_preview: bool,
+    options: StudioOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     {
-        crate::studio::launch_editor(Box::new(overlay), layout_preview)
+        crate::studio::launch_editor(Box::new(overlay), layout_preview, options)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = layout_preview;
+        let _ = (layout_preview, options);
         drop(overlay);
         Err(std::io::Error::other("The studio requires macOS with a Metal adapter").into())
     }

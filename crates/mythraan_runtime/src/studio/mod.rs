@@ -4,7 +4,7 @@ mod props;
 mod scene;
 mod window;
 
-use crate::StudioOverlay;
+use crate::{StudioOptions, StudioOverlay};
 use mythraan_core::vfs::DirVfs;
 use std::{error::Error, ffi::OsString};
 
@@ -18,10 +18,15 @@ pub fn run_walkthrough(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     }
     if let Some(preview) = preview_path(args)? {
         let mount = DirVfs::new(".")?;
-        return window::run(load_preview(&mount, preview)?, false, None);
+        return window::run(
+            load_preview(&mount, preview)?,
+            false,
+            None,
+            StudioOptions::default(),
+        );
     }
     let (mode, msaa4) = options(args)?;
-    window::run(mode, msaa4, None)
+    window::run(mode, msaa4, None, StudioOptions::default())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -54,7 +59,12 @@ fn preview_path(args: &[OsString]) -> Result<Option<PreviewPath<'_>>, std::io::E
 /// # Errors
 /// Returns an error if the model cannot be loaded, converted, or rendered.
 pub fn run_glb_preview(mount: &DirVfs, path: &str) -> Result<(), Box<dyn Error>> {
-    window::run(load_preview(mount, PreviewPath::Glb(path))?, false, None)
+    window::run(
+        load_preview(mount, PreviewPath::Glb(path))?,
+        false,
+        None,
+        StudioOptions::default(),
+    )
 }
 
 fn load_preview(mount: &DirVfs, input: PreviewPath<'_>) -> Result<scene::Mode, Box<dyn Error>> {
@@ -74,13 +84,14 @@ fn load_preview(mount: &DirVfs, input: PreviewPath<'_>) -> Result<scene::Mode, B
 pub(crate) fn launch_editor(
     overlay: Box<dyn StudioOverlay>,
     layout_preview: bool,
+    options: StudioOptions,
 ) -> Result<(), Box<dyn Error>> {
     let mode = if layout_preview {
         scene::Mode::LayoutPreview
     } else {
         scene::Mode::Editor
     };
-    window::run(mode, false, Some(overlay))
+    window::run(mode, false, Some(overlay), options)
 }
 
 fn options(args: &[std::ffi::OsString]) -> Result<(scene::Mode, bool), std::io::Error> {
