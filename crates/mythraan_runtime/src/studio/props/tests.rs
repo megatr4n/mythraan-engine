@@ -41,14 +41,14 @@ fn textured_import_reuses_upload_preserves_other_placement_and_retries_failures(
     let first = props
         .import_textured(&mut world, &mount, path, |parts| {
             assert_eq!(parts.len(), 2);
-            assert!(parts[0].base_color_texture.is_none());
-            assert!(parts[1].base_color_texture.is_some());
+            assert!(parts[0].base.base_color_texture.is_none());
+            assert!(parts[1].base.base_color_texture.is_some());
             Ok(parts
                 .into_iter()
                 .map(|part| {
                     (
-                        catalog.insert_mesh(part.mesh),
-                        catalog.insert_material(part.material),
+                        catalog.insert_mesh(part.base.mesh),
+                        catalog.insert_material(part.base.material),
                     )
                 })
                 .collect())
@@ -128,16 +128,28 @@ fn textured_scene_reopens_two_independent_placements_in_v1_order() {
     let project = textured_project();
     let mount = Arc::new(DirVfs::new(&project.0).unwrap());
     let path = "signal-panel/panel.gltf";
+    add_test_packed_map(&project, path);
+    fs::copy(
+        project.0.join("signal-panel/plate.png"),
+        project.0.join("signal-panel/surface.png"),
+    )
+    .unwrap();
     let (mut world, mut resources, _) = super::super::scene::Mode::Editor.setup().unwrap();
     let mut props = StudioProps::new(&mut world).unwrap();
     let first = props
         .import_textured(&mut world, &mount, path, |parts| {
+            let rest = &parts[1].surface;
+            assert_eq!((rest.metallic, rest.roughness), (0.0, 1.0));
+            assert_eq!(
+                rest.texture.as_ref().unwrap().pixels.role(),
+                mythraan_assets::TextureRole::Linear
+            );
             Ok(parts
                 .into_iter()
                 .map(|part| {
                     (
-                        resources.insert_mesh(part.mesh),
-                        resources.insert_material(part.material),
+                        resources.insert_mesh(part.base.mesh),
+                        resources.insert_material(part.base.material),
                     )
                 })
                 .collect())
@@ -202,11 +214,26 @@ fn textured_scene_reopens_two_independent_placements_in_v1_order() {
         .unwrap_or_else(|_| panic!("expected exactly one upload"));
     assert_eq!((model.id, model.path.as_str()), (id, moved));
     assert_eq!(model.parts.len(), 2);
-    assert!(model.parts[1].base_color_texture.is_some());
+    assert!(model.parts[1].base.base_color_texture.is_some());
+    let surface = &model.parts[1].surface;
+    assert_eq!((surface.metallic, surface.roughness), (0.0, 1.0));
+    let packed = surface.texture.as_ref().unwrap();
+    assert_eq!(packed.pixels.role(), mythraan_assets::TextureRole::Linear);
+    assert_eq!(
+        packed.pixels.rgba8(),
+        model.parts[1]
+            .base
+            .base_color_texture
+            .as_ref()
+            .unwrap()
+            .pixels
+            .rgba8(),
+    );
     let handles = model
         .parts
         .into_iter()
         .map(|part| {
+            let part = part.base;
             let material = match part.base_color_texture {
                 Some(texture) => resources.insert_textured_material(part.material, texture),
                 None => resources.insert_material(part.material),
@@ -233,11 +260,11 @@ fn textured_scene_reopens_two_independent_placements_in_v1_order() {
     let other = copies.next().unwrap().0;
     let other_transform = *reopened.get::<Transform>(other).unwrap();
 
-    fs::remove_file(project.0.join("signal-panel/plate.png")).unwrap();
+    fs::remove_file(project.0.join("signal-panel/surface.png")).unwrap();
     let error = StudioProps::load_project_document(&fresh_mount, &document)
         .err()
         .unwrap();
-    assert!(error.to_string().contains("plate.png"));
+    assert!(error.to_string().contains("surface.png"));
     assert_eq!(studio_outliner(&reopened), before);
     assert_eq!(fs::read(project.0.join(scene_path)).unwrap(), saved_bytes);
 
@@ -448,4 +475,38 @@ fn reopens_a_saved_scene_after_moving_its_model_and_preserves_live_state_if_the_
     ));
     assert!(live.is_alive(first));
     assert_eq!(studio_outliner(&live), objects);
+}
+
+#[test]
+fn pbr_studio_rejects_a_missing_packed_map_before_assigning_an_identity() {
+    let project = textured_project();
+    let mount = Arc::new(DirVfs::new(&project.0).unwrap());
+    let path = "signal-panel/panel.gltf";
+    add_test_packed_map(&project, path);
+    let (mut world, _, _) = super::super::scene::Mode::Editor.setup().unwrap();
+    let mut props = StudioProps::new(&mut world).unwrap();
+    let before = studio_outliner(&world);
+    let error = props
+        .import_textured(&mut world, &mount, path, |_| {
+            panic!("missing packed map reached the upload")
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("surface.png"), "{error}");
+    assert!(!project.0.join("signal-panel/panel.gltf.meta").exists());
+    assert_eq!(studio_outliner(&world), before);
+}
+
+fn add_test_packed_map(project: &Project, path: &str) {
+    let path = project.0.join(path);
+    let manifest = fs::read_to_string(&path).unwrap();
+    let manifest = manifest
+        .replacen(
+            "\"baseColorTexture\": {\n          \"index\": 0",
+            "\"metallicRoughnessTexture\": { \"index\": 0 },\n        \"baseColorTexture\": {\n          \"index\": 1",
+            1,
+        )
+        .replacen("\"source\": 0", "\"source\": 1", 1)
+        .replacen("\"textures\": [", "\"textures\": [ { \"sampler\": 0, \"source\": 0 },", 1)
+        .replacen("\"images\": [", "\"images\": [ { \"uri\": \"surface.png\" },", 1);
+    fs::write(path, manifest).unwrap();
 }

@@ -5,13 +5,13 @@ use std::{
 };
 
 use mythraan_assets::{
-    load_glb_metadata, load_gltf_metadata, load_static_material_model_gltf, load_static_model_glb,
+    load_glb_metadata, load_gltf_metadata, load_static_model_glb, load_static_pbr_model_gltf,
     locate_model_assets,
 };
 use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
 use mythraan_ecs::{Entity, World};
 use mythraan_math::{aabb::Aabb, transform::Transform};
-use mythraan_render::scene::{MaterialRef, MeshRef, ModelPart, SceneResources};
+use mythraan_render::scene::{MaterialRef, MeshRef, PbrModelPart, SceneResources};
 use mythraan_scene::{SceneDocument, SceneObject};
 
 use crate::{
@@ -39,7 +39,7 @@ pub(in crate::studio) struct PendingModel {
     pub(in crate::studio) id: AssetId,
     pub(in crate::studio) path: String,
     pub(in crate::studio) bounds: Aabb,
-    pub(in crate::studio) parts: Vec<ModelPart>,
+    pub(in crate::studio) parts: Vec<PbrModelPart>,
 }
 
 impl StudioProps {
@@ -62,7 +62,7 @@ impl StudioProps {
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("gltf"))
             {
-                let (bounds, parts) = load_static_material_model_gltf(mount, &path)
+                let (bounds, parts) = load_static_pbr_model_gltf(mount, &path)
                     .map_err(|error| io::Error::other(format!("model {id} '{path}': {error}")))
                     .and_then(|model| {
                         pack_textured_model(model).map_err(|error| {

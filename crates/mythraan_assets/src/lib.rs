@@ -18,8 +18,8 @@ pub use glb::{
 pub use metadata::{AssetImport, AssetMetadata, AssetMetadataError};
 pub use metadata_source::{
     GlbCatalogError, GlbMetadataError, GltfImportError, ImportedGlb, ImportedGltf,
-    import_glb_asset, import_gltf_asset, load_glb_metadata, load_gltf_metadata, locate_glb_assets,
-    locate_model_assets,
+    import_glb_asset, import_gltf_asset, import_pbr_gltf_asset, load_glb_metadata,
+    load_gltf_metadata, locate_glb_assets, locate_model_assets,
 };
 pub use source::{GlbLoadError, load_static_glb, load_static_model_glb};
 pub use texture::{

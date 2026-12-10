@@ -8,15 +8,15 @@ use std::{
 };
 
 use mythraan_assets::{
-    GlbMetadataError, import_glb_asset, import_gltf_asset, load_gltf_metadata,
-    load_static_material_model_gltf, locate_model_assets,
+    GlbMetadataError, import_glb_asset, import_pbr_gltf_asset, load_gltf_metadata,
+    load_static_pbr_model_gltf, locate_model_assets,
 };
 use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
 use mythraan_ecs::{Entity, World};
 use mythraan_math::{glam::Vec3, transform::Transform};
 use mythraan_render::{
     GpuError,
-    scene::{MaterialRef, Mesh, MeshRef, ModelPart, ModelUploadError},
+    scene::{MaterialRef, Mesh, MeshRef, ModelUploadError, PbrModelPart},
 };
 
 use crate::{
@@ -205,7 +205,7 @@ impl StudioProps {
         world: &mut World,
         mount: &Arc<DirVfs>,
         path: &str,
-        upload: impl FnOnce(Vec<ModelPart>) -> Result<Vec<(MeshRef, MaterialRef)>, ModelUploadError>,
+        upload: impl FnOnce(Vec<PbrModelPart>) -> Result<Vec<(MeshRef, MaterialRef)>, ModelUploadError>,
     ) -> Result<Entity, Box<dyn Error>> {
         let next_id = self
             .next_id
@@ -229,8 +229,8 @@ impl StudioProps {
             Err(GlbMetadataError::Read { source, .. })
                 if source.kind() == io::ErrorKind::NotFound =>
             {
-                let imported = import_gltf_asset(mount, path, fresh_asset_id()?)?;
-                (imported.metadata.asset_id(), Some(imported.model))
+                let (model, metadata) = import_pbr_gltf_asset(mount, path, fresh_asset_id()?)?;
+                (metadata.asset_id(), Some(model))
             }
             Err(error) => return Err(error.into()),
         };
@@ -240,7 +240,7 @@ impl StudioProps {
         } else {
             let model = match decoded {
                 Some(model) => model,
-                None => load_static_material_model_gltf(mount, path)?,
+                None => load_static_pbr_model_gltf(mount, path)?,
             };
             let (bounds, packed) = pack_textured_model(model)?;
             let parts = upload(packed).map_err(|(stage, error)| {

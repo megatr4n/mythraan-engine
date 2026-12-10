@@ -145,7 +145,7 @@ async fn prepare_project_scene(
     let mut props = catalog.props;
     for model in catalog.models {
         let parts = renderer
-            .register_scene_model(&mut scene, model.parts)
+            .register_scene_pbr_model(&mut scene, model.parts)
             .await
             .map_err(|(stage, error)| {
                 std::io::Error::other(format!(
@@ -312,7 +312,10 @@ impl Active {
                     editor
                         .props
                         .import_textured(&mut self.world, &mount, &path, |parts| {
-                            block_on(self.renderer.register_scene_model(&mut self.scene, parts))
+                            block_on(
+                                self.renderer
+                                    .register_scene_pbr_model(&mut self.scene, parts),
+                            )
                         });
                 if result.is_ok() {
                     editor.presented = None;

@@ -9,7 +9,8 @@ use thiserror::Error;
 
 use crate::{
     AssetImport, AssetMetadata, AssetMetadataError, GlbLoadError, GltfMaterialError,
-    StaticMaterialModel, StaticModel, load_static_material_model_gltf, load_static_model_glb,
+    StaticMaterialModel, StaticModel, StaticPbrModel, load_static_material_model_gltf,
+    load_static_model_glb, load_static_pbr_model_gltf,
 };
 
 const MAX_METADATA_BYTES: usize = 4096;
@@ -190,10 +191,34 @@ pub fn import_gltf_asset(
     path: &str,
     fresh_id: AssetId,
 ) -> Result<ImportedGltf, GltfImportError> {
-    let sidecar = metadata_path(path, AssetImport::StaticGltf)?;
-    let model = load_static_material_model_gltf(mount, path)?;
-    let metadata = read_or_assign_metadata(mount, &sidecar, AssetImport::StaticGltf, fresh_id)?;
+    let (model, metadata) = import_gltf(mount, path, fresh_id, load_static_material_model_gltf)?;
     Ok(ImportedGltf { model, metadata })
+}
+
+/// Validates all opaque PBR material data before assigning a stable glTF ID.
+///
+/// Applies the same sidecar format and identity policy as `import_gltf_asset`.
+///
+/// # Errors
+/// Returns the material or metadata error. A failed source import leaves the sidecar untouched.
+pub fn import_pbr_gltf_asset(
+    mount: &DirVfs,
+    path: &str,
+    fresh_id: AssetId,
+) -> Result<(StaticPbrModel, AssetMetadata), GltfImportError> {
+    import_gltf(mount, path, fresh_id, load_static_pbr_model_gltf)
+}
+
+fn import_gltf<T>(
+    mount: &DirVfs,
+    path: &str,
+    fresh_id: AssetId,
+    load: impl FnOnce(&DirVfs, &str) -> Result<T, GltfMaterialError>,
+) -> Result<(T, AssetMetadata), GltfImportError> {
+    let sidecar = metadata_path(path, AssetImport::StaticGltf)?;
+    let model = load(mount, path)?;
+    let metadata = read_or_assign_metadata(mount, &sidecar, AssetImport::StaticGltf, fresh_id)?;
+    Ok((model, metadata))
 }
 
 /// A static glTF could not be validated or assigned a compatible identity.

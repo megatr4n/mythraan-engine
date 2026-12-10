@@ -1,6 +1,8 @@
 use std::{error::Error, io, sync::Arc};
 
-use mythraan_assets::{BaseColorTexture, StaticMaterialModel, StaticMesh, StaticModel, StaticPart};
+use mythraan_assets::{
+    BaseColorTexture, StaticMaterialModel, StaticMesh, StaticModel, StaticPart, StaticPbrModel,
+};
 use mythraan_ecs::World;
 use mythraan_math::{
     aabb::Aabb,
@@ -8,15 +10,15 @@ use mythraan_math::{
     glam::{DVec3, Vec3},
     transform::Transform,
 };
-use mythraan_render::scene::{Material, MaterialRef, Mesh, ModelPart, SceneResources};
+use mythraan_render::scene::{
+    Material, MaterialRef, Mesh, ModelPart, PbrModelPart, SceneResources,
+};
 
 use crate::studio_scene::{EDITOR_STUDIO_SRGB, studio_material};
 
 const PREVIEW_SPAN: f64 = 3.0;
 
-pub(super) fn pack_textured_model(
-    model: StaticMaterialModel,
-) -> io::Result<(Aabb, Vec<ModelPart>)> {
+pub(super) fn pack_textured_model(model: StaticPbrModel) -> io::Result<(Aabb, Vec<PbrModelPart>)> {
     let fit = PreviewFit::new(model.bounds)?;
     let bounds = Aabb {
         min: fit.position(model.bounds.min),
@@ -26,7 +28,7 @@ pub(super) fn pack_textured_model(
         .parts
         .into_iter()
         .map(|part| {
-            let source = part.primitive;
+            let source = part.base.primitive;
             let mesh = pack_mesh(&source.geometry, &fit).map_err(|error| {
                 io::Error::new(
                     error.kind(),
@@ -36,13 +38,16 @@ pub(super) fn pack_textured_model(
                     ),
                 )
             })?;
-            let [r, g, b, _] = part.base_color_factor;
-            Ok(ModelPart {
-                mesh,
-                material: Material {
-                    base: [r, g, b, 1.0],
+            let [r, g, b, _] = part.base.base_color_factor;
+            Ok(PbrModelPart {
+                base: ModelPart {
+                    mesh,
+                    material: Material {
+                        base: [r, g, b, 1.0],
+                    },
+                    base_color_texture: part.base.base_color_texture,
                 },
-                base_color_texture: part.base_color_texture,
+                surface: part.surface,
             })
         })
         .collect::<io::Result<_>>()?;
