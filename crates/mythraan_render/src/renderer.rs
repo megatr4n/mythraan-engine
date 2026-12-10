@@ -358,6 +358,7 @@ impl<W: WindowHandle> Renderer<W> {
     ///
     /// The environment is uploaded once per device and reused when projects reopen.
     /// Explicit selection returns an error if the adapter cannot support the resources.
+    /// Keep directional shadows enabled for this Studio configuration.
     pub async fn enable_studio_ibl(
         &mut self,
         scene: &mut SceneRenderer,

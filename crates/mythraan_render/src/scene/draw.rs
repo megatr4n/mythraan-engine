@@ -297,6 +297,11 @@ impl SceneRenderer {
     ) -> Result<(), GpuError> {
         gpu.check_resource_scope(&self.gpu_data.ownership)?;
         let resolution = map.resolution();
+        if resolution.is_none() && self.gpu_data.environment.is_some() {
+            return Err(GpuError::InvalidDescriptor(
+                "Studio IBL requires directional shadows",
+            ));
+        }
         if resolution.is_some()
             && (!distance.is_finite() || distance <= 0.1 || distance > f32::MAX as f64)
         {

@@ -282,6 +282,16 @@ fn ibl_pbr_matches_diffuse_and_roughness_controls_and_reuses_resources() -> Resu
             scene.gpu_data.environment.as_ref().unwrap(),
             &environment
         ));
+        assert!(matches!(
+            scene.configure_shadows(&mut gpu, ShadowMap::Off, 8.0).await,
+            Err(GpuError::InvalidDescriptor(
+                "Studio IBL requires directional shadows"
+            ))
+        ));
+        assert_eq!(
+            center(&mut scene, &mut gpu, &resized, &world, wide, eye).await?,
+            sharp
+        );
         drop(scene);
         gpu.destroy_texture(&resized)?;
         gpu.destroy_texture(&target)?;
