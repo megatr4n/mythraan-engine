@@ -266,6 +266,7 @@ impl Active {
         let size = window.inner_size();
         let (mut world, resources, camera) = mode.setup()?;
         let motion = matches!(mode, Mode::Courtyard).then(|| super::scene::motion(&mut world));
+        let ibl = matches!(mode, Mode::Editor) && options.ibl;
         let present = if options.immediate {
             PresentMode::Immediate
         } else {
@@ -274,15 +275,8 @@ impl Active {
         let (renderer, scene) = block_on(async {
             let mut renderer =
                 Renderer::new(Arc::clone(&window), [size.width, size.height], present).await?;
-            let scene = prepare_scene(
-                &mut renderer,
-                resources,
-                mode,
-                msaa4,
-                options.hdr,
-                options.ibl,
-            )
-            .await?;
+            let scene =
+                prepare_scene(&mut renderer, resources, mode, msaa4, options.hdr, ibl).await?;
             Ok::<_, mythraan_render::GpuError>((renderer, scene))
         })?;
         if options.benchmark.is_some() {
@@ -312,7 +306,7 @@ impl Active {
             renderer,
             scene,
             hdr: options.hdr,
-            ibl: options.ibl,
+            ibl,
             benchmark: options.benchmark.clone().map(|options| StudioMeasurements {
                 options,
                 timing: None,

@@ -90,8 +90,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
             "--gpu-completion requires --benchmark-csv",
         ));
     }
-    launch.options.hdr = hdr.unwrap_or_default();
-    launch.options.ibl = ibl.unwrap_or_default();
+    launch.options.hdr = hdr.unwrap_or(launch.options.hdr);
+    launch.options.ibl = ibl.unwrap_or(launch.options.ibl);
     launch.options.immediate = immediate.unwrap_or_default();
     launch.options.benchmark = trace.map(|trace| StudioBenchmark {
         trace,
@@ -176,13 +176,18 @@ fn studio_measurement_requires_a_saved_scene_and_scopes_gpu_completion() {
 
 #[cfg(test)]
 #[test]
-fn studio_ibl_is_opt_in_and_independent_of_hdr() {
+fn studio_ibl_defaults_to_on_and_can_be_disabled_independently_of_hdr() {
     let parse_options = |args: &[&str]| parse(args.iter().map(OsString::from)).ok();
-    assert!(!parse_options(&[]).unwrap().options.ibl);
+    let default = parse_options(&[]).unwrap();
+    assert!(default.options.ibl);
+    assert!(!default.options.hdr);
     let launch = parse_options(&["--open-scene", "lantern.scene.ron", "--ibl", "on"]).unwrap();
     assert!(launch.options.ibl);
     assert!(!launch.options.hdr);
     assert_eq!(launch.scene.as_deref(), Some("lantern.scene.ron"));
+    let off = parse_options(&["--ibl", "off"]).unwrap();
+    assert!(!off.options.ibl);
+    assert!(!off.options.hdr);
     let hdr = parse_options(&["--hdr", "on", "--ibl", "off"]).unwrap();
     assert!(hdr.options.hdr);
     assert!(!hdr.options.ibl);

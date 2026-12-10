@@ -232,16 +232,27 @@ pub fn run_studio(overlay: impl StudioOverlay + 'static) -> Result<(), Box<dyn s
 }
 
 /// Options for opening the Studio window.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct StudioOptions {
-    /// Render the viewport through a fixed-exposure HDR intermediate.
+    /// Render the viewport through a fixed-exposure HDR intermediate. Off by default.
     pub hdr: bool,
-    /// Light opaque glTF materials with Studio's built-in environment.
+    /// Light opaque glTF materials with Studio's built-in environment. On by default.
     pub ibl: bool,
     /// Present immediately to measure uncapped frame intervals.
     pub immediate: bool,
     /// Write a fixed-camera timing trace and exit after the sample window.
     pub benchmark: Option<StudioBenchmark>,
+}
+
+impl Default for StudioOptions {
+    fn default() -> Self {
+        Self {
+            hdr: false,
+            ibl: true,
+            immediate: false,
+            benchmark: None,
+        }
+    }
 }
 
 /// Options for a Studio benchmark with a saved startup scene.
