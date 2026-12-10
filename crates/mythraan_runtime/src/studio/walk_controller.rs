@@ -8,6 +8,8 @@ use mythraan_math::{
 use super::walk_collision::{Obstacle, can_stand, move_box};
 
 #[cfg(test)]
+mod colliders;
+#[cfg(test)]
 mod tests;
 
 const EYE_HEIGHT: f32 = 1.65;
