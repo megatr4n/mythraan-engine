@@ -29,7 +29,7 @@ pub use studio_input::{
     StudioInput, StudioKey, StudioLiftRequest, StudioModifiers, StudioOptions, StudioOverlay,
     StudioPreviewAction, StudioPreviewControl, StudioProp, StudioSimulationAction,
     StudioSimulationRequest, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio,
-    run_studio_layout_preview, run_studio_with_options,
+    run_studio_layout_preview, run_studio_sphere_demo, run_studio_with_options,
 };
 
 #[cfg(target_os = "macos")]

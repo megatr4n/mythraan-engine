@@ -20,6 +20,7 @@ pub(super) enum Mode {
     Courtyard,
     Studio(Daylight),
     Editor,
+    SphereDemo,
     LayoutPreview,
     ModelPreview(super::glb_preview::PreviewModel),
 }
@@ -28,6 +29,7 @@ impl Mode {
     pub(super) fn setup(&self) -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
         let (world, resources, camera) = match self {
             Self::ModelPreview(model) => return model.setup(),
+            Self::SphereDemo => return super::sphere_demo::setup(),
             Self::Courtyard => {
                 let (world, resources) = build()?;
                 (world, resources, camera())

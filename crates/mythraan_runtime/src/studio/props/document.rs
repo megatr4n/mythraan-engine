@@ -168,6 +168,12 @@ impl StudioProps {
         let mut surfaces = Vec::new();
         let mut masses = Vec::new();
         for (entity, StudioId { local: id, .. }) in ordered {
+            if world.get::<crate::StudioSphere>(entity).is_some() {
+                return Err(StudioSceneError::MissingComponent {
+                    id,
+                    component: "persistable mesh asset",
+                });
+            }
             if world.parent(entity).is_some() || world.children(entity).is_some() {
                 return Err(StudioSceneError::Hierarchy(id));
             }

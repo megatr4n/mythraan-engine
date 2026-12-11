@@ -3,6 +3,7 @@ mod glb_preview;
 mod props;
 mod scene;
 mod simulation;
+mod sphere_demo;
 mod walk_collision;
 mod walk_controller;
 mod window;
@@ -95,6 +96,15 @@ pub(crate) fn launch_editor(
         scene::Mode::Editor
     };
     window::run(mode, false, Some(overlay), options)
+}
+
+pub(crate) fn launch_sphere_demo(overlay: Box<dyn StudioOverlay>) -> Result<(), Box<dyn Error>> {
+    window::run(
+        scene::Mode::SphereDemo,
+        false,
+        Some(overlay),
+        StudioOptions::default(),
+    )
 }
 
 fn options(args: &[std::ffi::OsString]) -> Result<(scene::Mode, bool), std::io::Error> {

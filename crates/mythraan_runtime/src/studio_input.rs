@@ -474,6 +474,16 @@ pub fn run_studio_layout_preview(
     run_studio_window(overlay, true, StudioOptions::default())
 }
 
+/// Opens the opt-in sphere physics fixture in the native Studio.
+pub fn run_studio_sphere_demo(
+    overlay: impl StudioOverlay + 'static,
+) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    return crate::studio::launch_sphere_demo(Box::new(overlay));
+    #[cfg(not(target_os = "macos"))]
+    run_studio(overlay)
+}
+
 fn run_studio_window(
     overlay: impl StudioOverlay + 'static,
     layout_preview: bool,

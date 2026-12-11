@@ -128,6 +128,30 @@ fn physics_roles_survive_snapshot_and_replacement_by_local_object_id() {
 }
 
 #[test]
+fn sphere_demo_scene_rejects_snapshots_without_affecting_standard_studio() {
+    let (mut world, _, _) = Mode::SphereDemo.setup().unwrap();
+    let mut props = StudioProps::new(&mut world).unwrap();
+    let rows = studio_outliner(&world);
+    assert_eq!(
+        rows.iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["Ramp", "Ball", "Target Cube"]
+    );
+    let ball = rows[1].0;
+    assert!(world.get::<crate::StudioSphere>(ball).is_some());
+    assert_eq!(
+        world.get::<ScenePhysicsRole>(ball),
+        Some(&ScenePhysicsRole::Dynamic)
+    );
+    let error = props.snapshot(&world).unwrap_err();
+    assert!(error.to_string().contains("persistable mesh asset"));
+
+    let (world, _, props, _) = studio();
+    assert_eq!(props.snapshot(&world).unwrap().format_version(), 1);
+}
+
+#[test]
 fn physics_surfaces_follow_local_ids_and_reject_imported_placements() {
     use mythraan_scene::ScenePhysicsSurface;
 
