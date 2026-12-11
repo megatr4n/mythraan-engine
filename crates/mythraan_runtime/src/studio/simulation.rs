@@ -9,7 +9,7 @@ use mythraan_physics::{
 use thiserror::Error;
 
 use crate::{
-    StudioSimulationUnavailable, StudioTarget,
+    StudioCollider, StudioColliderRole, StudioSimulationUnavailable, StudioTarget,
     studio_edit::{StudioId, StudioName},
     studio_simulation::box_pose,
 };
@@ -171,6 +171,40 @@ pub(super) struct Simulation(Option<Session>);
 impl Simulation {
     pub(super) fn active(&self) -> bool {
         self.0.is_some()
+    }
+
+    pub(super) fn colliders(&self, world: &World) -> Option<Vec<StudioCollider>> {
+        let session = self.0.as_ref()?;
+        Some(
+            session
+                .authored
+                .iter()
+                .enumerate()
+                .filter_map(|(index, authored)| {
+                    if !authored.is_live(world) {
+                        return None;
+                    }
+                    let role = match authored.motion {
+                        BoxMotion::Dynamic => StudioColliderRole::Dynamic,
+                        BoxMotion::Static if session.lift_index == Some(index) => {
+                            StudioColliderRole::Lift
+                        }
+                        BoxMotion::Static => StudioColliderRole::Static,
+                    };
+                    let mut shape = authored.motion.cuboid(authored.transform).ok()?;
+                    if role != StudioColliderRole::Static {
+                        let rendered = world.get::<Transform>(authored.entity)?;
+                        shape.center = rendered.translation;
+                        shape.rotation = rendered.rotation;
+                    }
+                    Some(StudioCollider {
+                        entity: authored.entity,
+                        shape,
+                        role,
+                    })
+                })
+                .collect(),
+        )
     }
 
     pub(super) fn start(

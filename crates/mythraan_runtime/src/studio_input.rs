@@ -171,7 +171,7 @@ pub struct StudioFrame {
     pub cursor: StudioCursor,
 }
 
-/// Camera and physical viewport from the last successfully presented studio frame.
+/// Camera and physical viewport for a Studio scene frame.
 #[derive(Clone, Copy)]
 pub struct StudioView {
     /// Camera used to draw the scene.
@@ -300,6 +300,22 @@ pub trait StudioOverlay {
     /// Supplies the view that matches the world's transforms at the start of `frame`.
     /// `None` means clicks must wait for a new presentation.
     fn presented_view(&mut self, _view: Option<StudioView>) {}
+
+    /// Enables collider diagnostics for the current Studio frame.
+    fn show_colliders(&self) -> bool {
+        false
+    }
+
+    /// Adds collider lines using the camera and viewport about to be rendered.
+    /// `active` contains the live group or `None` for the authored scene.
+    fn append_colliders(
+        &mut self,
+        _view: StudioView,
+        _world: &World,
+        _active: Option<&[crate::StudioCollider]>,
+        _ui: &mut UiFrame,
+    ) {
+    }
 
     /// Draws the editor and applies validated edits at the frame boundary.
     fn frame(&mut self, input: StudioInput<'_>, world: &mut World) -> StudioFrame;

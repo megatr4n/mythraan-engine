@@ -170,6 +170,87 @@ fn lift_fixture() -> (World, [Entity; 3], [Transform; 3]) {
 }
 
 #[test]
+fn collider_roster_tracks_rendered_lift_poses_and_clears_on_stop() {
+    let (mut world, [lift, cube, observer], authored) = lift_fixture();
+    let roles = [(cube, BoxMotion::Dynamic), (lift, BoxMotion::Static)];
+    let mut preview = Simulation::default();
+    let mut replay = None;
+    for ticks in [180, 300, 180] {
+        preview.start_lift(&world, roles, lift, false).unwrap();
+        for _ in 0..ticks {
+            preview.advance(&mut world, Time::FIXED_STEP).unwrap();
+        }
+        let colliders = preview.colliders(&world).unwrap();
+        assert_eq!(colliders.len(), 2);
+        let [platform, rider] = [colliders[0], colliders[1]];
+        assert_eq!(platform.entity, lift);
+        assert_eq!(platform.role, StudioColliderRole::Lift);
+        assert_eq!(rider.entity, cube);
+        assert_eq!(rider.role, StudioColliderRole::Dynamic);
+        assert!(!colliders.iter().any(|collider| collider.entity == observer));
+        for collider in &colliders {
+            let rendered = world.get::<Transform>(collider.entity).unwrap();
+            assert_eq!(collider.shape.center, rendered.translation);
+            assert_eq!(collider.shape.rotation, rendered.rotation);
+            assert_eq!(collider.shape.half_extents, rendered.scale * 0.5);
+        }
+        assert!(platform.shape.center.y > authored[0].translation.y + 0.4);
+        if ticks == 180 {
+            assert_eq!(*replay.get_or_insert_with(|| colliders.clone()), colliders);
+        }
+
+        preview.stop(&mut world);
+        assert!(preview.colliders(&world).is_none());
+        for (entity, role, original) in [
+            (lift, StudioColliderRole::Lift, authored[0]),
+            (cube, StudioColliderRole::Dynamic, authored[1]),
+        ] {
+            let edit = StudioCollider::authored(&world, entity, role).unwrap();
+            assert_eq!(edit.shape.center, original.translation);
+            assert_eq!(edit.shape.rotation, original.rotation);
+        }
+    }
+}
+
+#[test]
+fn collider_roster_omits_reused_slots_and_rejected_previews() {
+    let (mut world, [lift, cube, _], _) = lift_fixture();
+    let roles = [(cube, BoxMotion::Dynamic), (lift, BoxMotion::Static)];
+    world.get_mut::<Transform>(cube).unwrap().translation.y = 1.15;
+    let mut preview = Simulation::default();
+    assert!(preview.start_lift(&world, roles, lift, false).is_err());
+    assert!(preview.colliders(&world).is_none());
+    world.get_mut::<Transform>(cube).unwrap().translation.y = 2.5;
+    preview.start_lift(&world, roles, lift, false).unwrap();
+    assert!(world.despawn(lift));
+    let replacement = world.spawn().unwrap();
+    assert_eq!(replacement.index(), lift.index());
+    world.insert(replacement, Transform::IDENTITY).unwrap();
+    assert_eq!(preview.colliders(&world).unwrap()[0].entity, cube);
+    assert!(preview.advance(&mut world, Time::FIXED_STEP).is_err());
+    assert!(preview.colliders(&world).is_none());
+    assert!(StudioCollider::authored(&world, replacement, StudioColliderRole::Lift).is_none());
+}
+
+#[test]
+fn reading_colliders_does_not_change_the_fixed_step_result() {
+    let simulate = |read| {
+        let (mut world, [lift, cube, _], _) = lift_fixture();
+        let roles = [(cube, BoxMotion::Dynamic), (lift, BoxMotion::Static)];
+        let mut preview = Simulation::default();
+        preview.start_lift(&world, roles, lift, false).unwrap();
+        for _ in 0..300 {
+            preview.advance(&mut world, Time::FIXED_STEP).unwrap();
+            if read {
+                assert_eq!(preview.colliders(&world).unwrap().len(), 2);
+            }
+        }
+        [lift, cube].map(|entity| *world.get::<Transform>(entity).unwrap())
+    };
+    assert_eq!(simulate(true), simulate(false));
+}
+
+#[test]
 fn lift_preview_replays_and_restores_both_poses_and_v1() {
     let (mut world, ids @ [lift, cube, _], authored) = lift_fixture();
     let mut props = StudioProps::new(&mut world).unwrap();

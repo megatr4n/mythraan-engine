@@ -536,7 +536,7 @@ impl Active {
                 .objects
                 .retain(|(entity, _)| self.world.is_alive(*entity));
             overlay.presented_view(editor.presented.take());
-            let frame = overlay.frame(
+            let mut frame = overlay.frame(
                 StudioInput {
                     extent: [size.width, size.height],
                     scale: self.window.scale_factor() as f32,
@@ -602,6 +602,18 @@ impl Active {
                 }
             } else if self.benchmark.is_none() {
                 walk_camera(&mut self.camera, self.keys, &mut self.look, seconds);
+            }
+            if self.benchmark.is_none()
+                && overlay.show_colliders()
+                && let Some(projection) = scene_projection(frame.viewport.size)
+            {
+                let view = StudioView {
+                    camera: self.camera,
+                    projection,
+                    viewport: frame.viewport,
+                };
+                let colliders = editor.simulation.colliders(&self.world);
+                overlay.append_colliders(view, &self.world, colliders.as_deref(), &mut frame.ui);
             }
             self.window.pre_present_notify();
             let (outcome, timing, stats) = block_on(
