@@ -1,7 +1,7 @@
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
 use mythraan_runtime::{StudioPropSnapshot, StudioTarget, studio_imported_bounds};
-use mythraan_scene::{LocalTransformRecord, ScenePhysicsRole};
+use mythraan_scene::{LocalTransformRecord, ScenePhysicsRole, ScenePhysicsSurface};
 
 use super::TransformEdit;
 
@@ -22,6 +22,11 @@ enum Edit {
         before: Option<ScenePhysicsRole>,
         after: Option<ScenePhysicsRole>,
     },
+    PhysicsSurface {
+        target: StudioTarget,
+        before: ScenePhysicsSurface,
+        after: ScenePhysicsSurface,
+    },
     Presence {
         prop: StudioPropSnapshot,
         present_on_apply: bool,
@@ -31,7 +36,9 @@ enum Edit {
 impl SceneEdit {
     pub(crate) fn target(&self) -> &StudioTarget {
         match &self.0 {
-            Edit::Transform { target, .. } | Edit::PhysicsRole { target, .. } => target,
+            Edit::Transform { target, .. }
+            | Edit::PhysicsRole { target, .. }
+            | Edit::PhysicsSurface { target, .. } => target,
             Edit::Presence { prop, .. } => prop.target(),
         }
     }
@@ -82,6 +89,23 @@ impl SceneEdit {
         }))
     }
 
+    /// Captures a validated contact-coefficient edit for an authored built-in prop.
+    #[must_use]
+    pub fn physics_surface(
+        world: &World,
+        entity: Entity,
+        after: ScenePhysicsSurface,
+    ) -> Option<Self> {
+        let target = StudioTarget::capture(world, entity)?;
+        let (_, before) = surface_target(&target, world)?;
+        let after = ScenePhysicsSurface::new(after.friction(), after.restitution())?;
+        (before != after).then_some(Self(Edit::PhysicsSurface {
+            target,
+            before,
+            after,
+        }))
+    }
+
     /// Records a prop that the studio has already inserted.
     #[must_use]
     pub fn added(world: &World, entity: Entity) -> Option<Self> {
@@ -112,6 +136,9 @@ impl SceneEdit {
             }
             Edit::PhysicsRole { target, after, .. } => flat_entity(target, world)
                 .is_some_and(|entity| world.get::<ScenePhysicsRole>(entity).copied() == *after),
+            Edit::PhysicsSurface { target, after, .. } => {
+                surface_target(target, world).is_some_and(|(_, surface)| surface == *after)
+            }
             Edit::Presence {
                 prop,
                 present_on_apply: true,
@@ -177,6 +204,28 @@ impl SceneEdit {
                     world.remove::<ScenePhysicsRole>(entity).is_some()
                 }
             }
+            Edit::PhysicsSurface {
+                target,
+                before,
+                after,
+            } => {
+                let Some((entity, current)) = surface_target(target, world) else {
+                    return false;
+                };
+                let (expected, value) = if forward {
+                    (*before, *after)
+                } else {
+                    (*after, *before)
+                };
+                if current != expected {
+                    return false;
+                }
+                if value == ScenePhysicsSurface::default() {
+                    world.remove::<ScenePhysicsSurface>(entity).is_some()
+                } else {
+                    world.insert(entity, value).is_ok()
+                }
+            }
             Edit::Presence {
                 prop,
                 present_on_apply,
@@ -191,6 +240,18 @@ fn flat_entity(target: &StudioTarget, world: &World) -> Option<Entity> {
     (world.parent(entity).is_none() && world.children(entity).is_none()).then_some(entity)
 }
 
+fn surface_target(target: &StudioTarget, world: &World) -> Option<(Entity, ScenePhysicsSurface)> {
+    let entity = flat_entity(target, world)?;
+    if studio_imported_bounds(world, entity).is_some() {
+        return None;
+    }
+    let surface = world
+        .get::<ScenePhysicsSurface>(entity)
+        .copied()
+        .unwrap_or_default();
+    Some((entity, surface))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +260,61 @@ mod tests {
         STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, studio_world_from_document,
     };
     use mythraan_scene::{SceneDocument, SceneObject};
+
+    #[test]
+    fn surface_edits_follow_saved_revisions_and_role_changes() {
+        use crate::SceneHistory;
+        use mythraan_scene::{ScenePhysicsRole::Dynamic, ScenePhysicsSurface};
+
+        let document = SceneDocument::new(
+            2,
+            vec![SceneObject {
+                id: 1,
+                name: "Cube".into(),
+                transform: Transform::IDENTITY.into(),
+                mesh: STUDIO_CUBE_MESH_ID,
+                material: STUDIO_NEUTRAL_MATERIAL_ID,
+            }],
+        )
+        .unwrap();
+        let (mut world, _) = studio_world_from_document(&document).unwrap();
+        let entity = mythraan_runtime::studio_outliner(&world)[0].0;
+        let target = StudioTarget::capture(&world, entity).unwrap();
+        let mut history = SceneHistory::default();
+        let surface = ScenePhysicsSurface::new(0.8, 0.6).unwrap();
+        let edit = SceneEdit::physics_surface(&world, entity, surface).unwrap();
+        history.execute(&mut world, edit).unwrap();
+        assert!(history.is_dirty());
+        history.mark_saved();
+        assert!(SceneEdit::physics_surface(&world, entity, surface).is_none());
+
+        let role = SceneEdit::physics_role(&world, entity, Some(Dynamic)).unwrap();
+        history.execute(&mut world, role).unwrap();
+        assert_eq!(world.get(entity), Some(&surface));
+        assert!(history.undo(&mut world).unwrap());
+        assert!(!history.is_dirty());
+
+        let reset =
+            SceneEdit::physics_surface(&world, entity, ScenePhysicsSurface::default()).unwrap();
+        history.execute(&mut world, reset).unwrap();
+        assert!(history.is_dirty());
+        assert_eq!(world.get::<ScenePhysicsSurface>(entity), None);
+        assert!(history.undo(&mut world).unwrap());
+        assert_eq!(world.get(entity), Some(&surface));
+        assert!(!history.is_dirty());
+        assert!(history.redo(&mut world).unwrap());
+        assert_eq!(world.get::<ScenePhysicsSurface>(entity), None);
+        assert!(history.undo(&mut world).unwrap());
+
+        let deletion = SceneEdit::delete(&world, entity).unwrap();
+        history.execute(&mut world, deletion).unwrap();
+        assert!(history.undo(&mut world).unwrap());
+        let restored = target.resolve(&world).unwrap();
+        assert_ne!(restored, entity);
+        assert_eq!(world.get(restored), Some(&surface));
+        assert!(SceneEdit::physics_surface(&world, entity, surface).is_none());
+        assert!(!history.is_dirty());
+    }
 
     #[test]
     fn role_edits_follow_saved_history_and_preserve_roles_after_delete_undo() {
