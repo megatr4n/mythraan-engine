@@ -1,0 +1,41 @@
+(
+    format_version: 4,
+    next_local_id: 3,
+    objects: [
+        (
+            id: 1,
+            name: "Ramp",
+            transform: (
+                position: (0.0, 0.6, 0.0),
+                rotation: (0.0, 0.0, -0.17364818, 0.9848077),
+                scale: (3.0, 0.16, 1.5),
+            ),
+            mesh: "b50510d1-6311-4d63-b9e4-0608ca7e91f3",
+            material: "db914638-d15e-4bcc-873e-fd2c8e86d724",
+        ),
+        (
+            id: 2,
+            name: "Target Cube",
+            transform: (
+                position: (2.8, 0.375, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.75, 0.75, 0.75),
+            ),
+            mesh: "b50510d1-6311-4d63-b9e4-0608ca7e91f3",
+            material: "db914638-d15e-4bcc-873e-fd2c8e86d724",
+        ),
+    ],
+    physics_roles: [
+        (1, Static),
+        (2, Dynamic),
+    ],
+    physics_surfaces: [
+        (2, (
+            friction: 0.5,
+            restitution: 0.1,
+        )),
+    ],
+    physics_masses: [
+        (2, 0.421875),
+    ],
+)

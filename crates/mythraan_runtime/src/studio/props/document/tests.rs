@@ -8,6 +8,35 @@ use mythraan_math::{
 use mythraan_render::scene::SceneResources;
 use mythraan_scene::ScenePhysicsRole;
 
+const RAMP_V4: &str = include_str!("ramp-v4.scene.ron");
+
+#[test]
+fn sphere_free_v4_keeps_contact_coefficients_and_mass_byte_exact() {
+    let (mut world, _, mut props, mut outliner) = studio();
+    let document = SceneDocument::from_ron(RAMP_V4.as_bytes()).unwrap();
+    props
+        .document_request(
+            &mut world,
+            &mut outliner,
+            StudioSceneRequest::Replace(document),
+        )
+        .unwrap();
+    let cube = outliner[1].0;
+    assert_eq!(
+        world.get::<ScenePhysicsRole>(cube),
+        Some(&ScenePhysicsRole::Dynamic)
+    );
+    assert_eq!(
+        world.get::<ScenePhysicsMass>(cube).unwrap().kilograms(),
+        0.421875
+    );
+    assert_eq!(
+        world.get::<ScenePhysicsSurface>(cube),
+        ScenePhysicsSurface::new(0.5, 0.1).as_ref()
+    );
+    assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), RAMP_V4);
+}
+
 fn studio() -> (World, SceneResources, StudioProps, Vec<(Entity, String)>) {
     let (mut world, resources, _) = Mode::Editor.setup().unwrap();
     let props = StudioProps::new(&mut world).unwrap();
