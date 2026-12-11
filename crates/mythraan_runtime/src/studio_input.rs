@@ -119,9 +119,18 @@ pub enum StudioProp {
 /// A Studio physics action to apply at the next frame boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StudioSimulationRequest {
-    /// Simulate the selected cube at its authored transform.
+    /// Simulate the selected prop at its authored transform.
     Start(Entity),
     /// Restore the authored transform and end the preview.
+    Stop,
+}
+
+/// A Studio action for the next frame's simulation group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StudioSimulationAction {
+    /// Simulates the given live props in one world at their authored poses.
+    Start(Vec<Entity>),
+    /// Restores the preview group's authored poses and ends simulation.
     Stop,
 }
 
@@ -183,6 +192,14 @@ pub trait StudioOverlay {
     /// Takes a pending Start or Stop action before the next frame's edits.
     fn take_simulation_request(&mut self) -> Option<StudioSimulationRequest> {
         None
+    }
+
+    /// Takes a group action, adapting single-prop requests from existing overlays by default.
+    fn take_simulation_action(&mut self) -> Option<StudioSimulationAction> {
+        self.take_simulation_request().map(|request| match request {
+            StudioSimulationRequest::Start(entity) => StudioSimulationAction::Start(vec![entity]),
+            StudioSimulationRequest::Stop => StudioSimulationAction::Stop,
+        })
     }
 
     /// Reports a transition into or out of the simulation preview.
@@ -247,6 +264,41 @@ pub trait StudioOverlay {
 
     /// Draws the editor and applies validated edits at the frame boundary.
     fn frame(&mut self, input: StudioInput<'_>, world: &mut World) -> StudioFrame;
+}
+
+#[cfg(test)]
+mod simulation_action_tests {
+    use super::*;
+
+    struct LegacyOverlay(Option<StudioSimulationRequest>);
+
+    impl StudioOverlay for LegacyOverlay {
+        fn replace_surface(&mut self) {}
+
+        fn take_simulation_request(&mut self) -> Option<StudioSimulationRequest> {
+            self.0.take()
+        }
+
+        fn frame(&mut self, _: StudioInput<'_>, _: &mut World) -> StudioFrame {
+            panic!("the simulation action adapter does not render a frame");
+        }
+    }
+
+    #[test]
+    fn existing_overlays_keep_starting_single_bodies_and_stopping() {
+        let entity = World::new().spawn().unwrap();
+        let mut overlay = LegacyOverlay(Some(StudioSimulationRequest::Start(entity)));
+        assert_eq!(
+            overlay.take_simulation_action(),
+            Some(StudioSimulationAction::Start(vec![entity]))
+        );
+        assert_eq!(overlay.take_simulation_action(), None);
+        overlay.0 = Some(StudioSimulationRequest::Stop);
+        assert_eq!(
+            overlay.take_simulation_action(),
+            Some(StudioSimulationAction::Stop)
+        );
+    }
 }
 
 /// Runs the studio scene with an editor overlay on a supported native platform.
