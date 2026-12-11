@@ -1,6 +1,6 @@
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
-use mythraan_runtime::{StudioPropSnapshot, StudioTarget, studio_imported_bounds};
+use mythraan_runtime::{StudioPropSnapshot, StudioSphere, StudioTarget, studio_imported_bounds};
 use mythraan_scene::{
     LocalTransformRecord, ScenePhysicsMass, ScenePhysicsRole, ScenePhysicsSurface,
 };
@@ -85,6 +85,8 @@ impl SceneEdit {
         flat_entity(&target, world)?;
         let before = world.get::<ScenePhysicsRole>(entity).copied();
         if before == after
+            || (world.get::<StudioSphere>(entity).is_some()
+                && after.is_some_and(|role| role != ScenePhysicsRole::Dynamic))
             || (after.is_some_and(|role| role != ScenePhysicsRole::Static)
                 && studio_imported_bounds(world, entity).is_some())
         {
@@ -123,6 +125,9 @@ impl SceneEdit {
     ) -> Option<Self> {
         let target = StudioTarget::capture(world, entity)?;
         let entity = built_in_target(&target, world)?;
+        if world.get::<StudioSphere>(entity).is_some() {
+            return None;
+        }
         let before = world.get::<ScenePhysicsMass>(entity).copied();
         if let Some(mass) = after {
             ScenePhysicsMass::new(mass.kilograms())?;
@@ -370,6 +375,38 @@ mod tests {
         assert_eq!(world.get(restored), Some(&surface));
         assert!(SceneEdit::physics_surface(&world, entity, surface).is_none());
         assert!(!history.is_dirty());
+    }
+
+    #[test]
+    fn sphere_accepts_only_dynamic_or_off_and_uses_automatic_mass() {
+        let document = SceneDocument::new(
+            2,
+            vec![SceneObject {
+                id: 1,
+                name: "Ball".into(),
+                transform: Transform::IDENTITY.into(),
+                mesh: STUDIO_CUBE_MESH_ID,
+                material: STUDIO_NEUTRAL_MATERIAL_ID,
+            }],
+        )
+        .unwrap();
+        let (mut world, _) = studio_world_from_document(&document).unwrap();
+        let ball = mythraan_runtime::studio_outliner(&world)[0].0;
+        world.insert(ball, StudioSphere).unwrap();
+        for role in [ScenePhysicsRole::Static, ScenePhysicsRole::Lift] {
+            assert!(SceneEdit::physics_role(&world, ball, Some(role)).is_none());
+        }
+        assert!(SceneEdit::physics_mass(&world, ball, ScenePhysicsMass::new(0.5)).is_none());
+        assert!(
+            SceneEdit::physics_role(&world, ball, Some(ScenePhysicsRole::Dynamic))
+                .unwrap()
+                .apply(&mut world)
+        );
+        assert!(
+            SceneEdit::physics_role(&world, ball, None)
+                .unwrap()
+                .apply(&mut world)
+        );
     }
 
     #[test]

@@ -11,7 +11,7 @@ use mythraan_reflect::{RegisterTypeError, TypeRegistry};
 use mythraan_runtime::{
     PixelRect, StudioBodyMotion, StudioCollider, StudioColliderRole, StudioEvent, StudioKey,
     StudioLiftRequest, StudioPreviewAction, StudioPreviewControl, StudioProp,
-    StudioSimulationUnavailable, StudioView, studio_imported_bounds, studio_outliner,
+    StudioSimulationUnavailable, StudioSphere, StudioView, studio_imported_bounds, studio_outliner,
     validate_studio_collider, validate_studio_simulation,
 };
 use mythraan_scene::{ScenePhysicsMass, ScenePhysicsRole as SimulationRole, ScenePhysicsSurface};
@@ -546,14 +546,16 @@ impl EditorPanels {
                                             )
                                             .map(|surface| (entity, surface));
                                         }
-                                        mass_edit = preview_mass::show(
-                                            ui,
-                                            entity,
-                                            transform.scale,
-                                            world.get::<ScenePhysicsMass>(entity).copied(),
-                                            editing && !file_modal && !replayed,
-                                        )
-                                        .map(|mass| (entity, mass));
+                                        if world.get::<StudioSphere>(entity).is_none() {
+                                            mass_edit = preview_mass::show(
+                                                ui,
+                                                entity,
+                                                transform.scale,
+                                                world.get::<ScenePhysicsMass>(entity).copied(),
+                                                editing && !file_modal && !replayed,
+                                            )
+                                            .map(|mass| (entity, mass));
+                                        }
                                     }
                                 }
                             });
@@ -803,7 +805,10 @@ fn show_outliner(
                         let mut role = old_role;
                         let static_status =
                             validate_studio_collider(world, *entity, StudioColliderRole::Static);
-                        ui.add_enabled_ui(static_status.is_ok() || role.is_some(), |ui| {
+                        let dynamic_available = validate_studio_simulation(world, *entity).is_ok();
+                        let can_choose_role =
+                            static_status.is_ok() || dynamic_available || role.is_some();
+                        ui.add_enabled_ui(can_choose_role, |ui| {
                             egui::ComboBox::from_id_salt("simulation-role")
                                 .width(68.0)
                                 .selected_text(match role {
@@ -818,7 +823,7 @@ fn show_outliner(
                                         ui,
                                         &mut role,
                                         imported,
-                                        validate_studio_simulation(world, *entity).is_ok(),
+                                        dynamic_available,
                                         static_status.is_ok(),
                                     );
                                 });
