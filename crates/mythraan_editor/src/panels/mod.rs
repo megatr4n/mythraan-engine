@@ -1000,7 +1000,11 @@ mod tests {
                 )
                 .output
         };
-        let enter = |editor: &mut EditorPanels, world: &mut World, shown: &str, typed: &str| {
+        let enter = |editor: &mut EditorPanels,
+                     world: &mut World,
+                     field: &str,
+                     shown: &str,
+                     typed: &str| {
             let output = draw(editor, world, vec![]);
             let label = find_text(&output.shapes, |text, _| text == field);
             let value = label.and_then(|label| {
@@ -1042,19 +1046,34 @@ mod tests {
             .drop_without_applying_deltas();
         };
         assert_eq!(coefficient(&editor, &world, cube), default);
+        let (other, other_text) = if field == "Friction" {
+            ("Restitution", "0.00")
+        } else {
+            ("Friction", "0.50")
+        };
+        let other_value = |editor: &EditorPanels, world: &World| {
+            if other == "Friction" {
+                editor.friction_for(world, cube).get()
+            } else {
+                editor.restitution_for(world, cube).get()
+            }
+        };
+        enter(&mut editor, &mut world, other, other_text, "0.35");
+        assert_eq!(other_value(&editor, &world), 0.35);
         let default_text = format!("{default:.2}");
         let chosen_text = format!("{chosen:.2}");
-        enter(&mut editor, &mut world, &default_text, &chosen_text);
+        enter(&mut editor, &mut world, field, &default_text, &chosen_text);
         assert_eq!(coefficient(&editor, &world, cube), chosen);
+        assert_eq!(other_value(&editor, &world), 0.35);
         for invalid in ["1.25", "NaN", "-0.1"] {
-            enter(&mut editor, &mut world, &chosen_text, invalid);
+            enter(&mut editor, &mut world, field, &chosen_text, invalid);
             assert_eq!(coefficient(&editor, &world, cube), chosen);
         }
 
         editor.simulating = true;
         for paused in [false, true] {
             editor.paused = paused;
-            enter(&mut editor, &mut world, &chosen_text, "0.2");
+            enter(&mut editor, &mut world, field, &chosen_text, "0.2");
             assert_eq!(coefficient(&editor, &world, cube), chosen);
         }
         editor.simulating = false;

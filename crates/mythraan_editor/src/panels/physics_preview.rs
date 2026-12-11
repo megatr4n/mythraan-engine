@@ -106,27 +106,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preview_restitution_never_follows_a_different_world_or_reused_slot() {
-        let document = SceneDocument::new(
-            2,
-            vec![SceneObject {
-                id: 1,
-                name: "Cube".into(),
+    fn preview_coefficients_are_per_prop_and_never_follow_stale_targets() {
+        let objects = [(1, "Cube A"), (2, "Cube B")]
+            .into_iter()
+            .map(|(id, name)| SceneObject {
+                id,
+                name: name.into(),
                 transform: Transform::IDENTITY.into(),
                 mesh: STUDIO_CUBE_MESH_ID,
                 material: STUDIO_NEUTRAL_MATERIAL_ID,
-            }],
-        )
-        .unwrap();
+            })
+            .collect();
+        let document = SceneDocument::new(3, objects).unwrap();
         let (mut world, _) = studio_world_from_document(&document).unwrap();
-        let entity = studio_outliner(&world)[0].0;
+        let outliner = studio_outliner(&world);
+        let entity = outliner[0].0;
+        let other = outliner[1].0;
         let mut settings = Settings::default();
-        let bounce = PreviewSurface {
+        let first = PreviewSurface {
             restitution: Restitution::new(0.6).unwrap(),
-            ..PreviewSurface::default()
+            friction: Friction::new(0.8).unwrap(),
         };
-        settings.set(&world, entity, bounce);
-        assert_eq!(settings.get(&world, entity), bounce);
+        let second = PreviewSurface {
+            restitution: Restitution::new(0.2).unwrap(),
+            friction: Friction::new(0.0).unwrap(),
+        };
+        settings.set(&world, entity, first);
+        settings.set(&world, other, second);
+        assert_eq!(settings.get(&world, entity), first);
+        assert_eq!(settings.get(&world, other), second);
+
+        let reset_friction = PreviewSurface {
+            friction: Friction::default(),
+            ..first
+        };
+        settings.set(&world, entity, reset_friction);
+        assert_eq!(settings.get(&world, entity), reset_friction);
+        assert_eq!(settings.get(&world, other), second);
+        settings.set(&world, entity, first);
 
         let (replacement, _) = studio_world_from_document(&document).unwrap();
         assert_eq!(studio_outliner(&replacement)[0].0, entity);
@@ -140,6 +157,9 @@ mod tests {
         assert_eq!(reused.index(), entity.index());
         assert_eq!(settings.get(&world, reused), PreviewSurface::default());
         settings.prune(&world);
+        assert!(!settings.values.contains_key(&entity));
+        assert_eq!(settings.get(&world, other), second);
+        settings.set(&world, other, PreviewSurface::default());
         assert!(settings.values.is_empty());
     }
 }
