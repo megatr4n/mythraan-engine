@@ -1,46 +1,20 @@
-use std::collections::HashMap;
-
 use egui::Button;
-use mythraan_ecs::{Entity, World};
+use mythraan_ecs::Entity;
 use mythraan_math::glam::Vec3;
-use mythraan_runtime::{PreviewMass, StudioTarget};
+use mythraan_scene::ScenePhysicsMass;
 
 use super::physics_preview::preview_drag;
-
-#[derive(Default)]
-pub(super) struct Overrides {
-    values: HashMap<Entity, (StudioTarget, PreviewMass)>,
-}
-
-impl Overrides {
-    pub(super) fn get(&self, world: &World, entity: Entity) -> Option<PreviewMass> {
-        let (target, mass) = self.values.get(&entity)?;
-        (target.resolve(world) == Some(entity)).then_some(*mass)
-    }
-
-    pub(super) fn set(&mut self, world: &World, entity: Entity, mass: Option<PreviewMass>) {
-        if let Some(mass) = mass {
-            if let Some(target) = StudioTarget::capture(world, entity) {
-                self.values.insert(entity, (target, mass));
-            }
-        } else {
-            self.values.remove(&entity);
-        }
-    }
-
-    pub(super) fn prune(&mut self, world: &World) {
-        self.values.retain(|entity, _| world.is_alive(*entity));
-    }
-}
 
 pub(super) fn show(
     ui: &mut egui::Ui,
     entity: Entity,
     scale: Vec3,
-    current: Option<PreviewMass>,
+    current: Option<ScenePhysicsMass>,
     editing: bool,
-) -> Option<Option<PreviewMass>> {
-    let mut kilograms = current.map_or(scale.x * scale.y * scale.z, PreviewMass::kilograms);
+) -> Option<Option<ScenePhysicsMass>> {
+    let automatic_mass = scale.x * scale.y * scale.z;
+    let mut kilograms = current.map_or(automatic_mass, ScenePhysicsMass::kilograms);
+    let original = f64::from(kilograms);
     ui.push_id(("mass", entity), |ui| {
         ui.horizontal(|ui| {
             let label = ui.label("Mass (kg)");
@@ -48,19 +22,40 @@ pub(super) fn show(
                 .add_enabled(
                     editing,
                     preview_drag(&mut kilograms, 3)
-                        .range(PreviewMass::MIN_KG..=PreviewMass::MAX_KG)
+                        .range(ScenePhysicsMass::MIN_KG..=ScenePhysicsMass::MAX_KG)
                         .clamp_existing_to_range(false)
+                        .custom_formatter(|value, _| format!("{value:.3}"))
                         .custom_parser(|text| {
-                            let mass = PreviewMass::new(text.trim().parse::<f32>().ok()?)?;
+                            let text = text.trim();
+                            // Focusing the field and leaving its rounded display unchanged keeps
+                            // the full-precision value and the current Auto state.
+                            if text == format!("{original:.3}") {
+                                return ScenePhysicsMass::new(original as f32).map(|_| original);
+                            }
+                            let mass = ScenePhysicsMass::new(text.parse::<f32>().ok()?)?;
                             Some(f64::from(mass.kilograms()))
                         }),
                 )
                 .labelled_by(label.id);
-            let auto = ui.add_enabled(editing, Button::selectable(current.is_none(), "Auto"));
-            if auto.clicked() && current.is_some() {
-                Some(None)
+            let explicit = ScenePhysicsMass::new(automatic_mass);
+            let auto = ui
+                .add_enabled(
+                    editing && (current.is_some() || explicit.is_some()),
+                    Button::selectable(current.is_none(), "Auto"),
+                )
+                .on_hover_text(if current.is_some() {
+                    "Calculate mass from the prop's scale"
+                } else {
+                    "Keep this mass when the prop's scale changes"
+                });
+            if auto.clicked() {
+                if current.is_some() {
+                    Some(None)
+                } else {
+                    explicit.map(Some)
+                }
             } else if editing && field.changed() {
-                PreviewMass::new(kilograms)
+                ScenePhysicsMass::new(kilograms)
                     .filter(|mass| current != Some(*mass))
                     .map(Some)
             } else {

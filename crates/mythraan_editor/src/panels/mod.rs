@@ -14,7 +14,7 @@ use mythraan_runtime::{
     StudioSimulationUnavailable, StudioView, studio_imported_bounds, studio_outliner,
     validate_studio_collider, validate_studio_simulation,
 };
-use mythraan_scene::{ScenePhysicsRole as SimulationRole, ScenePhysicsSurface};
+use mythraan_scene::{ScenePhysicsMass, ScenePhysicsRole as SimulationRole, ScenePhysicsSurface};
 
 use crate::{
     SceneEdit, SceneHistory, picking,
@@ -80,7 +80,6 @@ pub(crate) struct EditorPanels {
     object_filter: String,
     gizmo: gizmo::Gizmo,
     inspector_draft: Option<inspector::Draft>,
-    preview_masses: preview_mass::Overrides,
     viewport_focused: bool,
 }
 
@@ -108,7 +107,6 @@ impl EditorPanels {
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
             inspector_draft: None,
-            preview_masses: preview_mass::Overrides::default(),
             viewport_focused: false,
         })
     }
@@ -118,7 +116,6 @@ impl EditorPanels {
     }
 
     pub(crate) fn scene_replaced(&mut self) {
-        self.preview_masses = preview_mass::Overrides::default();
         self.simulating = false;
         self.paused = false;
         self.preview_control = None;
@@ -161,14 +158,6 @@ impl EditorPanels {
 
     pub(crate) const fn show_colliders(&self) -> bool {
         self.show_colliders
-    }
-
-    pub(crate) fn mass_for(
-        &self,
-        world: &World,
-        entity: Entity,
-    ) -> Option<mythraan_runtime::PreviewMass> {
-        self.preview_masses.get(world, entity)
     }
 
     pub(crate) fn authored_colliders(&self, world: &World) -> Vec<StudioCollider> {
@@ -288,7 +277,6 @@ impl EditorPanels {
         let removed = (editing && !replayed)
             .then(|| self.delete_selected(&input, presented, world))
             .flatten();
-        self.preview_masses.prune(world);
         let objects = if let Some(removed) = removed {
             remaining = objects
                 .iter()
@@ -544,23 +532,25 @@ impl EditorPanels {
                                         Some(role) => *role == SimulationRole::Dynamic,
                                         None => world.query::<&SimulationRole>().next().is_none(),
                                     };
-                                    if dynamic && studio_imported_bounds(world, entity).is_none() {
-                                        let surface = world
-                                            .get::<ScenePhysicsSurface>(entity)
-                                            .copied()
-                                            .unwrap_or_default();
-                                        surface_edit = physics_preview::show(
-                                            ui,
-                                            entity,
-                                            surface,
-                                            editing && !file_modal && !replayed,
-                                        )
-                                        .map(|surface| (entity, surface));
+                                    if studio_imported_bounds(world, entity).is_none() {
+                                        if dynamic {
+                                            let surface = world
+                                                .get::<ScenePhysicsSurface>(entity)
+                                                .copied()
+                                                .unwrap_or_default();
+                                            surface_edit = physics_preview::show(
+                                                ui,
+                                                entity,
+                                                surface,
+                                                editing && !file_modal && !replayed,
+                                            )
+                                            .map(|surface| (entity, surface));
+                                        }
                                         mass_edit = preview_mass::show(
                                             ui,
                                             entity,
                                             transform.scale,
-                                            self.preview_masses.get(world, entity),
+                                            world.get::<ScenePhysicsMass>(entity).copied(),
                                             editing && !file_modal && !replayed,
                                         )
                                         .map(|mass| (entity, mass));
@@ -607,8 +597,12 @@ impl EditorPanels {
         {
             eprintln!("could not change the studio physics surface: {error}");
         }
-        if !cancel_inspector && let Some((entity, mass)) = mass_edit {
-            self.preview_masses.set(world, entity, mass);
+        if !cancel_inspector
+            && let Some((entity, mass)) = mass_edit
+            && let Some(edit) = SceneEdit::physics_mass(world, entity, mass)
+            && let Err(error) = self.history.execute(world, edit)
+        {
+            eprintln!("could not change the studio physics mass: {error}");
         }
         if let Some((entity, role)) = role_edit {
             if let Some(edit) = SceneEdit::physics_role(world, entity, role)

@@ -177,10 +177,6 @@ impl StudioOverlay for Host {
         self.panels.lift_request.take()
     }
 
-    fn preview_mass(&self, world: &World, entity: Entity) -> Option<mythraan_runtime::PreviewMass> {
-        self.panels.mass_for(world, entity)
-    }
-
     fn take_preview_control(&mut self) -> Option<StudioPreviewControl> {
         self.panels.preview_control.take()
     }
