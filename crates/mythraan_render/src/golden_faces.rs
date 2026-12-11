@@ -117,6 +117,16 @@ fn converts_linear_fixture_colors_to_srgb_bytes() {
 #[test]
 fn projected_face_centers_are_unique_interiors() {
     let faces = fixture_faces([96, 96]);
+    let wide_faces = fixture_faces([160, 96]);
+    let centers = [
+        Vec2::new(55.40135, 49.10333),
+        Vec2::new(48.0, 40.57693),
+        Vec2::new(44.87455, 50.89188),
+    ];
+    for ((face, wide_face), center) in faces.iter().zip(&wide_faces).zip(centers) {
+        assert!(face.center.abs_diff_eq(center, 1e-3));
+        assert!(wide_face.center.abs_diff_eq(center + Vec2::X * 32.0, 1e-3));
+    }
     for face in &faces {
         let [x, y] = face.center_pixel();
         let pixel = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
