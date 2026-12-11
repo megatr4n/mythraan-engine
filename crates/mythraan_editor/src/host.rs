@@ -9,7 +9,7 @@ use mythraan_runtime::{
     StudioInput, StudioKey, StudioLiftRequest, StudioModifiers, StudioOptions, StudioOverlay,
     StudioPreviewAction, StudioPreviewControl, StudioSceneError, StudioSceneRequest,
     StudioSceneResponse, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex,
-    run_studio_with_options,
+    run_studio_sphere_demo, run_studio_with_options,
 };
 
 use crate::{
@@ -47,26 +47,19 @@ pub fn run_with_options(
     options: StudioOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mount = DirVfs::new(directory)?;
-    let mut panels = app
-        .world_mut()
-        .resources_mut()
-        .remove::<Result<EditorPanels, RegisterTypeError>>()
-        .ok_or_else(|| {
-            std::io::Error::other("register EditorPlugin before launching the studio")
-        })??;
-    panels.files.mount = Some(Arc::new(mount));
+    let mut host = Host::take(app)?;
+    host.panels.files.mount = Some(Arc::new(mount));
     if let Some(scene) = scene {
-        panels.files.open(scene).map_err(io::Error::other)?;
+        host.panels.files.open(scene).map_err(io::Error::other)?;
     }
-    run_studio_with_options(
-        Host {
-            panels,
-            modifiers: StudioModifiers::default(),
-            view: None,
-            primary_down: false,
-        },
-        options,
-    )
+    run_studio_with_options(host, options)
+}
+
+/// Opens the sphere physics fixture with ordinary Studio preview controls.
+pub fn run_sphere_demo(app: &mut App) -> Result<(), Box<dyn Error>> {
+    let mut host = Host::take(app)?;
+    host.panels.files.demo_only = true;
+    run_studio_sphere_demo(host)
 }
 
 struct Host {
@@ -77,6 +70,22 @@ struct Host {
 }
 
 impl Host {
+    fn take(app: &mut App) -> Result<Self, Box<dyn Error>> {
+        let panels = app
+            .world_mut()
+            .resources_mut()
+            .remove::<Result<EditorPanels, RegisterTypeError>>()
+            .ok_or_else(|| {
+                io::Error::other("register EditorPlugin before launching the studio")
+            })??;
+        Ok(Self {
+            panels,
+            modifiers: StudioModifiers::default(),
+            view: None,
+            primary_down: false,
+        })
+    }
+
     fn finish_import(
         &mut self,
         world: &mut World,

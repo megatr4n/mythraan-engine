@@ -14,6 +14,6 @@ mod scene_files;
 mod translation;
 
 pub use commands::{HistoryError, SceneEdit, SceneHistory, TransformEdit};
-pub use host::{EditorPlugin, run, run_with_options, run_with_scene_directory};
+pub use host::{EditorPlugin, run, run_sphere_demo, run_with_options, run_with_scene_directory};
 pub use mythraan_runtime::{StudioBenchmark, StudioOptions};
 pub use preview::run_layout_preview;

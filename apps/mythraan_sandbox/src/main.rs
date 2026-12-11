@@ -9,6 +9,7 @@ use mythraan_editor::{EditorPlugin, StudioBenchmark, StudioOptions};
 
 #[derive(Default)]
 struct Launch {
+    sphere_demo: bool,
     directory: Option<PathBuf>,
     scene: Option<String>,
     options: StudioOptions,
@@ -16,7 +17,19 @@ struct Launch {
 
 fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
     let mut launch = Launch::default();
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().peekable();
+    if args
+        .peek()
+        .is_some_and(|flag| flag == "--physics-sphere-demo")
+    {
+        if args.nth(1).is_some() {
+            return Err(io::Error::other(
+                "--physics-sphere-demo takes no other options",
+            ));
+        }
+        launch.sphere_demo = true;
+        return Ok(launch);
+    }
     let mut hdr = None;
     let mut ibl = None;
     let mut fog = None;
@@ -168,6 +181,9 @@ fn main() -> ExitCode {
 fn run_editor(launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new();
     app.add_plugin(EditorPlugin);
+    if launch.sphere_demo {
+        return mythraan_editor::run_sphere_demo(&mut app);
+    }
     let directory = match launch.directory {
         Some(path) => path,
         None => std::env::current_dir()?,
@@ -178,6 +194,25 @@ fn run_editor(launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sphere_demo_takes_no_project_arguments() {
+        let parse_options = |args: &[&str]| parse(args.iter().map(OsString::from));
+        assert!(
+            parse_options(&["--physics-sphere-demo"])
+                .unwrap()
+                .sphere_demo
+        );
+        assert!(
+            !parse_options(&["--open-scene", "studio.scene.ron"])
+                .unwrap()
+                .sphere_demo
+        );
+        assert!(
+            parse_options(&["--physics-sphere-demo", "--open-scene", "studio.scene.ron"]).is_err()
+        );
+        assert!(parse_options(&["--physics-sphere-demo", "--physics-sphere-demo"]).is_err());
+    }
 
     #[test]
     fn studio_hdr_is_opt_in_and_keeps_the_relative_scene_path() {

@@ -34,6 +34,7 @@ enum Choice {
 
 #[derive(Default)]
 pub(crate) struct SceneFiles {
+    pub(crate) demo_only: bool,
     pub(crate) mount: Option<Arc<DirVfs>>,
     pub(crate) import: Option<(Arc<DirVfs>, String)>,
     pub(crate) textured_import: Option<(Arc<DirVfs>, String)>,
@@ -55,7 +56,7 @@ impl SceneFiles {
     }
 
     pub(crate) fn menu(&mut self, ui: &mut egui::Ui, allow: bool) {
-        ui.add_enabled_ui(allow && !self.busy(), |ui| {
+        ui.add_enabled_ui(allow && !self.demo_only && !self.busy(), |ui| {
             ui.menu_button("File", |ui| {
                 if ui.button("Open Scene…").clicked() {
                     self.ask_path(Dialog::Open);
@@ -201,6 +202,9 @@ impl SceneFiles {
     }
 
     fn ask_path(&mut self, dialog: Dialog) {
+        if self.demo_only {
+            return;
+        }
         self.filename = if matches!(dialog, Dialog::ImportGlb | Dialog::ImportTextured) {
             String::new()
         } else {
@@ -212,7 +216,7 @@ impl SceneFiles {
 
     pub(crate) fn handle_close(&mut self, dirty: bool) {
         self.dialog = None;
-        self.leave(Leave::Close, dirty);
+        self.leave(Leave::Close, dirty && !self.demo_only);
     }
 
     fn leave(&mut self, leave: Leave, dirty: bool) {
@@ -245,6 +249,9 @@ impl SceneFiles {
     }
 
     fn save(&mut self, then: Option<Leave>) {
+        if self.demo_only {
+            return;
+        }
         if let Some(path) = self.path.clone() {
             self.queue_save(path, then);
         } else {

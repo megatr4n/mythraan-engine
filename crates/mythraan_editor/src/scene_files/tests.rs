@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn sphere_demo_disables_save_and_save_as_and_allows_closing() {
+    let mut files = SceneFiles {
+        demo_only: true,
+        path: Some("project.scene.ron".into()),
+        ..Default::default()
+    };
+    files.save(None);
+    assert!(files.take_request(true).is_none());
+    files.ask_path(Dialog::Save(None));
+    assert!(!files.busy());
+    files.handle_close(true);
+    assert!(files.close);
+}
+
+#[test]
 fn textured_import_queues_only_the_relative_path_and_mount() {
     let mount = Arc::new(DirVfs::new(".").unwrap());
     let mut files = SceneFiles {
