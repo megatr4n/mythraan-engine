@@ -30,37 +30,53 @@ impl Settings {
     }
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, world: &World, entity: Entity, editing: bool) {
-        let mut coefficient = self.get(world, entity).get();
         ui.separator();
         ui.label(RichText::new("Physics Preview").small().strong());
-        ui.push_id(("restitution", entity), |ui| {
-            ui.horizontal(|ui| {
-                let label = ui.label("Restitution");
-                let response = ui
-                    .add_enabled(
-                        editing,
-                        DragValue::new(&mut coefficient)
-                            .range(0.0..=1.0)
-                            .speed(0.01)
-                            .fixed_decimals(2)
-                            .update_while_editing(false)
-                            .custom_parser(|text| {
-                                text.trim()
-                                    .parse::<f64>()
-                                    .ok()
-                                    .filter(|value| (0.0..=1.0).contains(value))
-                            }),
-                    )
-                    .labelled_by(label.id);
-                if editing
-                    && response.changed()
-                    && let Some(value) = Restitution::new(coefficient)
-                {
-                    self.set(world, entity, value);
-                }
-            });
-        });
+        if let Some(value) = show_coefficient(
+            ui,
+            ("restitution", entity),
+            "Restitution",
+            self.get(world, entity).get(),
+            editing,
+        )
+        .and_then(Restitution::new)
+        {
+            self.set(world, entity, value);
+        }
     }
+}
+
+fn show_coefficient(
+    ui: &mut egui::Ui,
+    id: (&str, Entity),
+    label: &str,
+    mut coefficient: f32,
+    editing: bool,
+) -> Option<f32> {
+    ui.push_id(id, |ui| {
+        ui.horizontal(|ui| {
+            let label = ui.label(label);
+            let response = ui
+                .add_enabled(
+                    editing,
+                    DragValue::new(&mut coefficient)
+                        .range(0.0..=1.0)
+                        .speed(0.01)
+                        .fixed_decimals(2)
+                        .update_while_editing(false)
+                        .custom_parser(|text| {
+                            text.trim()
+                                .parse::<f64>()
+                                .ok()
+                                .filter(|value| (0.0..=1.0).contains(value))
+                        }),
+                )
+                .labelled_by(label.id);
+            (editing && response.changed()).then_some(coefficient)
+        })
+        .inner
+    })
+    .inner
 }
 
 #[cfg(test)]
