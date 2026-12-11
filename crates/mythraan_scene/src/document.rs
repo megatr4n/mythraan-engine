@@ -6,12 +6,13 @@ use mythraan_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{LocalTransformRecord, ScenePhysicsSurface, TransformRecordError};
+use crate::{LocalTransformRecord, ScenePhysicsMass, ScenePhysicsSurface, TransformRecordError};
 
 /// Source scene format version for documents without authored physics data.
 pub const SCENE_FORMAT_VERSION: u32 = 1;
 pub(super) const PHYSICS_FORMAT_VERSION: u32 = 2;
 pub(super) const SURFACE_FORMAT_VERSION: u32 = 3;
+pub(super) const MASS_FORMAT_VERSION: u32 = 4;
 
 /// An authored assignment for the Studio physics preview.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Reflect, Deserialize, Serialize)]
@@ -48,6 +49,7 @@ pub struct SceneDocument {
     objects: Vec<SceneObject>,
     physics_roles: BTreeMap<u64, ScenePhysicsRole>,
     physics_surfaces: BTreeMap<u64, ScenePhysicsSurface>,
+    physics_masses: BTreeMap<u64, ScenePhysicsMass>,
 }
 
 impl SceneDocument {
@@ -69,6 +71,7 @@ impl SceneDocument {
             objects,
             physics_roles: BTreeMap::new(),
             physics_surfaces: BTreeMap::new(),
+            physics_masses: BTreeMap::new(),
         };
         document.validate()?;
         Ok(document)
@@ -147,8 +150,36 @@ impl SceneDocument {
         Ok(self)
     }
 
+    /// Returns the explicit masses keyed by scene-local object ID.
+    #[must_use]
+    pub const fn physics_masses(&self) -> &BTreeMap<u64, ScenePhysicsMass> {
+        &self.physics_masses
+    }
+
+    /// Replaces the explicit mass table and selects the required format.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for repeated IDs, absent objects, or invalid masses.
+    pub fn with_physics_masses(
+        mut self,
+        masses: impl IntoIterator<Item = (u64, ScenePhysicsMass)>,
+    ) -> Result<Self, SceneValidationError> {
+        self.physics_masses.clear();
+        for (id, mass) in masses {
+            if self.physics_masses.insert(id, mass).is_some() {
+                return Err(SceneValidationError::DuplicatePhysicsMass(id));
+            }
+        }
+        self.format_version = self.required_version();
+        self.validate()?;
+        Ok(self)
+    }
+
     pub(super) fn required_version(&self) -> u32 {
-        if self
+        if !self.physics_masses.is_empty() {
+            MASS_FORMAT_VERSION
+        } else if self
             .physics_surfaces
             .values()
             .any(|surface| *surface != ScenePhysicsSurface::default())
@@ -171,7 +202,10 @@ impl SceneDocument {
     pub fn validate(&self) -> Result<(), SceneValidationError> {
         if !matches!(
             self.format_version,
-            SCENE_FORMAT_VERSION | PHYSICS_FORMAT_VERSION | SURFACE_FORMAT_VERSION
+            SCENE_FORMAT_VERSION
+                | PHYSICS_FORMAT_VERSION
+                | SURFACE_FORMAT_VERSION
+                | MASS_FORMAT_VERSION
         ) {
             return Err(SceneValidationError::UnsupportedVersion(
                 self.format_version,
@@ -214,6 +248,17 @@ impl SceneDocument {
                 return Err(SceneValidationError::InvalidPhysicsSurface { id, field });
             }
         }
+        for (&id, &mass) in &self.physics_masses {
+            if !ids.contains(&id) {
+                return Err(SceneValidationError::OrphanPhysicsMass(id));
+            }
+            if ScenePhysicsMass::new(mass.kilograms()).is_none() {
+                return Err(SceneValidationError::InvalidPhysicsMass(id));
+            }
+        }
+        if self.format_version < MASS_FORMAT_VERSION && !self.physics_masses.is_empty() {
+            return Err(SceneValidationError::PhysicsMassesRequireV4);
+        }
         if self.format_version < self.required_version() {
             return Err(SceneValidationError::PhysicsSurfacesRequireV3);
         }
@@ -225,7 +270,7 @@ impl SceneDocument {
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 pub enum SceneValidationError {
     /// The declared version is unavailable in this build.
-    #[error("unsupported scene format version {0} (expected 1, 2, or 3)")]
+    #[error("unsupported scene format version {0} (expected 1, 2, 3, or 4)")]
     UnsupportedVersion(u32),
     /// The document contains roles but declares the legacy format.
     #[error("physics roles require scene format version 2")]
@@ -253,6 +298,18 @@ pub enum SceneValidationError {
         /// The invalid coefficient.
         field: &'static str,
     },
+    /// The document contains masses but declares a legacy version.
+    #[error("physics masses require scene format version 4")]
+    PhysicsMassesRequireV4,
+    /// Multiple masses refer to one object.
+    #[error("duplicate physics mass for scene object {0}")]
+    DuplicatePhysicsMass(u64),
+    /// A mass refers to a missing object.
+    #[error("physics mass refers to missing scene object {0}")]
+    OrphanPhysicsMass(u64),
+    /// An authored mass is outside the accepted range.
+    #[error("invalid mass for scene object {0}: expected a finite value from 0.10 to 100 kg")]
+    InvalidPhysicsMass(u64),
     /// The allocation sequence must use nonzero IDs.
     #[error("next_local_id must be nonzero")]
     ZeroNextId,

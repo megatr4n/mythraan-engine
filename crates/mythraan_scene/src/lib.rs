@@ -5,6 +5,7 @@
 mod codec;
 mod document;
 mod file;
+mod physics_mass;
 mod physics_surface;
 mod transform;
 
@@ -13,6 +14,7 @@ pub use document::{
     SCENE_FORMAT_VERSION, SceneDocument, SceneObject, ScenePhysicsRole, SceneValidationError,
 };
 pub use file::SceneFileError;
+pub use physics_mass::ScenePhysicsMass;
 pub use physics_surface::ScenePhysicsSurface;
 pub use transform::{LocalTransformRecord, TransformRecordError};
 
@@ -27,6 +29,7 @@ pub fn register_scene_types(registry: &mut TypeRegistry) -> Result<(), RegisterT
     registry.register::<SceneDocument>()?;
     registry.register::<SceneObject>()?;
     registry.register::<ScenePhysicsRole>()?;
+    registry.register::<ScenePhysicsMass>()?;
     registry.register::<ScenePhysicsSurface>()?;
     registry.register::<LocalTransformRecord>()
 }

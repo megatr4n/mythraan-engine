@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    SCENE_FORMAT_VERSION, SceneDocument, SceneObject, ScenePhysicsRole, ScenePhysicsSurface,
-    SceneValidationError,
-    document::{PHYSICS_FORMAT_VERSION, SURFACE_FORMAT_VERSION},
+    SCENE_FORMAT_VERSION, SceneDocument, SceneObject, ScenePhysicsMass, ScenePhysicsRole,
+    ScenePhysicsSurface, SceneValidationError,
+    document::{MASS_FORMAT_VERSION, PHYSICS_FORMAT_VERSION, SURFACE_FORMAT_VERSION},
 };
 
 #[derive(Deserialize, Serialize)]
@@ -33,6 +33,17 @@ struct SurfaceSceneFile<Objects> {
     objects: Objects,
     physics_roles: Vec<(u64, ScenePhysicsRole)>,
     physics_surfaces: Vec<(u64, ScenePhysicsSurface)>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MassSceneFile<Objects> {
+    format_version: u32,
+    next_local_id: u64,
+    objects: Objects,
+    physics_roles: Vec<(u64, ScenePhysicsRole)>,
+    physics_surfaces: Vec<(u64, ScenePhysicsSurface)>,
+    physics_masses: Vec<(u64, ScenePhysicsMass)>,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +81,14 @@ impl SceneDocument {
                     .with_physics_roles(file.physics_roles)?
                     .with_physics_surfaces(file.physics_surfaces)?)
             }
+            MASS_FORMAT_VERSION => {
+                let file: MassSceneFile<Vec<SceneObject>> =
+                    ron::de::from_bytes(bytes).map_err(parse)?;
+                Ok(Self::new(file.next_local_id, file.objects)?
+                    .with_physics_roles(file.physics_roles)?
+                    .with_physics_surfaces(file.physics_surfaces)?
+                    .with_physics_masses(file.physics_masses)?)
+            }
             version => Err(SceneValidationError::UnsupportedVersion(version).into()),
         }
     }
@@ -88,6 +107,13 @@ impl SceneDocument {
                 .map(|(&id, &role)| (id, role))
                 .collect()
         };
+        let surfaces = || {
+            let default = ScenePhysicsSurface::default();
+            self.physics_surfaces()
+                .iter()
+                .filter_map(|(&id, &surface)| (surface != default).then_some((id, surface)))
+                .collect()
+        };
         let version = self.required_version();
         let mut text = if version == SCENE_FORMAT_VERSION {
             let file = SceneFile {
@@ -104,17 +130,26 @@ impl SceneDocument {
                 physics_roles: roles(),
             };
             ron::ser::to_string_pretty(&file, pretty)?
-        } else {
-            let default = ScenePhysicsSurface::default();
+        } else if version == SURFACE_FORMAT_VERSION {
             let file = SurfaceSceneFile {
                 format_version: SURFACE_FORMAT_VERSION,
                 next_local_id: self.next_local_id(),
                 objects: self.objects(),
                 physics_roles: roles(),
-                physics_surfaces: self
-                    .physics_surfaces()
+                physics_surfaces: surfaces(),
+            };
+            ron::ser::to_string_pretty(&file, pretty)?
+        } else {
+            let file = MassSceneFile {
+                format_version: MASS_FORMAT_VERSION,
+                next_local_id: self.next_local_id(),
+                objects: self.objects(),
+                physics_roles: roles(),
+                physics_surfaces: surfaces(),
+                physics_masses: self
+                    .physics_masses()
                     .iter()
-                    .filter_map(|(&id, &surface)| (surface != default).then_some((id, surface)))
+                    .map(|(&id, &mass)| (id, mass))
                     .collect(),
             };
             ron::ser::to_string_pretty(&file, pretty)?

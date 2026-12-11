@@ -143,9 +143,9 @@ fn reports_unsupported_versions_even_when_the_scene_body_changes() {
     let old = b"(format_version: 0, next_local_id: 1, objects: [])";
     let future = br#"(
         nodes: [(stable_key: "future", props: [Position(5.0, 8.0, 11.0)])],
-        format_version: 4,
+        format_version: 5,
     )"#;
-    for (bytes, expected) in [(old.as_slice(), 0), (future.as_slice(), 4)] {
+    for (bytes, expected) in [(old.as_slice(), 0), (future.as_slice(), 5)] {
         assert!(
             matches!(SceneDocument::from_ron(bytes), Err(SceneCodecError::Invalid(SceneValidationError::UnsupportedVersion(version))) if version == expected)
         );
