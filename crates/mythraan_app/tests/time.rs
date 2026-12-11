@@ -82,3 +82,45 @@ fn an_exact_second_runs_sixty_steps_without_rounding_drift() {
     assert_eq!(time.fixed_ticks(), 60);
     assert_eq!(time.interpolation_alpha(), 0.0);
 }
+
+#[test]
+fn manual_step_preserves_almost_full_fractional_credit() {
+    let mut app = App::new();
+    app.update(Duration::from_nanos(83_333_333)).unwrap();
+    let time = |app: &App| *app.world().resources().get::<Time>().unwrap();
+    let before = time(&app);
+    assert_eq!(before.fixed_ticks(), 4);
+
+    app.step_fixed().unwrap();
+    let after = time(&app);
+    assert_eq!(after.fixed_ticks(), 5);
+    assert_eq!(after.interpolation_alpha(), before.interpolation_alpha());
+    assert_eq!(after.frame(), before.frame() + 1);
+    assert_eq!(after.elapsed(), before.elapsed() + Time::FIXED_STEP);
+
+    app.set_max_substeps(1).step_fixed().unwrap();
+    assert_eq!(time(&app).fixed_ticks(), 6);
+    assert_eq!(
+        time(&app).interpolation_alpha(),
+        before.interpolation_alpha()
+    );
+    app.update(Duration::from_nanos(1)).unwrap();
+    assert_eq!(time(&app).fixed_ticks(), 7);
+}
+
+#[test]
+fn manual_step_runs_the_fixed_schedule_once_without_automatic_steps() {
+    let mut app = App::new();
+    app.set_max_substeps(0).insert_resource(0_u32);
+    app.schedule_mut(Stage::FixedUpdate).unwrap().add_system(
+        SystemAccess::of::<ResMut<'_, u32>>(),
+        |mut scope, _| {
+            *scope.resources.get_mut::<u32>()?.unwrap() += 1;
+            Ok(())
+        },
+    );
+    app.step_fixed().unwrap();
+    assert_eq!(app.world().resources().get::<u32>(), Some(&1));
+    app.update(Duration::from_secs(1)).unwrap();
+    assert_eq!(app.world().resources().get::<u32>(), Some(&1));
+}

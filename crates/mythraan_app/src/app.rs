@@ -129,12 +129,31 @@ impl App {
     /// A change tick, schedule, deferred command, or transform failure stops
     /// the frame. Changes already applied remain in the world.
     pub fn update(&mut self, delta: Duration) -> Result<(), AppError> {
+        let credit = (self.fixed_credit + delta.as_nanos() * u128::from(FIXED_HZ))
+            .min(u128::from(self.max_substeps) * STEP_UNITS);
+        self.update_with_fixed_credit(delta, credit)
+    }
+
+    /// Advances one frame with exactly one fixed tick, preserving fractional credit.
+    ///
+    /// This explicit step bypasses the automatic catch-up cap and discards any
+    /// whole ticks left pending by a failed frame. Variable stages receive
+    /// [`Time::FIXED_STEP`] as their delta.
+    ///
+    /// # Errors
+    ///
+    /// Reports the same frame errors as [`Self::update`].
+    pub fn step_fixed(&mut self) -> Result<(), AppError> {
+        let credit = self.fixed_credit % STEP_UNITS + STEP_UNITS;
+        self.update_with_fixed_credit(Time::FIXED_STEP, credit)
+    }
+
+    fn update_with_fixed_credit(&mut self, delta: Duration, credit: u128) -> Result<(), AppError> {
         self.world.advance_change_tick()?;
         self.time.frame = self.time.frame.saturating_add(1);
         self.time.elapsed = self.time.elapsed.saturating_add(delta);
         self.time.delta = delta;
-        self.fixed_credit = (self.fixed_credit + delta.as_nanos() * u128::from(FIXED_HZ))
-            .min(u128::from(self.max_substeps) * STEP_UNITS);
+        self.fixed_credit = credit;
         self.time.interpolation_alpha = (self.fixed_credit % STEP_UNITS) as f64 / STEP_UNITS as f64;
         self.publish_time();
 
