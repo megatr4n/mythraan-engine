@@ -63,30 +63,41 @@ fn long_frames_drop_excess_time_instead_of_accumulating_physics_debt() {
     assert_eq!(sample(&capped), sample(&reference));
 }
 
+fn scheduled_box_pose(start: Transform, rate: u64) -> Transform {
+    let mut app = App::new();
+    app.insert_resource(FallingBox::new(start).unwrap())
+        .add_plugin(PhysicsPlugin);
+    let mut elapsed = 0;
+    for frame in 1..=4 * rate {
+        let next = frame * 1_000_000_000 / rate;
+        app.update(Duration::from_nanos(next - elapsed)).unwrap();
+        elapsed = next;
+    }
+    let resources = app.world().resources();
+    assert_eq!(resources.get::<Time>().unwrap().fixed_ticks(), 240);
+    let pose = resources.get::<FallingBox>().unwrap().pose(1.0).unwrap();
+    assert!(pose.translation.y < start.translation.y - 1.0);
+    assert_eq!(pose.scale, start.scale);
+    pose
+}
+
 #[test]
 fn fixed_box_simulation_matches_at_30_60_and_144_hz() {
-    let start = Transform {
-        translation: Vec3::Y * 2.5,
-        rotation: Quat::from_rotation_x(0.28) * Quat::from_rotation_z(0.35),
-        scale: Vec3::new(1.8, 1.4, 0.3),
-    };
-    let endpoints = [30, 60, 144].map(|rate| {
-        let mut app = App::new();
-        app.insert_resource(FallingBox::new(start).unwrap())
-            .add_plugin(PhysicsPlugin);
-        let mut elapsed = 0;
-        for frame in 1..=4 * rate {
-            let next = frame * 1_000_000_000 / rate;
-            app.update(Duration::from_nanos(next - elapsed)).unwrap();
-            elapsed = next;
-        }
-        let resources = app.world().resources();
-        let tick = resources.get::<Time>().unwrap().fixed_ticks();
-        let pose = resources.get::<FallingBox>().unwrap().pose(1.0).unwrap();
-        assert_eq!(tick, 240);
-        assert!(pose.translation.y < start.translation.y - 1.0);
-        assert_eq!(pose.scale, start.scale);
-        pose
-    });
-    assert_eq!(endpoints, [endpoints[0]; 3]);
+    let props = [
+        (Vec3::ONE, Quat::from_rotation_x(0.38)),
+        (
+            Vec3::new(1.8, 1.4, 0.3),
+            Quat::from_rotation_z(0.35) * Quat::from_rotation_x(0.28),
+        ),
+        (Vec3::new(0.55, 2.1, 0.55), Quat::from_rotation_z(0.48)),
+    ];
+    for (scale, rotation) in props {
+        let start = Transform {
+            translation: Vec3::Y * 2.5,
+            rotation,
+            scale,
+        };
+        let endpoints = [30, 60, 144].map(|rate| scheduled_box_pose(start, rate));
+        assert_eq!(endpoints, [endpoints[0]; 3]);
+    }
 }
