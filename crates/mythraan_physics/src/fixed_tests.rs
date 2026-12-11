@@ -27,6 +27,9 @@ fn preview_cuboid_matches_the_solver_wall_corners() {
         })
         .unwrap();
     let model = BoxMotion::Static.cuboid(wall).unwrap();
+    assert_eq!(model.center, wall.translation);
+    assert_eq!(model.rotation, wall.rotation);
+    assert_eq!(model.half_extents, Vec3::new(0.15, 0.7, 1.55));
     let pose = collider.position();
     let half = collider.shape().as_cuboid().unwrap().half_extents;
     for mask in 0..8 {
