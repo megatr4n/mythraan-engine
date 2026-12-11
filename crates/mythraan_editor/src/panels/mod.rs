@@ -14,6 +14,7 @@ use mythraan_runtime::{
     StudioSimulationUnavailable, StudioView, studio_imported_bounds, studio_outliner,
     validate_studio_collider, validate_studio_simulation,
 };
+use mythraan_scene::ScenePhysicsRole as SimulationRole;
 
 use crate::{
     SceneEdit, SceneHistory, picking,
@@ -55,13 +56,6 @@ pub(crate) struct ViewportInput<'a> {
     pub events: &'a [StudioEvent],
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SimulationRole {
-    Dynamic,
-    Static,
-    Lift,
-}
-
 /// Scene panels, object selection, and transform inspector.
 pub(crate) struct EditorPanels {
     context: egui::Context,
@@ -77,7 +71,6 @@ pub(crate) struct EditorPanels {
     pub(crate) preview_control: Option<StudioPreviewControl>,
     pub(crate) simulation_request: Option<StudioPreviewAction>,
     pub(crate) lift_request: Option<StudioLiftRequest>,
-    simulation_roles: Vec<(Entity, SimulationRole)>,
     show_colliders: bool,
     object_filter: String,
     gizmo: gizmo::Gizmo,
@@ -90,6 +83,7 @@ impl EditorPanels {
     pub fn new() -> Result<Self, RegisterTypeError> {
         let mut registry = TypeRegistry::new();
         inspector::register(&mut registry)?;
+        registry.register::<SimulationRole>()?;
         Ok(Self {
             context: themed_context(),
             registry,
@@ -104,7 +98,6 @@ impl EditorPanels {
             preview_control: None,
             simulation_request: None,
             lift_request: None,
-            simulation_roles: Vec::new(),
             show_colliders: false,
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
@@ -121,7 +114,6 @@ impl EditorPanels {
         self.simulating = false;
         self.paused = false;
         self.preview_control = None;
-        self.simulation_roles.clear();
         self.simulation_request = None;
         self.lift_request = None;
         self.selected = None;
@@ -152,7 +144,6 @@ impl EditorPanels {
         self.preview_control = None;
         self.simulation_request = None;
         self.lift_request = None;
-        self.simulation_roles.clear();
     }
 
     /// Borrows the retained context for tessellation and focus queries.
@@ -165,7 +156,8 @@ impl EditorPanels {
     }
 
     pub(crate) fn authored_colliders(&self, world: &World) -> Vec<StudioCollider> {
-        if self.simulation_roles.is_empty() {
+        let mut roles = world.query::<&SimulationRole>().peekable();
+        if roles.peek().is_none() {
             return self
                 .selected
                 .and_then(|entity| {
@@ -174,9 +166,8 @@ impl EditorPanels {
                 .into_iter()
                 .collect();
         }
-        self.simulation_roles
-            .iter()
-            .filter_map(|&(entity, role)| {
+        roles
+            .filter_map(|(entity, role)| {
                 let role = match role {
                     SimulationRole::Dynamic => StudioColliderRole::Dynamic,
                     SimulationRole::Static => StudioColliderRole::Static,
@@ -187,12 +178,13 @@ impl EditorPanels {
             .collect()
     }
 
-    fn queue_simulation(&mut self) {
+    fn queue_simulation(&mut self, world: &World) {
         if self.simulating {
             self.simulation_request = Some(StudioPreviewAction::Stop);
             return;
         }
-        if self.simulation_roles.is_empty() {
+        let mut roles = world.query::<&SimulationRole>().peekable();
+        if roles.peek().is_none() {
             let participants = self
                 .selected
                 .into_iter()
@@ -200,17 +192,16 @@ impl EditorPanels {
             self.simulation_request = Some(StudioPreviewAction::Start(participants.collect()));
             return;
         }
-        let platform = self
-            .simulation_roles
-            .iter()
-            .find_map(|&(entity, role)| (role == SimulationRole::Lift).then_some(entity));
-        let participants = self
-            .simulation_roles
-            .iter()
-            .map(|&(entity, role)| {
+        let mut platform = None;
+        let participants = roles
+            .map(|(entity, role)| {
                 let motion = match role {
                     SimulationRole::Dynamic => StudioBodyMotion::Dynamic,
-                    SimulationRole::Static | SimulationRole::Lift => StudioBodyMotion::Static,
+                    SimulationRole::Static => StudioBodyMotion::Static,
+                    SimulationRole::Lift => {
+                        platform = Some(entity);
+                        StudioBodyMotion::Static
+                    }
                 };
                 (entity, motion)
             })
@@ -235,10 +226,6 @@ impl EditorPanels {
         presented: Option<ViewportInput<'_>>,
     ) -> PanelFrame {
         let editing = !self.simulating;
-        if editing {
-            self.simulation_roles
-                .retain(|&(entity, _)| world.is_alive(entity));
-        }
         let cancel_inspector = !input.focused
             || input.events.iter().any(|event| {
                 matches!(
@@ -305,6 +292,7 @@ impl EditorPanels {
         let mut toggle_grid = false;
         let mut add_prop = None;
         let mut simulation_clicked = false;
+        let mut role_edit = None;
         let mut pending = None;
         if presented.is_none() {
             self.gizmo.cancel(world);
@@ -400,27 +388,25 @@ impl EditorPanels {
                         ui.separator();
                         ui.add_enabled_ui(editing, |ui| self.gizmo.tools(ui, world));
                         ui.separator();
-                        let dynamic = self
-                            .simulation_roles
-                            .iter()
-                            .filter(|(_, role)| *role == SimulationRole::Dynamic)
-                            .count();
-                        let lifts = self
-                            .simulation_roles
-                            .iter()
-                            .filter(|(_, role)| *role == SimulationRole::Lift)
-                            .count();
-                        let fixed = self.simulation_roles.len() - dynamic - lifts;
+                        let (dynamic, fixed, lifts) = world.query::<&SimulationRole>().fold(
+                            (0, 0, 0),
+                            |(dynamic, fixed, lifts), (_, role)| match role {
+                                SimulationRole::Dynamic => (dynamic + 1, fixed, lifts),
+                                SimulationRole::Static => (dynamic, fixed + 1, lifts),
+                                SimulationRole::Lift => (dynamic, fixed, lifts + 1),
+                            },
+                        );
+                        let has_roles = dynamic + fixed + lifts != 0;
                         let group_problem = if lifts > 1 {
                             Some("Choose only one Lift")
-                        } else if !self.simulation_roles.is_empty() && dynamic == 0 {
+                        } else if has_roles && dynamic == 0 {
                             Some("Add a Dynamic prop")
                         } else {
                             None
                         };
                         let (label, available) = if self.simulating {
                             ("Stop Simulation", Ok(()))
-                        } else if self.simulation_roles.is_empty() {
+                        } else if !has_roles {
                             let selected = self
                                 .selected
                                 .ok_or(StudioSimulationUnavailable::UnsupportedSelection);
@@ -465,7 +451,7 @@ impl EditorPanels {
                         }
                         if lifts > 0 {
                             ui.label(format!("{dynamic} dynamic · {fixed} static · {lifts} lift"));
-                        } else if !self.simulation_roles.is_empty() {
+                        } else if has_roles {
                             ui.label(format!("{dynamic} dynamic · {fixed} static"));
                         }
                         if let Some(problem) = group_problem {
@@ -486,13 +472,12 @@ impl EditorPanels {
                             panel_heading(ui, "Scene Outliner");
                             body.show(ui, |ui| {
                                 ui.add_enabled_ui(editing, |ui| {
-                                    show_outliner(
+                                    role_edit = show_outliner(
                                         ui,
                                         world,
                                         objects,
                                         &mut self.object_filter,
                                         &mut self.selected,
-                                        &mut self.simulation_roles,
                                     );
                                 });
                             });
@@ -571,8 +556,14 @@ impl EditorPanels {
                 self.gizmo.paint(ui, viewport, view, world, self.selected);
             }
         });
-        if simulation_clicked {
-            self.queue_simulation();
+        if let Some((entity, role)) = role_edit {
+            if let Some(edit) = SceneEdit::physics_role(world, entity, role)
+                && let Err(error) = self.history.execute(world, edit)
+            {
+                eprintln!("could not change the studio physics role: {error}");
+            }
+        } else if simulation_clicked {
+            self.queue_simulation(world);
         }
         if editing && !cancel_inspector && !replayed {
             inspector::update(&mut self.inspector_draft, world, &mut self.history, pending);
@@ -714,8 +705,8 @@ fn show_outliner(
     objects: &[(Entity, String)],
     filter: &mut String,
     selection: &mut Option<Entity>,
-    simulation_roles: &mut Vec<(Entity, SimulationRole)>,
-) {
+) -> Option<(Entity, Option<SimulationRole>)> {
+    let mut change = None;
     let width = ui.available_width();
     ui.add_sized(
         [width, 24.0],
@@ -760,9 +751,7 @@ fn show_outliner(
                     vec2(ui.available_width(), 23.0),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                        let old_role = simulation_roles
-                            .iter()
-                            .find_map(|&(marked, role)| (marked == *entity).then_some(role));
+                        let old_role = world.get::<SimulationRole>(*entity).copied();
                         let mut role = old_role;
                         let static_status =
                             validate_studio_collider(world, *entity, StudioColliderRole::Static);
@@ -793,10 +782,7 @@ fn show_outliner(
                             }
                         });
                         if role != old_role {
-                            simulation_roles.retain(|&(marked, _)| marked != *entity);
-                            if let Some(role) = role {
-                                simulation_roles.push((*entity, role));
-                            }
+                            change = Some((*entity, role));
                         }
                         if object_row(ui, label, selected).clicked() {
                             *selection = Some(*entity);
@@ -814,6 +800,7 @@ fn show_outliner(
             ui.label(RichText::new(message).small().color(MUTED));
         }
     });
+    change
 }
 
 const VIEWPORT_HINT: &str = "Perspective   ·   G: Grid";
@@ -928,6 +915,86 @@ fn themed_context() -> egui::Context {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_physics_roles_drive_the_outliner_and_start_without_reassignment() {
+        use mythraan_math::glam::Vec3;
+        use mythraan_runtime::{
+            STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, studio_world_from_document,
+        };
+        use mythraan_scene::{SceneDocument, SceneObject, ScenePhysicsRole};
+
+        let objects =
+            [(9, "Platform", 1.0), (4, "Falling Cube", 3.0)].map(|(id, name, y)| SceneObject {
+                id,
+                name: name.into(),
+                transform: Transform {
+                    translation: Vec3::Y * y,
+                    ..Transform::IDENTITY
+                }
+                .into(),
+                mesh: STUDIO_CUBE_MESH_ID,
+                material: STUDIO_NEUTRAL_MATERIAL_ID,
+            });
+        let document = SceneDocument::new(10, objects.into())
+            .unwrap()
+            .with_physics_roles([
+                (9, ScenePhysicsRole::Static),
+                (4, ScenePhysicsRole::Dynamic),
+            ])
+            .unwrap();
+        let (mut world, _) = studio_world_from_document(&document).unwrap();
+        let rows = studio_outliner(&world);
+        let mut editor = EditorPanels::new().unwrap();
+        editor.scene_replaced();
+        let draw = |editor: &mut EditorPanels, world: &mut World, events| {
+            editor
+                .show(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    world,
+                    &rows,
+                    None,
+                    None,
+                )
+                .output
+        };
+        let output = draw(&mut editor, &mut world, vec![]);
+        let start = find_text(&output.shapes, |text, _| text == "Start Simulation").unwrap();
+        let has_roles =
+            find_text(&output.shapes, |text, _| text == "1 dynamic · 1 static").is_some();
+        output.drop_without_applying_deltas();
+        assert!(has_roles);
+        assert_eq!(editor.authored_colliders(&world).len(), 2);
+        assert_eq!(editor.selected, None);
+        for pressed in [true, false] {
+            draw(
+                &mut editor,
+                &mut world,
+                vec![
+                    egui::Event::PointerMoved(start),
+                    egui::Event::PointerButton {
+                        pos: start,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+        let Some(StudioPreviewAction::Start(participants)) = editor.simulation_request.take()
+        else {
+            panic!("expected a group request");
+        };
+        assert_eq!(participants.len(), 2);
+        assert!(participants.contains(&(rows[0].0, StudioBodyMotion::Static)));
+        assert!(participants.contains(&(rows[1].0, StudioBodyMotion::Dynamic)));
+        assert!(!editor.history.is_dirty());
+    }
 
     #[test]
     fn paused_toolbar_queues_controls_without_changing_the_displayed_state() {
@@ -1087,8 +1154,8 @@ mod tests {
                 material: STUDIO_NEUTRAL_MATERIAL_ID,
             })
             .collect();
-        let (world, _) =
-            studio_world_from_document(&SceneDocument::new(3, props).unwrap()).unwrap();
+        let document = SceneDocument::new(3, props).unwrap();
+        let (mut world, _) = studio_world_from_document(&document).unwrap();
         let objects = studio_outliner(&world);
         let (lift, wall) = (objects[0].0, objects[1].0);
         let mut editor = EditorPanels::new().unwrap();
@@ -1099,13 +1166,14 @@ mod tests {
             editor.authored_colliders(&world)[0].role,
             StudioColliderRole::Dynamic
         );
-        editor.simulation_roles = vec![(lift, SimulationRole::Lift)];
+        world.insert(lift, SimulationRole::Lift).unwrap();
         let colliders = editor.authored_colliders(&world);
         assert_eq!(colliders.len(), 1);
         assert_eq!(colliders[0].entity, lift);
         assert_eq!(colliders[0].role, StudioColliderRole::Lift);
 
         editor.show_colliders = true;
+        (world, _) = studio_world_from_document(&document).unwrap();
         editor.scene_replaced();
         assert!(editor.show_colliders());
         assert!(editor.authored_colliders(&world).is_empty());
@@ -1347,7 +1415,7 @@ mod tests {
     }
 
     #[test]
-    fn outliner_keeps_explicit_roles_across_a_preview_and_clears_them_on_replacement() {
+    fn outliner_keeps_authored_roles_during_preview_and_uses_the_replacement_world() {
         use mythraan_math::glam::Vec3;
         use mythraan_runtime::{
             STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, studio_world_from_document,
@@ -1420,8 +1488,13 @@ mod tests {
         let role_control = |label| pos2(1390.0, find(&initial, label).y);
         let base_role = role_control("Base Box");
         let upper_role = role_control("Upper Box");
-        let start = find(&initial, "Start Simulation");
         initial.drop_without_applying_deltas();
+        let click_start = |editor: &mut EditorPanels, world: &mut World| {
+            let current = show(editor, world, vec![]);
+            let start = find(&current, "Start Simulation");
+            current.drop_without_applying_deltas();
+            click(editor, world, start);
+        };
 
         let choose = |editor: &mut EditorPanels, world: &mut World, control, label| {
             click(editor, world, control);
@@ -1436,7 +1509,7 @@ mod tests {
             click(editor, world, option);
         };
         choose(&mut editor, &mut world, base_role, "Static");
-        click(&mut editor, &mut world, start);
+        click_start(&mut editor, &mut world);
         assert!(editor.simulation_request.take().is_none());
         let blocked = show(&mut editor, &mut world, vec![]);
         assert!(find_text(&blocked.shapes, |text, _| text == "Add a Dynamic prop").is_some());
@@ -1447,12 +1520,13 @@ mod tests {
         assert!(find_text(&configured.shapes, |text, _| text == "1 dynamic · 1 static").is_some());
         configured.drop_without_applying_deltas();
         assert_eq!(editor.selected, Some(observer));
-        assert!(!editor.history.is_dirty());
+        assert!(editor.history.is_dirty());
+        editor.history.mark_saved();
         let request = StudioPreviewAction::Start(vec![
             (base, StudioBodyMotion::Static),
             (upper, StudioBodyMotion::Dynamic),
         ]);
-        click(&mut editor, &mut world, start);
+        click_start(&mut editor, &mut world);
         assert_eq!(editor.simulation_request.take(), Some(request.clone()));
 
         editor.simulating = true;
@@ -1466,11 +1540,11 @@ mod tests {
             Some(StudioPreviewAction::Stop)
         );
         editor.simulating = false;
-        click(&mut editor, &mut world, start);
+        click_start(&mut editor, &mut world);
         assert_eq!(editor.simulation_request.take(), Some(request));
 
         choose(&mut editor, &mut world, base_role, "Off");
-        click(&mut editor, &mut world, start);
+        click_start(&mut editor, &mut world);
         assert_eq!(
             editor.simulation_request.take(),
             Some(StudioPreviewAction::Start(vec![(
@@ -1478,9 +1552,10 @@ mod tests {
                 StudioBodyMotion::Dynamic
             )]))
         );
+        (world, _) = studio_world_from_document(&authored).unwrap();
         editor.scene_replaced();
         editor.select(observer);
-        click(&mut editor, &mut world, start);
+        click_start(&mut editor, &mut world);
         assert_eq!(
             editor.simulation_request.take(),
             Some(StudioPreviewAction::Start(vec![(
@@ -1491,7 +1566,7 @@ mod tests {
         assert!(!editor.history.is_dirty());
 
         choose(&mut editor, &mut world, base_role, "Lift");
-        click(&mut editor, &mut world, start);
+        click_start(&mut editor, &mut world);
         let blocked = show(&mut editor, &mut world, vec![]);
         assert!(find_text(&blocked.shapes, |text, _| text == "Add a Dynamic prop").is_some());
         blocked.drop_without_applying_deltas();
@@ -1499,7 +1574,7 @@ mod tests {
         assert!(editor.simulation_request.is_none());
 
         choose(&mut editor, &mut world, upper_role, "Lift");
-        click(&mut editor, &mut world, start);
+        click_start(&mut editor, &mut world);
         let blocked = show(&mut editor, &mut world, vec![]);
         assert!(find_text(&blocked.shapes, |text, _| text == "Choose only one Lift").is_some());
         blocked.drop_without_applying_deltas();
@@ -1521,7 +1596,7 @@ mod tests {
                 (upper, StudioBodyMotion::Dynamic),
             ],
         };
-        click(&mut editor, &mut world, start);
+        click_start(&mut editor, &mut world);
         assert_eq!(editor.lift_request.take(), Some(request.clone()));
         assert!(editor.simulation_request.is_none());
 
@@ -1535,13 +1610,14 @@ mod tests {
             Some(StudioPreviewAction::Stop)
         );
         editor.simulating = false;
-        click(&mut editor, &mut world, start);
+        click_start(&mut editor, &mut world);
         assert_eq!(editor.lift_request.take(), Some(request));
-        assert!(!editor.history.is_dirty());
+        assert!(editor.history.is_dirty());
 
+        (world, _) = studio_world_from_document(&authored).unwrap();
         editor.scene_replaced();
         editor.select(upper);
-        click(&mut editor, &mut world, start);
+        click_start(&mut editor, &mut world);
         assert_eq!(
             editor.simulation_request.take(),
             Some(StudioPreviewAction::Start(vec![(
