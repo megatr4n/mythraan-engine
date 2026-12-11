@@ -9,8 +9,8 @@ use mythraan_math::{
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
 use mythraan_runtime::{
-    PixelRect, StudioEvent, StudioKey, StudioProp, StudioSimulationRequest, StudioView,
-    studio_can_simulate, studio_outliner,
+    PixelRect, StudioEvent, StudioKey, StudioProp, StudioSimulationRequest,
+    StudioSimulationUnavailable, StudioView, studio_outliner, validate_studio_simulation,
 };
 
 use crate::{
@@ -295,22 +295,33 @@ impl EditorPanels {
                         ui.separator();
                         ui.add_enabled_ui(editing, |ui| self.gizmo.tools(ui, world));
                         ui.separator();
-                        let (label, request) = if self.simulating {
-                            ("Stop Simulation", Some(StudioSimulationRequest::Stop))
+                        let (label, request, reason) = if self.simulating {
+                            ("Stop Simulation", Some(StudioSimulationRequest::Stop), None)
                         } else {
-                            let start = self
+                            let selected = self
                                 .selected
-                                .filter(|&entity| can_replay && studio_can_simulate(world, entity));
+                                .ok_or(StudioSimulationUnavailable::UnsupportedSelection);
+                            let start = selected.and_then(|entity| {
+                                validate_studio_simulation(world, entity).map(|()| entity)
+                            });
                             (
                                 "Start Simulation",
-                                start.map(StudioSimulationRequest::Start),
+                                start
+                                    .ok()
+                                    .filter(|_| can_replay)
+                                    .map(StudioSimulationRequest::Start),
+                                start.err(),
                             )
                         };
                         if ui
                             .add_enabled(request.is_some(), Button::new(label))
-                            .on_disabled_hover_text(
-                                "Select an upright, uniformly scaled cube on or above the floor.",
-                            )
+                            .on_disabled_hover_ui(|ui| {
+                                if !can_replay {
+                                    ui.label("Finish the current edit before starting simulation.");
+                                } else if let Some(reason) = reason {
+                                    ui.label(reason.to_string());
+                                }
+                            })
                             .clicked()
                         {
                             self.simulation_request = request;
@@ -808,8 +819,8 @@ mod tests {
     }
 
     #[test]
-    fn simulation_toolbar_queues_start_and_stop_for_the_selected_cube() {
-        use mythraan_math::glam::Vec3;
+    fn simulation_toolbar_handles_a_tilted_wall_and_explains_floor_overlap() {
+        use mythraan_math::glam::{Quat, Vec3};
         use mythraan_runtime::{
             STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, studio_world_from_document,
         };
@@ -817,13 +828,14 @@ mod tests {
 
         let authored = Transform {
             translation: Vec3::Y * 2.0,
-            ..Transform::IDENTITY
+            rotation: Quat::from_rotation_z(0.35),
+            scale: Vec3::new(1.8, 1.4, 0.3),
         };
         let scene = SceneDocument::new(
             2,
             vec![SceneObject {
                 id: 1,
-                name: "Cube".to_owned(),
+                name: "Wall".to_owned(),
                 transform: authored.into(),
                 mesh: STUDIO_CUBE_MESH_ID,
                 material: STUDIO_NEUTRAL_MATERIAL_ID,
@@ -832,9 +844,9 @@ mod tests {
         .unwrap();
         let (mut world, _) = studio_world_from_document(&scene).unwrap();
         let objects = studio_outliner(&world);
-        let cube = objects[0].0;
+        let wall = objects[0].0;
         let mut editor = EditorPanels::new().unwrap();
-        editor.select(cube);
+        editor.select(wall);
         let input = |events| egui::RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
             events,
@@ -845,7 +857,7 @@ mod tests {
             (
                 false,
                 "Start Simulation",
-                StudioSimulationRequest::Start(cube),
+                StudioSimulationRequest::Start(wall),
             ),
             (true, "Stop Simulation", StudioSimulationRequest::Stop),
         ] {
@@ -876,9 +888,54 @@ mod tests {
                     .drop_without_applying_deltas();
             }
             assert_eq!(editor.simulation_request.take(), Some(expected));
-            assert_eq!(editor.selected, Some(cube));
-            assert_eq!(world.get::<Transform>(cube), Some(&authored));
+            assert_eq!(editor.selected, Some(wall));
+            assert_eq!(world.get::<Transform>(wall), Some(&authored));
         }
+
+        editor.simulating = false;
+        world.get_mut::<Transform>(wall).unwrap().translation.y = 0.0;
+        let output = editor
+            .show(input(vec![]), &mut world, &objects, None, None)
+            .output;
+        let button = find_text(&output.shapes, |text, _| text == "Start Simulation").unwrap();
+        output.drop_without_applying_deltas();
+
+        let mut hover = input(vec![egui::Event::PointerMoved(button)]);
+        hover.time = Some(1.0);
+        editor
+            .show(hover, &mut world, &objects, None, None)
+            .output
+            .drop_without_applying_deltas();
+        let mut showed_reason = false;
+        for time in [1.1, 1.4, 1.7, 2.0] {
+            let mut idle = input(vec![]);
+            idle.time = Some(time);
+            let output = editor.show(idle, &mut world, &objects, None, None).output;
+            showed_reason |= find_text(&output.shapes, |text, _| {
+                text.contains("intersects the floor")
+            })
+            .is_some();
+            output.drop_without_applying_deltas();
+        }
+        assert!(showed_reason);
+        for pressed in [true, false] {
+            editor
+                .show(
+                    input(vec![egui::Event::PointerButton {
+                        pos: button,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }]),
+                    &mut world,
+                    &objects,
+                    None,
+                    None,
+                )
+                .output
+                .drop_without_applying_deltas();
+        }
+        assert_eq!(editor.simulation_request.take(), None);
     }
 
     #[test]
