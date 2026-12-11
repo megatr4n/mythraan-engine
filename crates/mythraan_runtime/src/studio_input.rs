@@ -262,9 +262,10 @@ pub trait StudioOverlay {
         crate::Friction::default()
     }
 
-    /// Supplies an optional total mass for a live Dynamic prop when the preview starts.
+    /// Supplies the preview mass for a Dynamic prop with no authored mass.
     ///
-    /// The default uses the mass of the scaled collider at unit density.
+    /// An authored scene mass takes precedence. If neither supplies a value, the
+    /// scaled collider uses unit density.
     fn preview_mass(&self, _world: &World, _entity: Entity) -> Option<crate::PreviewMass> {
         None
     }
