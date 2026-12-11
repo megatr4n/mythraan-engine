@@ -79,3 +79,105 @@ fn simulation_requires_a_live_flat_renderable_cube() {
     assert!(world.despawn(cube));
     assert!(!studio_can_simulate(&world, cube));
 }
+
+#[test]
+fn fitted_import_corners_match_the_placed_local_bounds() {
+    use mythraan_math::aabb::Aabb;
+
+    let bounds = Aabb {
+        min: Vec3::new(1.2, 0.1, -1.25),
+        max: Vec3::new(3.8, 0.3, 0.75),
+    };
+    for x_scale in [1.25, -1.25] {
+        let root = Transform {
+            translation: Vec3::new(-1.0, 0.95, 2.3),
+            rotation: Quat::from_rotation_y(0.35) * Quat::from_rotation_z(0.13),
+            scale: Vec3::new(x_scale, 0.5, 0.9),
+        };
+        let fitted = imported_collider_pose(bounds, root).unwrap();
+        let shape = BoxMotion::Static.cuboid(fitted).unwrap();
+        assert_eq!(shape.rotation, root.rotation);
+        let local_half_extents = (bounds.max - bounds.min) * 0.5;
+        assert!(
+            shape
+                .half_extents
+                .abs_diff_eq(root.scale.abs() * local_half_extents, 1e-6)
+        );
+        assert!(!shape.center.abs_diff_eq(root.translation, 0.1));
+        for vertex in 0..8 {
+            let select = |bit, low, high| if vertex & bit == 0 { low } else { high };
+            let local = Vec3::new(
+                select(1, bounds.min.x, bounds.max.x),
+                select(2, bounds.min.y, bounds.max.y),
+                select(4, bounds.min.z, bounds.max.z),
+            );
+            let sign = |bit| select(bit, -1.0, 1.0);
+            let corner = shape.center
+                + shape.rotation
+                    * (shape.half_extents
+                        * Vec3::new(sign(1) * x_scale.signum(), sign(2), sign(4)));
+            let expected = root.to_matrix().transform_point3(local);
+            assert!(
+                corner.abs_diff_eq(expected, 1e-5),
+                "{corner:?} != {expected:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fitted_import_rejects_flat_inverted_and_unrepresentable_geometry() {
+    use mythraan_math::aabb::Aabb;
+
+    let solid = Aabb {
+        min: -Vec3::ONE,
+        max: Vec3::new(1.0, -0.99, 1.0),
+    };
+    assert!(imported_collider_pose(solid, Transform::IDENTITY).is_ok());
+    for bounds in [
+        Aabb {
+            max: Vec3::new(1.0, -1.0, 1.0),
+            ..solid
+        },
+        Aabb {
+            min: Vec3::ONE,
+            ..solid
+        },
+        Aabb {
+            max: Vec3::splat(f32::INFINITY),
+            ..solid
+        },
+        Aabb {
+            min: Vec3::splat(-f32::MAX),
+            max: Vec3::splat(f32::MAX),
+        },
+    ] {
+        assert_eq!(
+            imported_collider_pose(bounds, Transform::IDENTITY),
+            Err(StudioSimulationUnavailable::InvalidTransform)
+        );
+    }
+    for root in [
+        Transform {
+            scale: Vec3::new(1.0, 0.0, 1.0),
+            ..Transform::IDENTITY
+        },
+        Transform {
+            rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 2.0),
+            ..Transform::IDENTITY
+        },
+        Transform {
+            translation: Vec3::splat(f32::NAN),
+            ..Transform::IDENTITY
+        },
+        Transform {
+            scale: Vec3::splat(f32::MAX),
+            ..Transform::IDENTITY
+        },
+    ] {
+        assert_eq!(
+            imported_collider_pose(solid, root),
+            Err(StudioSimulationUnavailable::InvalidTransform)
+        );
+    }
+}

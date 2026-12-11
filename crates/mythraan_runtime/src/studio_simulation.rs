@@ -1,10 +1,10 @@
 use mythraan_ecs::{Entity, World};
-use mythraan_math::transform::Transform;
+use mythraan_math::{aabb::Aabb, transform::Transform};
 use mythraan_physics::{BoxMotion, BoxStartError, PreviewCuboid};
 use mythraan_render::scene::{MaterialRef, MeshRef};
 use thiserror::Error;
 
-use crate::studio_edit::{ImportedStudioMesh, StudioId, StudioModel};
+use crate::studio_edit::{StudioId, studio_imported_bounds};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -18,6 +18,15 @@ pub enum StudioColliderRole {
     Static,
     /// Follows the kinematic lift trajectory.
     Lift,
+}
+
+impl StudioColliderRole {
+    fn motion(self) -> BoxMotion {
+        match self {
+            Self::Dynamic => BoxMotion::Dynamic,
+            Self::Static | Self::Lift => BoxMotion::Static,
+        }
+    }
 }
 
 /// A live or authored collider for the Studio diagnostics overlay.
@@ -35,12 +44,8 @@ impl StudioCollider {
     /// Describes an eligible prop at its authored pose before a simulation starts.
     #[must_use]
     pub fn authored(world: &World, entity: Entity, role: StudioColliderRole) -> Option<Self> {
-        let motion = match role {
-            StudioColliderRole::Dynamic => BoxMotion::Dynamic,
-            StudioColliderRole::Static | StudioColliderRole::Lift => BoxMotion::Static,
-        };
-        let transform = eligible_pose(world, entity).ok()?;
-        let shape = motion.cuboid(transform).ok()?;
+        let transform = shape_pose(world, entity, role).ok()?;
+        let shape = role.motion().cuboid(transform).ok()?;
         Some(Self {
             entity,
             shape,
@@ -108,24 +113,80 @@ pub(crate) fn box_pose(
     entity: Entity,
     motion: BoxMotion,
 ) -> Result<Transform, StudioSimulationUnavailable> {
-    let pose = eligible_pose(world, entity)?;
+    if studio_imported_bounds(world, entity).is_some() {
+        return Err(StudioSimulationUnavailable::UnsupportedSelection);
+    }
+    let pose = built_in_pose(world, entity)?;
     motion.validate(pose)?;
     Ok(pose)
 }
 
-fn eligible_pose(world: &World, entity: Entity) -> Result<Transform, StudioSimulationUnavailable> {
+fn root_pose(world: &World, entity: Entity) -> Result<Transform, StudioSimulationUnavailable> {
     let pose = *world
         .get::<Transform>(entity)
         .ok_or(StudioSimulationUnavailable::UnsupportedSelection)?;
     if world.get::<StudioId>(entity).is_none()
-        || world.get::<MeshRef>(entity).is_none()
-        || world.get::<MaterialRef>(entity).is_none()
-        || world.get::<ImportedStudioMesh>(entity).is_some()
-        || world.get::<StudioModel>(entity).is_some()
         || world.parent(entity).is_some()
         || world.children(entity).is_some()
     {
         return Err(StudioSimulationUnavailable::UnsupportedSelection);
     }
+    Ok(pose)
+}
+
+fn built_in_pose(world: &World, entity: Entity) -> Result<Transform, StudioSimulationUnavailable> {
+    if world.get::<MeshRef>(entity).is_none() || world.get::<MaterialRef>(entity).is_none() {
+        return Err(StudioSimulationUnavailable::UnsupportedSelection);
+    }
+    root_pose(world, entity)
+}
+
+fn shape_pose(
+    world: &World,
+    entity: Entity,
+    role: StudioColliderRole,
+) -> Result<Transform, StudioSimulationUnavailable> {
+    let Some(bounds) = studio_imported_bounds(world, entity) else {
+        return built_in_pose(world, entity);
+    };
+    if role != StudioColliderRole::Static {
+        return Err(StudioSimulationUnavailable::UnsupportedSelection);
+    }
+    imported_collider_pose(bounds, root_pose(world, entity)?)
+}
+
+fn imported_collider_pose(
+    bounds: Aabb,
+    root: Transform,
+) -> Result<Transform, StudioSimulationUnavailable> {
+    use StudioSimulationUnavailable::InvalidTransform;
+
+    if !bounds.min.is_finite()
+        || !bounds.max.is_finite()
+        || !root.translation.is_finite()
+        || !root.scale.is_finite()
+        || !root.rotation.is_normalized()
+    {
+        return Err(InvalidTransform);
+    }
+    let min = bounds.min.as_dvec3();
+    let max = bounds.max.as_dvec3();
+    let scale = root.scale.as_dvec3();
+    let local_center = (min + max) * 0.5;
+    let center = root.translation.as_dvec3() + root.rotation.as_dquat() * (scale * local_center);
+    let dimensions = (max - min) * scale.abs();
+    let limit = f64::from(f32::MAX);
+    if dimensions.min_element() <= 0.0
+        || dimensions.max_element() > limit
+        || center.abs().max_element() > limit
+    {
+        return Err(InvalidTransform);
+    }
+    let pose = Transform {
+        translation: center.as_vec3(),
+        rotation: root.rotation,
+        scale: dimensions.as_vec3(),
+    };
+    BoxMotion::Static.validate(pose)?;
     Ok(pose)
 }
