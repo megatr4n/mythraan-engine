@@ -5,8 +5,8 @@
 use mythraan_app::Time;
 use mythraan_math::{glam::Vec3, transform::Transform};
 use rapier3d::prelude::{
-    ColliderBuilder, IntegrationParameters, PhysicsWorld, Pose, RigidBodyBuilder, RigidBodyHandle,
-    SharedShape,
+    CoefficientCombineRule, ColliderBuilder, IntegrationParameters, PhysicsWorld, Pose,
+    RigidBodyBuilder, RigidBodyHandle, SharedShape,
 };
 use thiserror::Error;
 
@@ -120,11 +120,16 @@ impl DropSimulation {
     }
 
     fn with_bodies(inputs: impl IntoIterator<Item = (Transform, BoxMotion)>) -> Self {
-        Self::with_platform(inputs, None)
+        Self::with_platform(
+            inputs
+                .into_iter()
+                .map(|(pose, motion)| (pose, motion, Restitution::default())),
+            None,
+        )
     }
 
     fn with_platform(
-        inputs: impl IntoIterator<Item = (Transform, BoxMotion)>,
+        inputs: impl IntoIterator<Item = (Transform, BoxMotion, Restitution)>,
         lift_index: Option<usize>,
     ) -> Self {
         let mut world = PhysicsWorld {
@@ -135,16 +140,27 @@ impl DropSimulation {
             },
             ..PhysicsWorld::default()
         };
-        world.insert_collider(ColliderBuilder::new(SharedShape::halfspace(Vec3::Y)), None);
+        world.insert_collider(
+            ColliderBuilder::new(SharedShape::halfspace(Vec3::Y))
+                .restitution_combine_rule(CoefficientCombineRule::Max),
+            None,
+        );
         let mut lift = None;
         let bodies = inputs
             .into_iter()
             .enumerate()
-            .map(|(index, (transform, motion))| {
+            .map(|(index, (transform, motion, restitution))| {
                 let shape = PreviewCuboid::from_valid_transform(transform);
                 let half = shape.half_extents;
                 let pose = Pose::from_parts(shape.center, shape.rotation);
-                let collider = ColliderBuilder::cuboid(half.x, half.y, half.z).restitution(0.0);
+                let restitution = if motion == BoxMotion::Dynamic {
+                    restitution.get()
+                } else {
+                    0.0
+                };
+                let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
+                    .restitution(restitution)
+                    .restitution_combine_rule(CoefficientCombineRule::Max);
                 let is_lift = lift_index == Some(index);
                 if motion == BoxMotion::Static && !is_lift {
                     world.insert_collider(collider.position(pose), None);

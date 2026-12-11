@@ -167,3 +167,90 @@ fn mixed_start_allows_fixed_overlaps_but_rejects_dynamic_penetration() {
         }))
     ));
 }
+
+#[test]
+fn preview_restitution_changes_the_rebound_above_the_platform() {
+    use crate::Restitution;
+
+    let platform = boxed(Vec3::Y, Quat::IDENTITY, Vec3::new(2.6, 0.2, 2.0));
+    let cube = boxed(Vec3::Y * 2.7, Quat::IDENTITY, Vec3::ONE);
+    let trace = |value| {
+        let mut preview = FallingBoxes::with_restitution(
+            &[
+                (platform, BoxMotion::Static, Restitution::default()),
+                (cube, BoxMotion::Dynamic, Restitution::new(value).unwrap()),
+            ],
+            None,
+        )
+        .unwrap();
+        (0..150)
+            .map(|_| {
+                preview.step();
+                preview.pose(1, 1.0).unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let clearance = |pose: &Transform| {
+        let radius = (pose.rotation.conjugate() * Vec3::Y)
+            .abs()
+            .dot(pose.scale * 0.5);
+        pose.translation.y - radius - 1.10
+    };
+    let peak_after_contact = |poses: &[Transform]| {
+        let first_contact = poses
+            .iter()
+            .position(|pose| clearance(pose) <= 0.01)
+            .unwrap();
+        poses[first_contact + 1..][..90]
+            .iter()
+            .map(clearance)
+            .fold(0.0_f32, f32::max)
+    };
+
+    let resting = trace(0.0);
+    let bouncing = trace(0.6);
+    assert!(peak_after_contact(&resting) <= 0.01);
+    assert!(clearance(resting.last().unwrap()).abs() < 0.01);
+    let peak = peak_after_contact(&bouncing);
+    assert!(peak >= 0.15, "peak clearance {peak:.6} m");
+    assert_eq!(resting, trace(0.0));
+    assert_eq!(bouncing, trace(0.6));
+
+    let mut legacy =
+        FallingBoxes::with_bodies(&[(platform, BoxMotion::Static), (cube, BoxMotion::Dynamic)])
+            .unwrap();
+    for pose in resting {
+        legacy.step();
+        assert_eq!(legacy.pose(1, 1.0).unwrap(), pose);
+    }
+}
+
+#[test]
+fn preview_restitution_does_not_change_fixed_or_lift_colliders() {
+    use crate::Restitution;
+
+    let inputs = [
+        (
+            boxed(Vec3::Y, Quat::IDENTITY, Vec3::new(2.6, 0.2, 2.0)),
+            BoxMotion::Static,
+            Restitution::new(1.0).unwrap(),
+        ),
+        (
+            boxed(Vec3::Y * 2.7, Quat::IDENTITY, Vec3::ONE),
+            BoxMotion::Dynamic,
+            Restitution::new(0.6).unwrap(),
+        ),
+    ];
+    for lift_index in [None, Some(0)] {
+        let preview = FallingBoxes::with_restitution(&inputs, lift_index).unwrap();
+        let mut values = preview
+            .0
+            .world
+            .colliders
+            .iter()
+            .map(|(_, collider)| collider.restitution())
+            .collect::<Vec<_>>();
+        values.sort_by(f32::total_cmp);
+        assert_eq!(values, [0.0, 0.0, 0.6]);
+    }
+}
