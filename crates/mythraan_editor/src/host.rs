@@ -5,14 +5,14 @@ use mythraan_core::vfs::DirVfs;
 use mythraan_ecs::{Entity, World};
 use mythraan_reflect::RegisterTypeError;
 use mythraan_runtime::{
-    DeleteStudioProp, PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey,
-    StudioLiftRequest, StudioModifiers, StudioOptions, StudioOverlay, StudioPreviewAction,
-    StudioSceneError, StudioSceneRequest, StudioSceneResponse, StudioView, UiFrame, UiMesh,
-    UiTextureUpdate, UiVertex, run_studio_with_options,
+    DeleteStudioProp, PixelRect, StudioCollider, StudioCursor, StudioEvent, StudioFrame,
+    StudioInput, StudioKey, StudioLiftRequest, StudioModifiers, StudioOptions, StudioOverlay,
+    StudioPreviewAction, StudioSceneError, StudioSceneRequest, StudioSceneResponse, StudioView,
+    UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio_with_options,
 };
 
 use crate::{
-    SceneEdit,
+    SceneEdit, collider_overlay,
     panels::{EditorPanels, ViewportInput},
 };
 
@@ -111,6 +111,35 @@ impl Host {
 }
 
 impl StudioOverlay for Host {
+    fn show_colliders(&self) -> bool {
+        self.panels.show_colliders()
+    }
+
+    fn append_colliders(
+        &mut self,
+        view: StudioView,
+        world: &World,
+        active: Option<&[StudioCollider]>,
+        ui: &mut UiFrame,
+    ) {
+        let authored;
+        let colliders = if let Some(active) = active {
+            active
+        } else {
+            authored = self.panels.authored_colliders(world);
+            &authored
+        };
+        let context = self.panels.context();
+        let scale = context.pixels_per_point();
+        let extent = std::array::from_fn(|axis| {
+            view.viewport.origin[axis].saturating_add(view.viewport.size[axis])
+        });
+        let shapes = collider_overlay::shapes(view, colliders, scale);
+        // Paint behind ordinary UI, including menus that overlap the viewport.
+        ui.meshes
+            .splice(..0, paint_meshes(context, shapes, scale, extent));
+    }
+
     fn replace_surface(&mut self) {
         self.panels.reset_context();
         self.modifiers = StudioModifiers::default();
@@ -383,12 +412,16 @@ fn rect(rect: egui::Rect, scale: f32, extent: [u32; 2]) -> Option<PixelRect> {
     )
 }
 
-fn paint(context: &egui::Context, mut output: egui::FullOutput, extent: [u32; 2]) -> UiFrame {
-    let scale = output.pixels_per_point;
-    let meshes = context
-        .tessellate(output.shapes, scale)
+fn paint_meshes(
+    context: &egui::Context,
+    shapes: Vec<egui::epaint::ClippedShape>,
+    scale: f32,
+    extent: [u32; 2],
+) -> impl Iterator<Item = UiMesh> {
+    context
+        .tessellate(shapes, scale)
         .into_iter()
-        .filter_map(|primitive| {
+        .filter_map(move |primitive| {
             let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive else {
                 return None;
             };
@@ -411,7 +444,10 @@ fn paint(context: &egui::Context, mut output: egui::FullOutput, extent: [u32; 2]
                     .collect(),
             })
         })
-        .collect();
+}
+
+fn paint(context: &egui::Context, mut output: egui::FullOutput, extent: [u32; 2]) -> UiFrame {
+    let meshes = paint_meshes(context, output.shapes, output.pixels_per_point, extent).collect();
     let textures = output
         .textures_delta
         .set
@@ -454,6 +490,88 @@ mod tests {
         STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, studio_world_from_document,
     };
     use mythraan_scene::{SceneDocument, SceneObject};
+
+    #[test]
+    fn collider_overlay_uses_the_render_view_without_replacing_panel_batches() {
+        use mythraan_math::{
+            camera::{Camera, reversed_perspective},
+            glam::Vec3,
+        };
+        use mythraan_runtime::StudioColliderRole;
+
+        let mut host = Host {
+            panels: EditorPanels::new().unwrap(),
+            modifiers: StudioModifiers::default(),
+            view: None,
+            primary_down: false,
+        };
+        let (mut world, _) = studio_world_from_document(&studio_fixture(Transform {
+            translation: Vec3::new(0.0, 1.0, -4.0),
+            ..Transform::IDENTITY
+        }))
+        .unwrap();
+        let objects = mythraan_runtime::studio_outliner(&world);
+        let mut frame = host.frame(
+            StudioInput {
+                extent: [1440, 900],
+                scale: 1.0,
+                focused: true,
+                time: 0.0,
+                fps: None,
+                events: &[],
+                objects: &objects,
+            },
+            &mut world,
+        );
+        assert!(!host.show_colliders());
+        let old = StudioView {
+            camera: Camera::looking_at(Vec3::Y * 0.5, Vec3::new(0.0, 0.7, -4.0), 3.0).unwrap(),
+            projection: reversed_perspective(60.0_f32.to_radians(), 2.0, 0.1).unwrap(),
+            viewport: PixelRect {
+                origin: [1, 2],
+                size: [600, 300],
+            },
+        };
+        let next = StudioView {
+            camera: Camera::looking_at(Vec3::new(0.5, 0.8, 0.0), Vec3::new(0.25, 0.7, -4.0), 3.0)
+                .unwrap(),
+            viewport: PixelRect {
+                origin: [19, 37],
+                size: [800, 400],
+            },
+            ..old
+        };
+        let collider =
+            StudioCollider::authored(&world, objects[0].0, StudioColliderRole::Dynamic).unwrap();
+        let ui_batches = frame.ui.meshes.len();
+        let first_panel_clip = frame.ui.meshes[0].clip;
+        host.presented_view(Some(old));
+        host.append_colliders(next, &world, Some(&[collider]), &mut frame.ui);
+        let overlay_batches = frame.ui.meshes.len() - ui_batches;
+        assert!(overlay_batches > 0);
+        assert!(
+            frame.ui.meshes[..overlay_batches]
+                .iter()
+                .all(|mesh| mesh.clip == next.viewport)
+        );
+        assert_eq!(frame.ui.meshes[overlay_batches].clip, first_panel_clip);
+        let vertex = frame.ui.meshes[0].vertices[0].position;
+        let mut old_ui = UiFrame::default();
+        host.append_colliders(
+            StudioView {
+                viewport: next.viewport,
+                ..old
+            },
+            &world,
+            Some(&[collider]),
+            &mut old_ui,
+        );
+        assert_ne!(old_ui.meshes[0].vertices[0].position, vertex);
+
+        let mut empty_active_group = UiFrame::default();
+        host.append_colliders(next, &world, Some(&[]), &mut empty_active_group);
+        assert!(empty_active_group.meshes.is_empty());
+    }
 
     fn studio_fixture(transform: Transform) -> SceneDocument {
         SceneDocument::new(

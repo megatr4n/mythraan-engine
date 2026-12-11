@@ -9,9 +9,9 @@ use mythraan_math::{
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
 use mythraan_runtime::{
-    PixelRect, StudioBodyMotion, StudioEvent, StudioKey, StudioLiftRequest, StudioPreviewAction,
-    StudioProp, StudioSimulationUnavailable, StudioView, studio_outliner, validate_studio_body,
-    validate_studio_simulation,
+    PixelRect, StudioBodyMotion, StudioCollider, StudioColliderRole, StudioEvent, StudioKey,
+    StudioLiftRequest, StudioPreviewAction, StudioProp, StudioSimulationUnavailable, StudioView,
+    studio_outliner, validate_studio_body, validate_studio_simulation,
 };
 
 use crate::{
@@ -75,6 +75,7 @@ pub(crate) struct EditorPanels {
     pub(crate) simulation_request: Option<StudioPreviewAction>,
     pub(crate) lift_request: Option<StudioLiftRequest>,
     simulation_roles: Vec<(Entity, SimulationRole)>,
+    show_colliders: bool,
     object_filter: String,
     gizmo: gizmo::Gizmo,
     inspector_draft: Option<inspector::Draft>,
@@ -99,6 +100,7 @@ impl EditorPanels {
             simulation_request: None,
             lift_request: None,
             simulation_roles: Vec::new(),
+            show_colliders: false,
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
             inspector_draft: None,
@@ -146,6 +148,33 @@ impl EditorPanels {
     /// Borrows the retained context for tessellation and focus queries.
     pub const fn context(&self) -> &egui::Context {
         &self.context
+    }
+
+    pub(crate) const fn show_colliders(&self) -> bool {
+        self.show_colliders
+    }
+
+    pub(crate) fn authored_colliders(&self, world: &World) -> Vec<StudioCollider> {
+        if self.simulation_roles.is_empty() {
+            return self
+                .selected
+                .and_then(|entity| {
+                    StudioCollider::authored(world, entity, StudioColliderRole::Dynamic)
+                })
+                .into_iter()
+                .collect();
+        }
+        self.simulation_roles
+            .iter()
+            .filter_map(|&(entity, role)| {
+                let role = match role {
+                    SimulationRole::Dynamic => StudioColliderRole::Dynamic,
+                    SimulationRole::Static => StudioColliderRole::Static,
+                    SimulationRole::Lift => StudioColliderRole::Lift,
+                };
+                StudioCollider::authored(world, entity, role)
+            })
+            .collect()
     }
 
     fn queue_simulation(&mut self) {
@@ -337,6 +366,12 @@ impl EditorPanels {
                         ui.menu_button("View", |ui| {
                             if ui.button("Toggle Grid    G").clicked() {
                                 toggle_grid = true;
+                                ui.close();
+                            }
+                            if ui
+                                .checkbox(&mut self.show_colliders, "Show Colliders")
+                                .changed()
+                            {
                                 ui.close();
                             }
                         });
@@ -859,6 +894,54 @@ fn themed_context() -> egui::Context {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collider_overlay_is_opt_in_and_uses_the_authored_preview_group() {
+        use mythraan_math::glam::Vec3;
+        use mythraan_runtime::{
+            STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, studio_world_from_document,
+        };
+        use mythraan_scene::{SceneDocument, SceneObject};
+
+        let props = ["Platform", "Wall"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| SceneObject {
+                id: index as u64 + 1,
+                name: name.into(),
+                transform: Transform {
+                    translation: Vec3::new(index as f32 * 2.0, 1.0, 0.0),
+                    ..Transform::IDENTITY
+                }
+                .into(),
+                mesh: STUDIO_CUBE_MESH_ID,
+                material: STUDIO_NEUTRAL_MATERIAL_ID,
+            })
+            .collect();
+        let (world, _) =
+            studio_world_from_document(&SceneDocument::new(3, props).unwrap()).unwrap();
+        let objects = studio_outliner(&world);
+        let (lift, wall) = (objects[0].0, objects[1].0);
+        let mut editor = EditorPanels::new().unwrap();
+        assert!(!editor.show_colliders());
+        editor.select(wall);
+        assert_eq!(editor.authored_colliders(&world)[0].entity, wall);
+        assert_eq!(
+            editor.authored_colliders(&world)[0].role,
+            StudioColliderRole::Dynamic
+        );
+        editor.simulation_roles = vec![(lift, SimulationRole::Lift)];
+        let colliders = editor.authored_colliders(&world);
+        assert_eq!(colliders.len(), 1);
+        assert_eq!(colliders[0].entity, lift);
+        assert_eq!(colliders[0].role, StudioColliderRole::Lift);
+
+        editor.show_colliders = true;
+        editor.scene_replaced();
+        assert!(editor.show_colliders());
+        assert!(editor.authored_colliders(&world).is_empty());
+        assert!(!editor.history.is_dirty());
+    }
 
     #[test]
     fn scene_replacement_clears_selection_even_if_the_new_world_reuses_the_handle() {

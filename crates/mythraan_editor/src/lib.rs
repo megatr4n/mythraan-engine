@@ -2,6 +2,7 @@
 
 //! Editor widgets and reversible scene edits.
 
+mod collider_overlay;
 mod commands;
 mod host;
 mod panels;
