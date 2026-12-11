@@ -26,6 +26,10 @@ mod gizmo;
 mod history_controls;
 mod inspector;
 mod physics_preview;
+mod preview_mass;
+
+#[cfg(test)]
+mod mass_tests;
 
 const FIELD: Color32 = Color32::from_rgb(0x0d, 0x0e, 0x11);
 const HEADER: Color32 = Color32::from_rgb(0x1a, 0x1d, 0x22);
@@ -76,6 +80,7 @@ pub(crate) struct EditorPanels {
     object_filter: String,
     gizmo: gizmo::Gizmo,
     inspector_draft: Option<inspector::Draft>,
+    preview_masses: preview_mass::Overrides,
     viewport_focused: bool,
 }
 
@@ -103,6 +108,7 @@ impl EditorPanels {
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
             inspector_draft: None,
+            preview_masses: preview_mass::Overrides::default(),
             viewport_focused: false,
         })
     }
@@ -112,6 +118,7 @@ impl EditorPanels {
     }
 
     pub(crate) fn scene_replaced(&mut self) {
+        self.preview_masses = preview_mass::Overrides::default();
         self.simulating = false;
         self.paused = false;
         self.preview_control = None;
@@ -154,6 +161,14 @@ impl EditorPanels {
 
     pub(crate) const fn show_colliders(&self) -> bool {
         self.show_colliders
+    }
+
+    pub(crate) fn mass_for(
+        &self,
+        world: &World,
+        entity: Entity,
+    ) -> Option<mythraan_runtime::PreviewMass> {
+        self.preview_masses.get(world, entity)
     }
 
     pub(crate) fn authored_colliders(&self, world: &World) -> Vec<StudioCollider> {
@@ -273,6 +288,7 @@ impl EditorPanels {
         let removed = (editing && !replayed)
             .then(|| self.delete_selected(&input, presented, world))
             .flatten();
+        self.preview_masses.prune(world);
         let objects = if let Some(removed) = removed {
             remaining = objects
                 .iter()
@@ -295,6 +311,7 @@ impl EditorPanels {
         let mut simulation_clicked = false;
         let mut role_edit = None;
         let mut surface_edit = None;
+        let mut mass_edit = None;
         let mut pending = None;
         if presented.is_none() {
             self.gizmo.cancel(world);
@@ -539,6 +556,14 @@ impl EditorPanels {
                                             editing && !file_modal && !replayed,
                                         )
                                         .map(|surface| (entity, surface));
+                                        mass_edit = preview_mass::show(
+                                            ui,
+                                            entity,
+                                            transform.scale,
+                                            self.preview_masses.get(world, entity),
+                                            editing && !file_modal && !replayed,
+                                        )
+                                        .map(|mass| (entity, mass));
                                     }
                                 }
                             });
@@ -581,6 +606,9 @@ impl EditorPanels {
             && let Err(error) = self.history.execute(world, edit)
         {
             eprintln!("could not change the studio physics surface: {error}");
+        }
+        if !cancel_inspector && let Some((entity, mass)) = mass_edit {
+            self.preview_masses.set(world, entity, mass);
         }
         if let Some((entity, role)) = role_edit {
             if let Some(edit) = SceneEdit::physics_role(world, entity, role)
@@ -1460,7 +1488,7 @@ mod tests {
         }
     }
 
-    fn find_text(
+    pub(super) fn find_text(
         shapes: &[egui::epaint::ClippedShape],
         matches: impl Fn(&str, egui::Pos2) -> bool,
     ) -> Option<egui::Pos2> {
