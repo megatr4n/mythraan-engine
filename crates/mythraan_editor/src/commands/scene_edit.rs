@@ -1,7 +1,9 @@
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
 use mythraan_runtime::{StudioPropSnapshot, StudioTarget, studio_imported_bounds};
-use mythraan_scene::{LocalTransformRecord, ScenePhysicsRole, ScenePhysicsSurface};
+use mythraan_scene::{
+    LocalTransformRecord, ScenePhysicsMass, ScenePhysicsRole, ScenePhysicsSurface,
+};
 
 use super::TransformEdit;
 
@@ -27,6 +29,11 @@ enum Edit {
         before: ScenePhysicsSurface,
         after: ScenePhysicsSurface,
     },
+    PhysicsMass {
+        target: StudioTarget,
+        before: Option<ScenePhysicsMass>,
+        after: Option<ScenePhysicsMass>,
+    },
     Presence {
         prop: StudioPropSnapshot,
         present_on_apply: bool,
@@ -38,7 +45,8 @@ impl SceneEdit {
         match &self.0 {
             Edit::Transform { target, .. }
             | Edit::PhysicsRole { target, .. }
-            | Edit::PhysicsSurface { target, .. } => target,
+            | Edit::PhysicsSurface { target, .. }
+            | Edit::PhysicsMass { target, .. } => target,
             Edit::Presence { prop, .. } => prop.target(),
         }
     }
@@ -106,6 +114,26 @@ impl SceneEdit {
         }))
     }
 
+    /// Captures an explicit mass for an authored built-in prop, or returns it to Auto.
+    #[must_use]
+    pub fn physics_mass(
+        world: &World,
+        entity: Entity,
+        after: Option<ScenePhysicsMass>,
+    ) -> Option<Self> {
+        let target = StudioTarget::capture(world, entity)?;
+        let entity = built_in_target(&target, world)?;
+        let before = world.get::<ScenePhysicsMass>(entity).copied();
+        if let Some(mass) = after {
+            ScenePhysicsMass::new(mass.kilograms())?;
+        }
+        (before != after).then_some(Self(Edit::PhysicsMass {
+            target,
+            before,
+            after,
+        }))
+    }
+
     /// Records a prop that the studio has already inserted.
     #[must_use]
     pub fn added(world: &World, entity: Entity) -> Option<Self> {
@@ -139,6 +167,8 @@ impl SceneEdit {
             Edit::PhysicsSurface { target, after, .. } => {
                 surface_target(target, world).is_some_and(|(_, surface)| surface == *after)
             }
+            Edit::PhysicsMass { target, after, .. } => built_in_target(target, world)
+                .is_some_and(|entity| world.get::<ScenePhysicsMass>(entity).copied() == *after),
             Edit::Presence {
                 prop,
                 present_on_apply: true,
@@ -226,6 +256,28 @@ impl SceneEdit {
                     world.insert(entity, value).is_ok()
                 }
             }
+            Edit::PhysicsMass {
+                target,
+                before,
+                after,
+            } => {
+                let Some(entity) = built_in_target(target, world) else {
+                    return false;
+                };
+                let (expected, value) = if forward {
+                    (*before, *after)
+                } else {
+                    (*after, *before)
+                };
+                if world.get::<ScenePhysicsMass>(entity).copied() != expected {
+                    return false;
+                }
+                if let Some(mass) = value {
+                    world.insert(entity, mass).is_ok()
+                } else {
+                    world.remove::<ScenePhysicsMass>(entity).is_some()
+                }
+            }
             Edit::Presence {
                 prop,
                 present_on_apply,
@@ -240,11 +292,15 @@ fn flat_entity(target: &StudioTarget, world: &World) -> Option<Entity> {
     (world.parent(entity).is_none() && world.children(entity).is_none()).then_some(entity)
 }
 
-fn surface_target(target: &StudioTarget, world: &World) -> Option<(Entity, ScenePhysicsSurface)> {
+fn built_in_target(target: &StudioTarget, world: &World) -> Option<Entity> {
     let entity = flat_entity(target, world)?;
-    if studio_imported_bounds(world, entity).is_some() {
-        return None;
-    }
+    studio_imported_bounds(world, entity)
+        .is_none()
+        .then_some(entity)
+}
+
+fn surface_target(target: &StudioTarget, world: &World) -> Option<(Entity, ScenePhysicsSurface)> {
+    let entity = built_in_target(target, world)?;
     let surface = world
         .get::<ScenePhysicsSurface>(entity)
         .copied()
@@ -313,6 +369,61 @@ mod tests {
         assert_ne!(restored, entity);
         assert_eq!(world.get(restored), Some(&surface));
         assert!(SceneEdit::physics_surface(&world, entity, surface).is_none());
+        assert!(!history.is_dirty());
+    }
+
+    #[test]
+    fn mass_edits_follow_saved_revisions_roles_and_restored_targets() {
+        use crate::SceneHistory;
+
+        let document = SceneDocument::new(
+            2,
+            vec![SceneObject {
+                id: 1,
+                name: "Cube".into(),
+                transform: Transform::IDENTITY.into(),
+                mesh: STUDIO_CUBE_MESH_ID,
+                material: STUDIO_NEUTRAL_MATERIAL_ID,
+            }],
+        )
+        .unwrap();
+        let (mut world, _) = studio_world_from_document(&document).unwrap();
+        let entity = mythraan_runtime::studio_outliner(&world)[0].0;
+        let target = StudioTarget::capture(&world, entity).unwrap();
+        let mut history = SceneHistory::default();
+        let mass = ScenePhysicsMass::new(1.0).unwrap();
+        assert!(SceneEdit::physics_mass(&world, entity, None).is_none());
+        let edit = SceneEdit::physics_mass(&world, entity, Some(mass)).unwrap();
+        history.execute(&mut world, edit).unwrap();
+        assert_eq!(world.get(entity), Some(&mass));
+        assert!(history.is_dirty());
+        history.mark_saved();
+        assert!(SceneEdit::physics_mass(&world, entity, Some(mass)).is_none());
+
+        let role = SceneEdit::physics_role(&world, entity, Some(ScenePhysicsRole::Static)).unwrap();
+        history.execute(&mut world, role).unwrap();
+        assert_eq!(world.get(entity), Some(&mass));
+        assert!(history.undo(&mut world).unwrap());
+        assert!(!history.is_dirty());
+
+        let reset = SceneEdit::physics_mass(&world, entity, None).unwrap();
+        history.execute(&mut world, reset).unwrap();
+        assert!(history.is_dirty());
+        assert_eq!(world.get::<ScenePhysicsMass>(entity), None);
+        assert!(history.undo(&mut world).unwrap());
+        assert_eq!(world.get(entity), Some(&mass));
+        assert!(!history.is_dirty());
+        assert!(history.redo(&mut world).unwrap());
+        assert_eq!(world.get::<ScenePhysicsMass>(entity), None);
+        assert!(history.undo(&mut world).unwrap());
+
+        let deletion = SceneEdit::delete(&world, entity).unwrap();
+        history.execute(&mut world, deletion).unwrap();
+        assert!(history.undo(&mut world).unwrap());
+        let restored = target.resolve(&world).unwrap();
+        assert_ne!(restored, entity);
+        assert_eq!(world.get(restored), Some(&mass));
+        assert!(SceneEdit::physics_mass(&world, entity, Some(mass)).is_none());
         assert!(!history.is_dirty());
     }
 
