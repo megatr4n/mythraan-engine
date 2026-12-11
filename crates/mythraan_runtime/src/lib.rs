@@ -18,7 +18,7 @@ pub use studio_scene::{
 };
 pub use studio_simulation::{
     StudioCollider, StudioColliderRole, StudioSimulationUnavailable, studio_can_simulate,
-    validate_studio_body, validate_studio_simulation,
+    validate_studio_body, validate_studio_collider, validate_studio_simulation,
 };
 pub use studio_target::StudioTarget;
 

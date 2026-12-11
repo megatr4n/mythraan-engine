@@ -12,7 +12,11 @@ use crate::{
     StudioCollider, StudioColliderRole, StudioSimulationUnavailable, StudioTarget,
     studio_edit::{StudioId, StudioName},
     studio_simulation::box_pose,
+    validate_studio_collider,
 };
+
+#[cfg(test)]
+mod imported_tests;
 
 #[cfg(test)]
 mod tests;
@@ -30,7 +34,7 @@ pub(super) enum SimulationError {
     Overlap { first: String, second: String },
     #[error("{0} has conflicting simulation roles.")]
     MixedRoles(String),
-    #[error("{0} must be a static participant to start a lift preview.")]
+    #[error("{0} must be a built-in static participant to start a lift preview.")]
     InvalidLift(String),
     #[error(transparent)]
     Group(#[from] BoxPreviewError),
@@ -48,6 +52,7 @@ struct AuthoredPose {
     entity: Entity,
     target: StudioTarget,
     transform: Transform,
+    body_pose: Transform,
     motion: BoxMotion,
 }
 
@@ -57,12 +62,15 @@ impl AuthoredPose {
             entity,
             motion,
             target: StudioTarget::capture(world, entity).ok_or(SimulationError::StaleTarget)?,
-            transform: box_pose(world, entity, motion).map_err(|reason| {
+            body_pose: box_pose(world, entity, motion).map_err(|reason| {
                 SimulationError::Selection {
                     prop: prop_name(world, entity).to_owned(),
                     reason,
                 }
             })?,
+            transform: *world
+                .get::<Transform>(entity)
+                .ok_or(SimulationError::StaleTarget)?,
         })
     }
 
@@ -124,7 +132,11 @@ fn lift_slot(
 ) -> Result<usize, SimulationError> {
     authored
         .iter()
-        .position(|pose| pose.entity == lift && pose.motion == BoxMotion::Static)
+        .position(|pose| {
+            pose.entity == lift
+                && pose.motion == BoxMotion::Static
+                && validate_studio_collider(world, lift, StudioColliderRole::Lift).is_ok()
+        })
         .ok_or_else(|| SimulationError::InvalidLift(prop_name(world, lift).to_owned()))
 }
 
@@ -191,7 +203,7 @@ impl Simulation {
                         }
                         BoxMotion::Static => StudioColliderRole::Static,
                     };
-                    let mut shape = authored.motion.cuboid(authored.transform).ok()?;
+                    let mut shape = authored.motion.cuboid(authored.body_pose).ok()?;
                     if role != StudioColliderRole::Static {
                         let rendered = world.get::<Transform>(authored.entity)?;
                         shape.center = rendered.translation;
@@ -245,7 +257,7 @@ impl Simulation {
             .transpose()?;
         let inputs: Vec<_> = authored
             .iter()
-            .map(|pose| (pose.transform, pose.motion))
+            .map(|pose| (pose.body_pose, pose.motion))
             .collect();
         let bodies = match lift_index {
             Some(index) => FallingBoxes::with_lift(&inputs, index),

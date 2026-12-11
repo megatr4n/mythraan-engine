@@ -113,11 +113,33 @@ pub(crate) fn box_pose(
     entity: Entity,
     motion: BoxMotion,
 ) -> Result<Transform, StudioSimulationUnavailable> {
-    if studio_imported_bounds(world, entity).is_some() {
-        return Err(StudioSimulationUnavailable::UnsupportedSelection);
-    }
-    let pose = built_in_pose(world, entity)?;
-    motion.validate(pose)?;
+    let role = match motion {
+        BoxMotion::Dynamic => StudioColliderRole::Dynamic,
+        BoxMotion::Static => StudioColliderRole::Static,
+    };
+    collider_pose(world, entity, role)
+}
+
+/// Checks whether a live prop supports the requested preview collider role.
+///
+/// # Errors
+///
+/// Returns the reason the role or geometry cannot enter the preview.
+pub fn validate_studio_collider(
+    world: &World,
+    entity: Entity,
+    role: StudioColliderRole,
+) -> Result<(), StudioSimulationUnavailable> {
+    collider_pose(world, entity, role).map(|_| ())
+}
+
+fn collider_pose(
+    world: &World,
+    entity: Entity,
+    role: StudioColliderRole,
+) -> Result<Transform, StudioSimulationUnavailable> {
+    let pose = shape_pose(world, entity, role)?;
+    role.motion().validate(pose)?;
     Ok(pose)
 }
 
