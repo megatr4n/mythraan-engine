@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use mythraan_math::glam::{Quat, Vec3};
-use mythraan_scene::{SceneDocument, SceneObject, ScenePhysicsRole};
+use mythraan_scene::{SceneDocument, SceneObject, ScenePhysicsMass, ScenePhysicsRole};
 
 use super::*;
 use crate::{
@@ -11,6 +11,15 @@ use crate::{
 
 #[test]
 fn preview_mass_routes_through_groups_and_lifts_and_stop_restores_the_scene() {
+    compare_impact_masses(false);
+}
+
+#[test]
+fn authored_mass_routes_through_groups_and_lifts_and_takes_precedence() {
+    compare_impact_masses(true);
+}
+
+fn compare_impact_masses(use_authored_mass: bool) {
     let authored = [
         Transform {
             translation: Vec3::new(-6.0, 0.75, 0.0),
@@ -60,7 +69,6 @@ fn preview_mass_routes_through_groups_and_lifts_and_stop_restores_the_scene() {
         };
         document.to_ron().unwrap()
     };
-    let before = snapshot(&mut world);
     let roles = [
         (cube, BoxMotion::Dynamic),
         (lift, BoxMotion::Static),
@@ -69,6 +77,12 @@ fn preview_mass_routes_through_groups_and_lifts_and_stop_restores_the_scene() {
     let mut preview = Simulation::default();
     for lift_slot in [None, Some(lift)] {
         let mut run = |kilograms, ticks| {
+            if use_authored_mass {
+                world
+                    .insert(cube, ScenePhysicsMass::new(kilograms).unwrap())
+                    .unwrap();
+            }
+            let before = snapshot(&mut world);
             let requested = RefCell::new(Vec::new());
             preview
                 .start_preview(
@@ -79,11 +93,19 @@ fn preview_mass_routes_through_groups_and_lifts_and_stop_restores_the_scene() {
                     |_| PreviewSurface::default(),
                     |entity| {
                         requested.borrow_mut().push(entity);
-                        (entity == cube).then(|| PreviewMass::new(kilograms).unwrap())
+                        (entity == cube).then(|| {
+                            PreviewMass::new(if use_authored_mass { 1.0 } else { kilograms })
+                                .unwrap()
+                        })
                     },
                 )
                 .unwrap();
-            assert_eq!(requested.into_inner(), [pillar, cube]);
+            let requested = requested.into_inner();
+            if use_authored_mass {
+                assert_eq!(requested, [pillar]);
+            } else {
+                assert_eq!(requested, [pillar, cube]);
+            }
             preview
                 .control(&mut world, StudioPreviewControl::Pause, Duration::ZERO)
                 .unwrap();
@@ -150,6 +172,16 @@ fn rejected_explicit_mass_leaves_the_named_prop_ready_to_retry() {
     ));
     assert!(!preview.active());
     assert_eq!(world.get::<Transform>(entity), Some(&authored));
+    let mass = ScenePhysicsMass::new(100.0).unwrap();
+    world.insert(entity, mass).unwrap();
+    assert!(matches!(
+        preview.start(&world, roles, false),
+        Err(SimulationError::Selection { prop, reason: StudioSimulationUnavailable::InvalidTransform })
+            if prop == "Wide Wall"
+    ));
+    assert!(!preview.active());
+    assert_eq!(world.get::<ScenePhysicsMass>(entity), Some(&mass));
+    assert_eq!(world.remove::<ScenePhysicsMass>(entity), Some(mass));
     preview.start(&world, roles, false).unwrap();
     preview.stop(&mut world);
     assert_eq!(world.get::<Transform>(entity), Some(&authored));

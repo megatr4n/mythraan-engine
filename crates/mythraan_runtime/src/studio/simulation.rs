@@ -7,7 +7,7 @@ use mythraan_physics::{
     BoxGroupError, BoxMotion, BoxPreviewError, FallError, FallingBoxes, Friction, PhysicsPlugin,
     PreviewBodySettings, PreviewMass, PreviewSurface, Restitution,
 };
-use mythraan_scene::ScenePhysicsSurface;
+use mythraan_scene::{ScenePhysicsMass, ScenePhysicsSurface};
 use thiserror::Error;
 
 use crate::{
@@ -339,7 +339,10 @@ impl Simulation {
                     PreviewBodySettings {
                         surface: authored_surface(world, pose.entity)
                             .unwrap_or_else(|| surface_for(pose.entity)),
-                        mass: mass_for(pose.entity),
+                        mass: world
+                            .get::<ScenePhysicsMass>(pose.entity)
+                            .and_then(|mass| PreviewMass::new(mass.kilograms()))
+                            .or_else(|| mass_for(pose.entity)),
                     }
                 } else {
                     PreviewBodySettings::default()
