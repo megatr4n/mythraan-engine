@@ -7,7 +7,7 @@ use mythraan_math::{
     glam::{Quat, Vec3},
     transform::Transform,
 };
-use mythraan_physics::{FallingBox, FallingCube, PhysicsPlugin};
+use mythraan_physics::{FallingBox, FallingBoxes, FallingCube, PhysicsPlugin};
 
 fn app() -> App {
     let cube = FallingCube::new(Transform {
@@ -100,4 +100,29 @@ fn fixed_box_simulation_matches_at_30_60_and_144_hz() {
         let endpoints = [30, 60, 144].map(|rate| scheduled_box_pose(start, rate));
         assert_eq!(endpoints, [endpoints[0]; 3]);
     }
+}
+
+#[test]
+fn colliding_group_matches_at_30_60_and_144_hz() {
+    let starts = [0.5, 2.5].map(|height| Transform {
+        translation: Vec3::Y * height,
+        ..Transform::IDENTITY
+    });
+    let endpoints = [30, 60, 144].map(|rate| {
+        let mut app = App::new();
+        app.insert_resource(FallingBoxes::new(&starts).unwrap())
+            .add_plugin(PhysicsPlugin);
+        let mut elapsed = 0;
+        for frame in 1..=4 * rate {
+            let next = frame * 1_000_000_000 / rate;
+            app.update(Duration::from_nanos(next - elapsed)).unwrap();
+            elapsed = next;
+        }
+        let resources = app.world().resources();
+        assert_eq!(resources.get::<Time>().unwrap().fixed_ticks(), 240);
+        let group = resources.get::<FallingBoxes>().unwrap();
+        [0, 1].map(|index| group.pose(index, 1.0).unwrap())
+    });
+    assert!((endpoints[0][1].translation.y - 1.5).abs() < 0.01);
+    assert_eq!(endpoints, [endpoints[0]; 3]);
 }
