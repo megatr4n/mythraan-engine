@@ -4,7 +4,7 @@ use mythraan_core::asset_id::AssetId;
 use mythraan_ecs::{CommandBuffer, Entity, World};
 use mythraan_math::{aabb::Aabb, transform::Transform};
 use mythraan_render::scene::{MaterialRef, MeshRef};
-use mythraan_scene::LocalTransformRecord;
+use mythraan_scene::{LocalTransformRecord, ScenePhysicsRole};
 
 use crate::StudioTarget;
 
@@ -68,6 +68,7 @@ struct PropState {
     name: String,
     id: Option<StudioId>,
     transform: Transform,
+    role: Option<ScenePhysicsRole>,
     geometry: PropGeometry,
 }
 
@@ -159,12 +160,14 @@ impl PropState {
             name: world.get::<StudioName>(entity)?.0.clone(),
             id: world.get::<StudioId>(entity).copied(),
             transform: *world.get::<Transform>(entity)?,
+            role: world.get::<ScenePhysicsRole>(entity).copied(),
             geometry,
         })
     }
 
     fn matches(&self, world: &World, entity: Entity) -> bool {
         world.get::<Transform>(entity) == Some(&self.transform)
+            && world.get::<ScenePhysicsRole>(entity).copied() == self.role
             && world.get::<StudioName>(entity).map(|name| name.0.as_str())
                 == Some(self.name.as_str())
             && world.parent(entity).is_none()
@@ -228,6 +231,9 @@ impl PropState {
             commands.insert(&prop, id);
         }
         commands.insert(&prop, self.transform);
+        if let Some(role) = self.role {
+            commands.insert(&prop, role);
+        }
         match &self.geometry {
             PropGeometry::Single(mesh, material, imported) => {
                 commands.insert(&prop, mesh.clone());
@@ -297,6 +303,7 @@ pub(crate) fn spawn_textured_model(
         name,
         id: Some(id),
         transform,
+        role: None,
         geometry: PropGeometry::Model(asset),
     }
     .spawn(world)
@@ -318,6 +325,7 @@ pub(crate) fn spawn_imported_prop(
             order: local,
         }),
         transform: Transform::IDENTITY,
+        role: None,
         geometry: PropGeometry::Single(mesh, material, Some(imported)),
     }
     .spawn(world)
@@ -418,6 +426,26 @@ mod tests {
             )
             .unwrap();
         (world, entity, scene)
+    }
+
+    #[test]
+    fn physics_role_is_restored_on_the_new_generation_after_deletion() {
+        let (mut world, entity, _) = fixture();
+        identify_scene(&mut world);
+        world.insert(entity, ScenePhysicsRole::Lift).unwrap();
+        let mut deletion = StudioPropSnapshot::capture(&world, entity).unwrap();
+        assert!(deletion.remove(&mut world));
+        let unrelated = world.spawn().unwrap();
+        assert_eq!(unrelated.index(), entity.index());
+        assert_eq!(world.get::<ScenePhysicsRole>(unrelated), None);
+        let restored = deletion.restore(&mut world).unwrap();
+        assert_ne!(restored, entity);
+        assert_eq!(
+            world.get::<ScenePhysicsRole>(restored),
+            Some(&ScenePhysicsRole::Lift)
+        );
+        assert!(deletion.remove(&mut world));
+        assert!(world.is_alive(unrelated));
     }
 
     #[test]
@@ -574,6 +602,7 @@ mod tests {
                 order: local,
             }),
             transform: Transform::IDENTITY,
+            role: None,
             geometry: PropGeometry::Model(model.clone()),
         };
         let a = make(18).spawn(&mut world).unwrap();
