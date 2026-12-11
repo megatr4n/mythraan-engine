@@ -3,10 +3,14 @@ use std::time::Duration;
 use mythraan_app::{App, AppError, Time};
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
-use mythraan_physics::{FallError, FallingBox, PhysicsPlugin};
+use mythraan_physics::{BoxGroupError, FallError, FallingBoxes, PhysicsPlugin};
 use thiserror::Error;
 
-use crate::{StudioSimulationUnavailable, StudioTarget, studio_simulation::box_pose};
+use crate::{
+    StudioSimulationUnavailable, StudioTarget,
+    studio_edit::{StudioId, StudioName},
+    studio_simulation::box_pose,
+};
 
 #[cfg(test)]
 mod tests;
@@ -15,8 +19,15 @@ mod tests;
 pub(super) enum SimulationError {
     #[error("Leave Walk Mode before starting simulation.")]
     Walking,
+    #[error("{prop}: {reason}")]
+    Selection {
+        prop: String,
+        reason: StudioSimulationUnavailable,
+    },
+    #[error("{first} and {second} already overlap. Separate them before starting simulation.")]
+    Overlap { first: String, second: String },
     #[error(transparent)]
-    Selection(#[from] StudioSimulationUnavailable),
+    Group(#[from] BoxGroupError),
     #[error("The simulated object is no longer in the active scene.")]
     StaleTarget,
     #[error("The simulation lost its body state or clock.")]
@@ -38,12 +49,19 @@ impl AuthoredPose {
         Ok(Self {
             entity,
             target: StudioTarget::capture(world, entity).ok_or(SimulationError::StaleTarget)?,
-            transform: box_pose(world, entity)?,
+            transform: box_pose(world, entity).map_err(|reason| SimulationError::Selection {
+                prop: prop_name(world, entity).to_owned(),
+                reason,
+            })?,
         })
     }
 
+    fn is_live(&self, world: &World) -> bool {
+        self.target.belongs_to(world) && world.get::<Transform>(self.entity).is_some()
+    }
+
     fn apply(&self, world: &mut World, transform: Transform) -> Result<(), SimulationError> {
-        if !self.target.belongs_to(world) {
+        if !self.is_live(world) {
             return Err(SimulationError::StaleTarget);
         }
         if world.get::<Transform>(self.entity) != Some(&transform) {
@@ -60,8 +78,25 @@ impl AuthoredPose {
     }
 }
 
+fn prop_name(world: &World, entity: Entity) -> &str {
+    world
+        .get::<StudioName>(entity)
+        .map_or("Prop", |name| name.0.as_str())
+}
+
+fn capture_group(world: &World, entities: &[Entity]) -> Result<Vec<AuthoredPose>, SimulationError> {
+    let mut authored: Vec<_> = entities
+        .iter()
+        .map(|&entity| AuthoredPose::capture(world, entity))
+        .collect::<Result<_, _>>()?;
+    authored.sort_unstable_by_key(|pose| world.get::<StudioId>(pose.entity).map(|id| id.local));
+    authored.dedup_by_key(|pose| pose.entity);
+    Ok(authored)
+}
+
 struct Session {
-    authored: AuthoredPose,
+    authored: Vec<AuthoredPose>,
+    samples: Vec<Transform>,
     app: App,
 }
 
@@ -72,11 +107,21 @@ impl Session {
         let time = resources
             .get::<Time>()
             .ok_or(SimulationError::MissingState)?;
-        let body = resources
-            .get::<FallingBox>()
+        let bodies = resources
+            .get::<FallingBoxes>()
             .ok_or(SimulationError::MissingState)?;
-        self.authored
-            .apply(world, body.pose(time.interpolation_alpha() as f32)?)
+        let alpha = time.interpolation_alpha() as f32;
+        self.samples.clear();
+        for (index, authored) in self.authored.iter().enumerate() {
+            if !authored.is_live(world) {
+                return Err(SimulationError::StaleTarget);
+            }
+            self.samples.push(bodies.pose(index, alpha)?);
+        }
+        for (authored, &sample) in self.authored.iter().zip(&self.samples) {
+            authored.apply(world, sample)?;
+        }
+        Ok(())
     }
 }
 
@@ -91,7 +136,7 @@ impl Simulation {
     pub(super) fn start(
         &mut self,
         world: &World,
-        entity: Entity,
+        entities: &[Entity],
         walking: bool,
     ) -> Result<(), SimulationError> {
         if walking {
@@ -100,18 +145,38 @@ impl Simulation {
         if self.active() {
             return Ok(());
         }
-        let authored = AuthoredPose::capture(world, entity)?;
+        let authored = capture_group(world, entities)?;
+        let transforms: Vec<_> = authored.iter().map(|pose| pose.transform).collect();
+        let bodies = FallingBoxes::new(&transforms).map_err(|error| {
+            let name = |index| {
+                authored
+                    .get(index)
+                    .map(|pose: &AuthoredPose| prop_name(world, pose.entity))
+            };
+            match error {
+                BoxGroupError::Overlap { first, second } => SimulationError::Overlap {
+                    first: name(first).unwrap_or("Prop").to_owned(),
+                    second: name(second).unwrap_or("Prop").to_owned(),
+                },
+                _ => SimulationError::Group(error),
+            }
+        })?;
         let mut app = App::new();
-        let body =
-            FallingBox::new(authored.transform).map_err(StudioSimulationUnavailable::from)?;
-        app.insert_resource(body).add_plugin(PhysicsPlugin);
-        self.0 = Some(Session { authored, app });
+        app.insert_resource(bodies).add_plugin(PhysicsPlugin);
+        let samples = Vec::with_capacity(authored.len());
+        self.0 = Some(Session {
+            authored,
+            samples,
+            app,
+        });
         Ok(())
     }
 
     pub(super) fn stop(&mut self, world: &mut World) {
         if let Some(session) = self.0.take() {
-            session.authored.restore(world);
+            for authored in session.authored {
+                authored.restore(world);
+            }
         }
     }
 

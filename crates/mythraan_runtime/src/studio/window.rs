@@ -209,7 +209,8 @@ impl EditorWindow {
         let was_active = self.simulation.active();
         let result = match request {
             Some(StudioSimulationRequest::Start(entity)) => {
-                self.simulation.start(world, entity, self.walking.is_some())
+                self.simulation
+                    .start(world, &[entity], self.walking.is_some())
             }
             Some(StudioSimulationRequest::Stop) => {
                 self.simulation.stop(world);

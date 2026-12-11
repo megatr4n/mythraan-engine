@@ -2,11 +2,150 @@ use mythraan_math::glam::Vec3;
 
 use super::*;
 use crate::{
-    StudioSceneRequest, StudioSceneResponse,
+    STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioSceneRequest, StudioSceneResponse,
     studio::props::StudioProps,
     studio_outliner,
     studio_simulation::tests::{raised_cube, raised_prop, tilted_props},
+    studio_world_from_document,
 };
+use mythraan_scene::{SceneDocument, SceneObject};
+
+fn stacked_cubes() -> (World, [Entity; 3], [Transform; 3]) {
+    let poses = [
+        Transform {
+            translation: Vec3::Y * 0.5,
+            ..Transform::IDENTITY
+        },
+        Transform {
+            translation: Vec3::Y * 2.5,
+            ..Transform::IDENTITY
+        },
+        Transform {
+            translation: Vec3::new(4.0, 2.0, 0.0),
+            ..Transform::IDENTITY
+        },
+    ];
+    let objects = [
+        (4, "Upper", poses[1]),
+        (1, "Base", poses[0]),
+        (8, "Observer", poses[2]),
+    ]
+    .into_iter()
+    .map(|(id, name, transform)| SceneObject {
+        id,
+        name: name.into(),
+        transform: transform.into(),
+        mesh: STUDIO_CUBE_MESH_ID,
+        material: STUDIO_NEUTRAL_MATERIAL_ID,
+    })
+    .collect();
+    let (world, _) = studio_world_from_document(&SceneDocument::new(9, objects).unwrap()).unwrap();
+    let outliner = studio_outliner(&world);
+    let ids = ["Base", "Upper", "Observer"]
+        .map(|name| outliner.iter().find(|(_, label)| label == name).unwrap().0);
+    (world, ids, poses)
+}
+
+#[test]
+fn group_captures_unique_targets_in_scene_id_order() {
+    let (world, [base, upper, _], poses) = stacked_cubes();
+    let captured = capture_group(&world, &[upper, base, upper]).unwrap();
+    assert_eq!(captured.len(), 2);
+    assert_eq!(captured[0].entity, base);
+    assert_eq!(captured[1].entity, upper);
+    assert_eq!(captured[0].transform, poses[0]);
+    assert_eq!(captured[1].transform, poses[1]);
+}
+
+#[test]
+fn group_snapshots_never_restore_into_a_replacement_scene() {
+    let (world, [base, upper, _], _) = stacked_cubes();
+    let captured = capture_group(&world, &[base, upper]).unwrap();
+    let (mut replacement, ids, _) = stacked_cubes();
+    for entity in ids {
+        *replacement.get_mut::<Transform>(entity).unwrap() = Transform::IDENTITY;
+    }
+    for snapshot in &captured {
+        snapshot.restore(&mut replacement);
+    }
+    assert_eq!(
+        ids.map(|entity| *replacement.get::<Transform>(entity).unwrap()),
+        [Transform::IDENTITY; 3]
+    );
+}
+
+#[test]
+fn group_stop_replays_and_restores_all_authored_poses_and_v1_bytes() {
+    let (mut world, ids @ [base, upper, observer], poses) = stacked_cubes();
+    let mut props = StudioProps::new(&mut world).unwrap();
+    let mut outliner = studio_outliner(&world);
+    let mut snapshot = |world: &mut World| {
+        let StudioSceneResponse::Snapshot(document) = props
+            .document_request(world, &mut outliner, StudioSceneRequest::Snapshot)
+            .unwrap()
+        else {
+            panic!("expected a V1 snapshot");
+        };
+        document.to_ron().unwrap().into_bytes()
+    };
+    let before = snapshot(&mut world);
+    let mut simulation = Simulation::default();
+    let mut early = None;
+    for (members, ticks) in [
+        ([upper, base], 18),
+        ([base, upper], 240),
+        ([base, upper], 18),
+    ] {
+        simulation.start(&world, &members, false).unwrap();
+        for _ in 0..ticks {
+            simulation.advance(&mut world, Time::FIXED_STEP).unwrap();
+        }
+        let at_tick = [base, upper].map(|id| *world.get::<Transform>(id).unwrap());
+        if ticks == 18 {
+            assert!(at_tick[1].translation.y < 2.35);
+            assert_eq!(*early.get_or_insert(at_tick), at_tick);
+        } else {
+            assert!((at_tick[1].translation.y - 1.5).abs() < 0.01);
+        }
+        assert_eq!(world.get::<Transform>(observer), Some(&poses[2]));
+        simulation.stop(&mut world);
+        assert_eq!(ids.map(|id| *world.get::<Transform>(id).unwrap()), poses);
+        assert_eq!(snapshot(&mut world), before);
+    }
+
+    world.get_mut::<Transform>(upper).unwrap().translation.y = 1.25;
+    let overlap = snapshot(&mut world);
+    let error = simulation.start(&world, &[base, upper], false).unwrap_err();
+    assert!(error.to_string().contains("Base") && error.to_string().contains("Upper"));
+    assert!(!simulation.active());
+    assert_eq!(snapshot(&mut world), overlap);
+    world.get_mut::<Transform>(upper).unwrap().translation.y = 0.25;
+    let invalid = snapshot(&mut world);
+    let error = simulation.start(&world, &[base, upper], false).unwrap_err();
+    assert!(error.to_string().contains("Upper") && error.to_string().contains("floor"));
+    assert!(!simulation.active());
+    assert_eq!(snapshot(&mut world), invalid);
+}
+
+#[test]
+fn stale_group_participant_rolls_back_only_the_live_originals() {
+    let (mut world, [base, upper, observer], poses) = stacked_cubes();
+    let mut simulation = Simulation::default();
+    simulation.start(&world, &[base, upper], false).unwrap();
+    simulation
+        .advance(&mut world, Duration::from_millis(100))
+        .unwrap();
+    assert_ne!(world.get::<Transform>(upper), Some(&poses[1]));
+    assert!(world.despawn(base));
+    let reused = world.spawn().unwrap();
+    assert_eq!(base.index(), reused.index());
+    world.insert(reused, Transform::IDENTITY).unwrap();
+    assert!(simulation.advance(&mut world, Time::FIXED_STEP).is_err());
+    assert!(!simulation.active());
+    assert_eq!(world.get::<Transform>(reused), Some(&Transform::IDENTITY));
+    assert_eq!(world.get::<Transform>(upper), Some(&poses[1]));
+    assert_eq!(world.get::<Transform>(observer), Some(&poses[2]));
+}
 
 #[test]
 fn authored_pose_round_trips_without_altering_other_entities() {
@@ -81,7 +220,7 @@ fn tilted_prop_sessions_restore_the_authored_document_on_each_stop() {
         let mut simulation = Simulation::default();
         let mut early_pose = None;
         for ticks in [18, 240, 18] {
-            simulation.start(&world, entity, false).unwrap();
+            simulation.start(&world, &[entity], false).unwrap();
             for _ in 0..ticks {
                 simulation.advance(&mut world, Time::FIXED_STEP).unwrap();
             }
@@ -101,10 +240,11 @@ fn tilted_prop_sessions_restore_the_authored_document_on_each_stop() {
         world.get_mut::<Transform>(entity).unwrap().translation.y = 0.0;
         let invalid = snapshot(&mut world);
         assert!(matches!(
-            simulation.start(&world, entity, false),
-            Err(SimulationError::Selection(
-                StudioSimulationUnavailable::BelowFloor
-            ))
+            simulation.start(&world, &[entity], false),
+            Err(SimulationError::Selection {
+                reason: StudioSimulationUnavailable::BelowFloor,
+                ..
+            })
         ));
         assert!(!simulation.active());
         assert_eq!(snapshot(&mut world), invalid);
@@ -127,12 +267,12 @@ fn studio_simulation_stops_in_midair_and_at_rest_and_restarts_cleanly() {
     };
     let before = snapshot(&mut world);
     let mut simulation = Simulation::default();
-    assert!(simulation.start(&world, entity, true).is_err());
+    assert!(simulation.start(&world, &[entity], true).is_err());
     assert!(!simulation.active());
 
     let mut descent = None;
     for frames in [18, 180, 18] {
-        simulation.start(&world, entity, false).unwrap();
+        simulation.start(&world, &[entity], false).unwrap();
         assert_eq!(world.get::<Transform>(entity), Some(&original));
         for _ in 0..frames {
             simulation.advance(&mut world, Time::FIXED_STEP).unwrap();
@@ -153,13 +293,13 @@ fn studio_simulation_stops_in_midair_and_at_rest_and_restarts_cleanly() {
 
 #[test]
 fn studio_simulation_failure_rolls_back_the_preview() {
-    let (mut world, entity, original) = raised_cube();
+    let (mut world, ids @ [base, upper, _], poses) = stacked_cubes();
     let mut simulation = Simulation::default();
-    simulation.start(&world, entity, false).unwrap();
+    simulation.start(&world, &[base, upper], false).unwrap();
     simulation
         .advance(&mut world, Duration::from_millis(100))
         .unwrap();
-    assert_ne!(world.get::<Transform>(entity), Some(&original));
+    assert_ne!(world.get::<Transform>(upper), Some(&poses[1]));
     simulation
         .0
         .as_mut()
@@ -167,9 +307,12 @@ fn studio_simulation_failure_rolls_back_the_preview() {
         .app
         .world_mut()
         .resources_mut()
-        .remove::<FallingBox>();
+        .remove::<FallingBoxes>();
 
     assert!(simulation.advance(&mut world, Time::FIXED_STEP).is_err());
     assert!(!simulation.active());
-    assert_eq!(world.get::<Transform>(entity), Some(&original));
+    assert_eq!(
+        ids.map(|entity| *world.get::<Transform>(entity).unwrap()),
+        poses
+    );
 }
