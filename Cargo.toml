@@ -21,6 +21,7 @@ mythraan_core = { path = "crates/mythraan_core" }
 mythraan_ecs = { path = "crates/mythraan_ecs" }
 mythraan_editor = { path = "crates/mythraan_editor" }
 mythraan_gpu = { path = "crates/mythraan_gpu" }
+mythraan_physics = { path = "crates/mythraan_physics" }
 mythraan_render = { path = "crates/mythraan_render" }
 mythraan_math = { path = "crates/mythraan_math" }
 mythraan_reflect = { path = "crates/mythraan_reflect" }

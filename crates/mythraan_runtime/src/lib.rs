@@ -6,6 +6,7 @@ mod frame_stats;
 mod studio_edit;
 mod studio_input;
 mod studio_scene;
+mod studio_simulation;
 mod studio_target;
 
 pub use studio_edit::{
@@ -15,12 +16,14 @@ pub use studio_scene::{
     STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioSceneError, StudioSceneRequest,
     StudioSceneResponse, studio_world_from_document,
 };
+pub use studio_simulation::studio_can_simulate;
 pub use studio_target::StudioTarget;
 
 pub use studio_input::{
     PixelRect, StudioBenchmark, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey,
-    StudioModifiers, StudioOptions, StudioOverlay, StudioProp, StudioView, UiFrame, UiMesh,
-    UiTextureUpdate, UiVertex, run_studio, run_studio_layout_preview, run_studio_with_options,
+    StudioModifiers, StudioOptions, StudioOverlay, StudioProp, StudioSimulationRequest, StudioView,
+    UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio, run_studio_layout_preview,
+    run_studio_with_options,
 };
 
 #[cfg(target_os = "macos")]

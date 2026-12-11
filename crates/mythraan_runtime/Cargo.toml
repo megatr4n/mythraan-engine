@@ -15,6 +15,7 @@ shader-hot-reload = ["mythraan_render/shader-hot-reload"]
 mythraan_core.workspace = true
 mythraan_ecs.workspace = true
 mythraan_math.workspace = true
+mythraan_physics.workspace = true
 mythraan_render.workspace = true
 mythraan_scene.workspace = true
 thiserror.workspace = true

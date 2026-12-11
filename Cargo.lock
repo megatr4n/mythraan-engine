@@ -1481,6 +1481,7 @@ dependencies = [
  "mythraan_core",
  "mythraan_ecs",
  "mythraan_math",
+ "mythraan_physics",
  "mythraan_render",
  "mythraan_scene",
  "thiserror 2.0.21",

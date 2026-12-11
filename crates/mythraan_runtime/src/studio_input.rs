@@ -116,6 +116,15 @@ pub enum StudioProp {
     Pillar,
 }
 
+/// A Studio physics action to apply at the next frame boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StudioSimulationRequest {
+    /// Simulate the selected cube at its authored transform.
+    Start(Entity),
+    /// Restore the authored transform and end the preview.
+    Stop,
+}
+
 /// Draw and input requests produced by the editor.
 pub struct StudioFrame {
     /// Meshes and atlas changes for the whole native window.
@@ -169,6 +178,19 @@ pub trait StudioOverlay {
     /// Returns whether a deferred close has been approved by the overlay.
     fn should_close(&self) -> bool {
         false
+    }
+
+    /// Takes a pending Start or Stop action before the next frame's edits.
+    fn take_simulation_request(&mut self) -> Option<StudioSimulationRequest> {
+        None
+    }
+
+    /// Reports a transition into or out of the simulation preview.
+    fn simulation_active(&mut self, _active: bool) {}
+
+    /// Reports a recoverable simulation failure.
+    fn simulation_failed(&mut self, message: &str) {
+        eprintln!("Studio simulation: {message}");
     }
 
     /// Takes a pending document operation before the next frame's edits and draw.
