@@ -186,6 +186,7 @@ pub trait StudioOverlay {
     }
 
     /// Reports a transition into or out of the simulation preview.
+    /// While active, overlays should keep authorship controls read-only.
     fn simulation_active(&mut self, _active: bool) {}
 
     /// Reports a recoverable simulation failure.

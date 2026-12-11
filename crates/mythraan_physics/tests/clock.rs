@@ -1,3 +1,5 @@
+//! Fixed-step cube regressions across frame schedules.
+
 use std::time::Duration;
 
 use mythraan_app::{App, Time};

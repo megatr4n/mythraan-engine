@@ -153,10 +153,7 @@ impl StudioOverlay for Host {
     }
 
     fn take_scene_request(&mut self) -> Option<StudioSceneRequest> {
-        if self.panels.simulating {
-            return None;
-        }
-        self.panels.files.take_request()
+        self.panels.files.take_request(!self.panels.simulating)
     }
 
     fn scene_project(&self) -> Option<&DirVfs> {

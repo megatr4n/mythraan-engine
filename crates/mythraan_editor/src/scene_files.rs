@@ -259,7 +259,10 @@ impl SceneFiles {
         ));
     }
 
-    pub(crate) fn take_request(&mut self) -> Option<StudioSceneRequest> {
+    pub(crate) fn take_request(&mut self, editing: bool) -> Option<StudioSceneRequest> {
+        if !editing {
+            return None;
+        }
         self.pending.as_mut()?.0.take()
     }
 

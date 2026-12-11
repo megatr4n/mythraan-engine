@@ -61,7 +61,7 @@ fn glb_dialog_queues_a_relative_path_on_the_same_mount_without_leaving_the_scene
     assert!(Arc::ptr_eq(&queued, &mount));
     assert_eq!(path, "models/asset.GLB");
     assert_eq!(files.path.as_deref(), Some("active.scene.ron"));
-    assert!(files.take_request().is_none());
+    assert!(files.take_request(true).is_none());
     assert!(!files.busy());
 }
 
@@ -78,7 +78,7 @@ fn decision_cancel_then_discard_dirty_close() {
     files.handle_close(true);
     decide(&mut files, Choice::Discard, true);
     assert!(files.close);
-    assert!(files.take_request().is_none());
+    assert!(files.take_request(true).is_none());
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn decision_save_to_a_new_path_preserves_the_close_intent() {
     files.filename = "new.scene.ron".to_owned();
     decide(&mut files, Choice::Confirm, true);
     assert!(matches!(
-        files.take_request(),
+        files.take_request(true),
         Some(StudioSceneRequest::Snapshot)
     ));
     assert!(
@@ -116,7 +116,7 @@ fn decision_unsaved_open_cancel_keeps_the_current_document() {
     );
     decide(&mut files, Choice::Cancel, true);
     assert_eq!(files.path.as_deref(), Some("active.scene.ron"));
-    assert!(files.take_request().is_none());
+    assert!(files.take_request(true).is_none());
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn decision_failed_save_stops_a_confirmed_close() {
     files.handle_close(true);
     decide(&mut files, Choice::Save, true);
     assert!(matches!(
-        files.take_request(),
+        files.take_request(true),
         Some(StudioSceneRequest::Snapshot)
     ));
     let snapshot = SceneDocument::new(1, vec![]).unwrap();
@@ -189,7 +189,7 @@ fn save_open_and_close_on_a_mounted_directory() {
     files.filename = "studio.scene.ron".to_owned();
     decide(&mut files, Choice::Confirm, dirty);
     assert!(matches!(
-        files.take_request(),
+        files.take_request(true),
         Some(StudioSceneRequest::Snapshot)
     ));
     assert!(files.complete(Ok(StudioSceneResponse::Snapshot(doc.clone()))));
@@ -199,11 +199,11 @@ fn save_open_and_close_on_a_mounted_directory() {
     files.leave(Leave::Open("other.scene.ron".to_owned()), dirty);
     decide(&mut files, Choice::Save, dirty);
     assert!(matches!(
-        files.take_request(),
+        files.take_request(true),
         Some(StudioSceneRequest::Snapshot)
     ));
     assert!(files.complete(Ok(StudioSceneResponse::Snapshot(edited.clone()))));
-    let Some(StudioSceneRequest::Replace(opened)) = files.take_request() else {
+    let Some(StudioSceneRequest::Replace(opened)) = files.take_request(true) else {
         panic!("expected open request")
     };
     assert_eq!(opened, other);
@@ -216,7 +216,7 @@ fn save_open_and_close_on_a_mounted_directory() {
 
     files.leave(Leave::Open("studio.scene.ron".to_owned()), dirty);
     decide(&mut files, Choice::Discard, dirty);
-    let Some(StudioSceneRequest::Replace(reopened)) = files.take_request() else {
+    let Some(StudioSceneRequest::Replace(reopened)) = files.take_request(true) else {
         panic!("expected open request")
     };
     assert_eq!(reopened, edited);
@@ -226,10 +226,22 @@ fn save_open_and_close_on_a_mounted_directory() {
     files.handle_close(dirty);
     decide(&mut files, Choice::Save, dirty);
     assert!(matches!(
-        files.take_request(),
+        files.take_request(true),
         Some(StudioSceneRequest::Snapshot)
     ));
     assert!(!files.close);
     assert!(files.complete(Ok(StudioSceneResponse::Snapshot(doc))));
     assert!(files.close);
+}
+
+#[test]
+fn a_preview_defers_snapshots_until_editing_resumes() {
+    let mut files = SceneFiles::default();
+    files.queue_save("preview.scene.ron".to_owned(), None);
+    assert!(files.take_request(false).is_none());
+    assert!(files.busy());
+    assert!(matches!(
+        files.take_request(true),
+        Some(StudioSceneRequest::Snapshot)
+    ));
 }
