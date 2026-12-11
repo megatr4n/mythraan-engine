@@ -181,6 +181,10 @@ impl StudioOverlay for Host {
         self.panels.restitution_for(world, entity)
     }
 
+    fn preview_friction(&self, world: &World, entity: Entity) -> mythraan_runtime::Friction {
+        self.panels.friction_for(world, entity)
+    }
+
     fn take_preview_control(&mut self) -> Option<StudioPreviewControl> {
         self.panels.preview_control.take()
     }

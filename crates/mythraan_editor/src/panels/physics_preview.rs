@@ -2,27 +2,27 @@ use std::collections::HashMap;
 
 use egui::{DragValue, RichText};
 use mythraan_ecs::{Entity, World};
-use mythraan_runtime::{Restitution, StudioTarget};
+use mythraan_runtime::{Friction, PreviewSurface, Restitution, StudioTarget};
 
 #[derive(Default)]
 pub(super) struct Settings {
-    values: HashMap<Entity, (StudioTarget, Restitution)>,
+    values: HashMap<Entity, (StudioTarget, PreviewSurface)>,
 }
 
 impl Settings {
-    pub(super) fn get(&self, world: &World, entity: Entity) -> Restitution {
+    pub(super) fn get(&self, world: &World, entity: Entity) -> PreviewSurface {
         self.values
             .get(&entity)
             .filter(|(target, _)| target.resolve(world) == Some(entity))
-            .map_or_else(Restitution::default, |(_, value)| *value)
+            .map_or_else(PreviewSurface::default, |(_, value)| *value)
     }
 
     pub(super) fn prune(&mut self, world: &World) {
         self.values.retain(|entity, _| world.is_alive(*entity));
     }
 
-    fn set(&mut self, world: &World, entity: Entity, value: Restitution) {
-        if value == Restitution::default() {
+    fn set(&mut self, world: &World, entity: Entity, value: PreviewSurface) {
+        if value == PreviewSurface::default() {
             self.values.remove(&entity);
         } else if let Some(target) = StudioTarget::capture(world, entity) {
             self.values.insert(entity, (target, value));
@@ -32,16 +32,31 @@ impl Settings {
     pub(super) fn show(&mut self, ui: &mut egui::Ui, world: &World, entity: Entity, editing: bool) {
         ui.separator();
         ui.label(RichText::new("Physics Preview").small().strong());
-        if let Some(value) = show_coefficient(
+        let current = self.get(world, entity);
+        let restitution = show_coefficient(
             ui,
             ("restitution", entity),
             "Restitution",
-            self.get(world, entity).get(),
+            current.restitution.get(),
             editing,
         )
         .and_then(Restitution::new)
-        {
-            self.set(world, entity, value);
+        .unwrap_or(current.restitution);
+        let friction = show_coefficient(
+            ui,
+            ("friction", entity),
+            "Friction",
+            current.friction.get(),
+            editing,
+        )
+        .and_then(Friction::new)
+        .unwrap_or(current.friction);
+        let surface = PreviewSurface {
+            restitution,
+            friction,
+        };
+        if surface != current {
+            self.set(world, entity, surface);
         }
     }
 }
@@ -106,18 +121,24 @@ mod tests {
         let (mut world, _) = studio_world_from_document(&document).unwrap();
         let entity = studio_outliner(&world)[0].0;
         let mut settings = Settings::default();
-        let bounce = Restitution::new(0.6).unwrap();
+        let bounce = PreviewSurface {
+            restitution: Restitution::new(0.6).unwrap(),
+            ..PreviewSurface::default()
+        };
         settings.set(&world, entity, bounce);
         assert_eq!(settings.get(&world, entity), bounce);
 
         let (replacement, _) = studio_world_from_document(&document).unwrap();
         assert_eq!(studio_outliner(&replacement)[0].0, entity);
-        assert_eq!(settings.get(&replacement, entity), Restitution::default());
+        assert_eq!(
+            settings.get(&replacement, entity),
+            PreviewSurface::default()
+        );
 
         assert!(world.despawn(entity));
         let reused = world.spawn().unwrap();
         assert_eq!(reused.index(), entity.index());
-        assert_eq!(settings.get(&world, reused), Restitution::default());
+        assert_eq!(settings.get(&world, reused), PreviewSurface::default());
         settings.prune(&world);
         assert!(settings.values.is_empty());
     }

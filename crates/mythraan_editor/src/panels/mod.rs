@@ -8,7 +8,7 @@ use mythraan_math::{
     transform::{GlobalTransform, Transform},
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
-use mythraan_runtime::Restitution;
+use mythraan_runtime::{Friction, Restitution};
 use mythraan_runtime::{
     PixelRect, StudioBodyMotion, StudioCollider, StudioColliderRole, StudioEvent, StudioKey,
     StudioLiftRequest, StudioPreviewAction, StudioPreviewControl, StudioProp,
@@ -162,7 +162,11 @@ impl EditorPanels {
     }
 
     pub(crate) fn restitution_for(&self, world: &World, entity: Entity) -> Restitution {
-        self.physics_preview.get(world, entity)
+        self.physics_preview.get(world, entity).restitution
+    }
+
+    pub(crate) fn friction_for(&self, world: &World, entity: Entity) -> Friction {
+        self.physics_preview.get(world, entity).friction
     }
 
     pub(crate) fn authored_colliders(&self, world: &World) -> Vec<StudioCollider> {
@@ -941,6 +945,24 @@ mod tests {
 
     #[test]
     fn restitution_field_rejects_invalid_text_and_locks_during_preview() {
+        check_coefficient_field("Restitution", 0.0, 0.6, |editor, world, entity| {
+            editor.restitution_for(world, entity).get()
+        });
+    }
+
+    #[test]
+    fn friction_field_rejects_invalid_text_and_locks_during_preview() {
+        check_coefficient_field("Friction", 0.5, 0.8, |editor, world, entity| {
+            editor.friction_for(world, entity).get()
+        });
+    }
+
+    fn check_coefficient_field(
+        field: &str,
+        default: f32,
+        chosen: f32,
+        coefficient: impl Fn(&EditorPanels, &World, Entity) -> f32,
+    ) {
         use mythraan_runtime::{
             STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, studio_world_from_document,
         };
@@ -980,14 +1002,14 @@ mod tests {
         };
         let enter = |editor: &mut EditorPanels, world: &mut World, shown: &str, typed: &str| {
             let output = draw(editor, world, vec![]);
-            let label = find_text(&output.shapes, |text, _| text == "Restitution");
+            let label = find_text(&output.shapes, |text, _| text == field);
             let value = label.and_then(|label| {
                 find_text(&output.shapes, |text, point| {
                     text == shown && (point.y - label.y).abs() < 8.0
                 })
             });
             output.drop_without_applying_deltas();
-            let button = value.expect("Restitution value on the Inspector row");
+            let button = value.unwrap_or_else(|| panic!("missing {field} value {shown}"));
             for pressed in [true, false] {
                 draw(
                     editor,
@@ -1019,28 +1041,35 @@ mod tests {
             )
             .drop_without_applying_deltas();
         };
-        enter(&mut editor, &mut world, "0.00", "0.6");
-        assert_eq!(editor.restitution_for(&world, cube).get(), 0.6);
-        enter(&mut editor, &mut world, "0.60", "1.25");
-        assert_eq!(editor.restitution_for(&world, cube).get(), 0.6);
+        assert_eq!(coefficient(&editor, &world, cube), default);
+        let default_text = format!("{default:.2}");
+        let chosen_text = format!("{chosen:.2}");
+        enter(&mut editor, &mut world, &default_text, &chosen_text);
+        assert_eq!(coefficient(&editor, &world, cube), chosen);
+        for invalid in ["1.25", "NaN", "-0.1"] {
+            enter(&mut editor, &mut world, &chosen_text, invalid);
+            assert_eq!(coefficient(&editor, &world, cube), chosen);
+        }
 
         editor.simulating = true;
-        editor.paused = true;
-        enter(&mut editor, &mut world, "0.60", "0.2");
-        assert_eq!(editor.restitution_for(&world, cube).get(), 0.6);
+        for paused in [false, true] {
+            editor.paused = paused;
+            enter(&mut editor, &mut world, &chosen_text, "0.2");
+            assert_eq!(coefficient(&editor, &world, cube), chosen);
+        }
         editor.simulating = false;
         editor.paused = false;
-        assert_eq!(editor.restitution_for(&world, cube).get(), 0.6);
+        assert_eq!(coefficient(&editor, &world, cube), chosen);
         assert!(!editor.history.is_dirty());
         assert!(!editor.history.can_undo());
 
         world.insert(cube, SimulationRole::Static).unwrap();
         let output = draw(&mut editor, &mut world, vec![]);
-        let label = find_text(&output.shapes, |text, _| text == "Restitution");
+        let label = find_text(&output.shapes, |text, _| text == field);
         output.drop_without_applying_deltas();
         assert!(label.is_none());
         editor.scene_replaced();
-        assert_eq!(editor.restitution_for(&world, cube), Restitution::default());
+        assert_eq!(coefficient(&editor, &world, cube), default);
     }
 
     #[test]
