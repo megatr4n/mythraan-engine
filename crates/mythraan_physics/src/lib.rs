@@ -14,6 +14,7 @@ mod box_drop;
 mod fixed;
 mod friction;
 mod group_drop;
+mod mass;
 mod restitution;
 
 #[cfg(test)]
@@ -28,6 +29,7 @@ pub use friction::Friction;
 pub use group_drop::{
     BoxGroupError, BoxMotion, BoxPreviewError, FallingBoxes, PreviewCuboid, PreviewSurface,
 };
+pub use mass::PreviewMass;
 pub use restitution::Restitution;
 
 #[cfg(test)]
