@@ -100,3 +100,28 @@ fn lift_requires_a_valid_platform_and_dynamic_body() {
         }))
     ));
 }
+
+#[test]
+fn lift_keeps_authored_yaw_and_moves_along_world_y() {
+    use mythraan_math::glam::Quat;
+
+    let mut bodies = fixture();
+    let authored = Transform {
+        translation: Vec3::new(6.0, 1.0, -3.0),
+        rotation: Quat::from_rotation_y(0.37),
+        ..bodies[0].0
+    };
+    bodies[0].0 = authored;
+    bodies[1].0.translation.x = authored.translation.x;
+    bodies[1].0.translation.z = authored.translation.z;
+    let mut preview = FallingBoxes::with_lift(&bodies, 0).unwrap();
+    for _ in 0..300 {
+        preview.step();
+    }
+    let lift = preview.pose(0, 1.0).unwrap();
+    assert_eq!(lift.translation, authored.translation + Vec3::Y);
+    assert!(lift.rotation.abs_diff_eq(authored.rotation, 1e-6));
+    assert_eq!(lift.scale, authored.scale);
+    let rider = preview.pose(1, 1.0).unwrap();
+    assert!((rider.translation.y - 2.6).abs() < 0.01);
+}
