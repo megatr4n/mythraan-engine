@@ -178,3 +178,96 @@ fn removed_import_drops_the_collider_and_restores_the_live_cube() {
         Some(&Transform::IDENTITY)
     );
 }
+
+#[test]
+fn multipart_placements_with_one_asset_are_independent_obstacles() {
+    use crate::{
+        StudioPropSnapshot,
+        studio_edit::{ModelAsset, spawn_textured_model},
+    };
+    use std::sync::Arc;
+
+    let (mut world, original, first_cube, authored) = platform_fixture();
+    assert!(world.despawn(original));
+    let mesh = world.get::<MeshRef>(first_cube).unwrap().clone();
+    let material = world.get::<MaterialRef>(first_cube).unwrap().clone();
+    let asset = Arc::new(ModelAsset {
+        id: PLATFORM_ASSET,
+        bounds: PLATFORM_BOUNDS,
+        parts: vec![
+            (mesh.clone(), material.clone()),
+            (mesh.clone(), material.clone()),
+        ],
+    });
+    let displacement = Vec3::X * 10.0;
+    let place = |world: &mut World, id, offset| {
+        spawn_textured_model(
+            world,
+            format!("Imported model {id}"),
+            StudioId {
+                local: id,
+                order: id,
+            },
+            Arc::clone(&asset),
+            Transform {
+                translation: authored[0].translation + offset,
+                ..authored[0]
+            },
+        )
+        .unwrap()
+    };
+    let first = place(&mut world, 2, Vec3::ZERO);
+    let second = place(&mut world, 3, displacement);
+    let other_cube = world.spawn().unwrap();
+    world
+        .insert(other_cube, StudioName("Second Cube".into()))
+        .unwrap();
+    world
+        .insert(other_cube, StudioId { local: 4, order: 4 })
+        .unwrap();
+    world.insert(other_cube, mesh).unwrap();
+    world.insert(other_cube, material).unwrap();
+    world
+        .insert(
+            other_cube,
+            Transform {
+                translation: authored[1].translation + displacement,
+                ..authored[1]
+            },
+        )
+        .unwrap();
+
+    let first_box = StudioCollider::authored(&world, first, StudioColliderRole::Static).unwrap();
+    let second_box = StudioCollider::authored(&world, second, StudioColliderRole::Static).unwrap();
+    assert!((second_box.shape.center - first_box.shape.center).abs_diff_eq(displacement, 1e-6));
+    assert_eq!(first_box.shape.half_extents, second_box.shape.half_extents);
+    let roles = [
+        (second, BoxMotion::Static),
+        (other_cube, BoxMotion::Dynamic),
+        (first_cube, BoxMotion::Dynamic),
+        (first, BoxMotion::Static),
+    ];
+    let mut preview = Simulation::default();
+    for (active, expected) in [(&roles[..], 1.60), (&roles[..3], 0.50)] {
+        preview
+            .start(&world, active.iter().copied(), false)
+            .unwrap();
+        let colliders = preview.colliders(&world).unwrap();
+        assert_eq!(colliders.len(), active.len());
+        assert!(colliders.contains(&second_box));
+        assert_eq!(colliders.contains(&first_box), active.len() == 4);
+        for _ in 0..300 {
+            preview.advance(&mut world, Time::FIXED_STEP).unwrap();
+        }
+        assert!(
+            (world.get::<Transform>(first_cube).unwrap().translation.y - expected).abs() < 0.01
+        );
+        assert!((world.get::<Transform>(other_cube).unwrap().translation.y - 1.60).abs() < 0.01);
+        preview.stop(&mut world);
+        if active.len() == 4 {
+            let mut placement = StudioPropSnapshot::capture(&world, first).unwrap();
+            assert!(placement.remove(&mut world));
+            assert!(world.is_alive(second));
+        }
+    }
+}
