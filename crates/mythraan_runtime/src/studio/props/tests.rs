@@ -1,5 +1,8 @@
 use super::*;
-use crate::{StudioPropSnapshot, StudioSceneRequest, StudioSceneResponse, studio_outliner};
+use crate::{
+    StudioCollider, StudioColliderRole, StudioPropSnapshot, StudioSceneRequest,
+    StudioSceneResponse, studio_outliner,
+};
 use mythraan_assets::{GlbLoadError, load_glb_metadata};
 use mythraan_math::transform::Transform;
 use mythraan_scene::SceneDocument;
@@ -416,7 +419,14 @@ fn reopens_a_saved_scene_after_moving_its_model_and_preserves_live_state_if_the_
     props
         .import_glb(&mut live, &mount, MODEL, |_| panic!("already uploaded"))
         .unwrap();
-    live.get_mut::<Transform>(first).unwrap().translation = Vec3::new(-1.0, 0.5, 2.5);
+    *live.get_mut::<Transform>(first).unwrap() = Transform {
+        translation: Vec3::new(-1.0, 0.5, 2.5),
+        rotation: mythraan_math::glam::Quat::from_rotation_y(0.35),
+        scale: Vec3::new(1.25, 0.5, 0.9),
+    };
+    let placement_id = live.get::<StudioId>(first).unwrap().local;
+    let before_collider =
+        StudioCollider::authored(&live, first, StudioColliderRole::Static).unwrap();
     let asset = load_glb_metadata(&mount, MODEL).unwrap().asset_id();
     let mut objects = studio_outliner(&live);
     let StudioSceneResponse::Snapshot(saved) = props
@@ -443,6 +453,16 @@ fn reopens_a_saved_scene_after_moving_its_model_and_preserves_live_state_if_the_
     let mut reopened_props = candidate.props;
     let mut reopened = reopened_props.restore_document(&document).unwrap();
     let mut restored_outliner = studio_outliner(&reopened);
+    let restored_placement = restored_outliner
+        .iter()
+        .find_map(|(entity, _)| {
+            (reopened.get::<StudioId>(*entity)?.local == placement_id).then_some(*entity)
+        })
+        .unwrap();
+    let restored_collider =
+        StudioCollider::authored(&reopened, restored_placement, StudioColliderRole::Static)
+            .unwrap();
+    assert_eq!(restored_collider.shape, before_collider.shape);
     let StudioSceneResponse::Snapshot(restored) = reopened_props
         .document_request(
             &mut reopened,
