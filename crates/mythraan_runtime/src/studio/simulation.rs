@@ -5,7 +5,7 @@ use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
 use mythraan_physics::{
     BoxGroupError, BoxMotion, BoxPreviewError, FallError, FallingBoxes, Friction, PhysicsPlugin,
-    PreviewBodySettings, PreviewMass, PreviewSurface, Restitution,
+    PreviewBodySettings, PreviewMass, PreviewShape, PreviewSurface, Restitution,
 };
 use mythraan_scene::{ScenePhysicsMass, ScenePhysicsSurface};
 use thiserror::Error;
@@ -14,7 +14,7 @@ use crate::{
     StudioCollider, StudioColliderRole, StudioPreviewControl, StudioSimulationUnavailable,
     StudioTarget,
     studio_edit::{StudioId, StudioName},
-    studio_simulation::box_pose,
+    studio_simulation::{box_pose, preview_shape},
     validate_studio_collider,
 };
 
@@ -23,6 +23,9 @@ mod imported_tests;
 
 #[cfg(test)]
 mod mass_tests;
+
+#[cfg(test)]
+mod sphere_tests;
 
 #[cfg(test)]
 mod tests;
@@ -68,6 +71,7 @@ struct AuthoredPose {
     transform: Transform,
     body_pose: Transform,
     motion: BoxMotion,
+    shape: PreviewShape,
 }
 
 impl AuthoredPose {
@@ -75,6 +79,7 @@ impl AuthoredPose {
         Ok(Self {
             entity,
             motion,
+            shape: preview_shape(world, entity),
             target: StudioTarget::capture(world, entity).ok_or(SimulationError::StaleTarget)?,
             body_pose: box_pose(world, entity, motion).map_err(|reason| {
                 SimulationError::Selection {
@@ -252,7 +257,7 @@ impl Simulation {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, authored)| {
-                    if !authored.is_live(world) {
+                    if !authored.is_live(world) || authored.shape != PreviewShape::Cuboid {
                         return None;
                     }
                     let role = match authored.motion {
@@ -339,18 +344,22 @@ impl Simulation {
                     PreviewBodySettings {
                         surface: authored_surface(world, pose.entity)
                             .unwrap_or_else(|| surface_for(pose.entity)),
-                        mass: world
-                            .get::<ScenePhysicsMass>(pose.entity)
-                            .and_then(|mass| PreviewMass::new(mass.kilograms()))
-                            .or_else(|| mass_for(pose.entity)),
+                        mass: if pose.shape == PreviewShape::Cuboid {
+                            world
+                                .get::<ScenePhysicsMass>(pose.entity)
+                                .and_then(|mass| PreviewMass::new(mass.kilograms()))
+                                .or_else(|| mass_for(pose.entity))
+                        } else {
+                            None
+                        },
                     }
                 } else {
                     PreviewBodySettings::default()
                 };
-                (pose.body_pose, pose.motion, settings)
+                (pose.body_pose, pose.motion, settings, pose.shape)
             })
             .collect();
-        let bodies = FallingBoxes::with_body_settings(&inputs, lift_index).map_err(|error| {
+        let bodies = FallingBoxes::with_shapes(&inputs, lift_index).map_err(|error| {
             let name = |index| {
                 authored
                     .get(index)

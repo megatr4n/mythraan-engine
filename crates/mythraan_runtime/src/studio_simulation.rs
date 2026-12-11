@@ -1,6 +1,6 @@
 use mythraan_ecs::{Entity, World};
 use mythraan_math::{aabb::Aabb, transform::Transform};
-use mythraan_physics::{BoxMotion, BoxStartError, PreviewCuboid};
+use mythraan_physics::{BoxMotion, BoxStartError, PreviewCuboid, PreviewShape};
 use mythraan_render::scene::{MaterialRef, MeshRef};
 use thiserror::Error;
 
@@ -8,6 +8,22 @@ use crate::studio_edit::{StudioId, studio_imported_bounds};
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// Marks the ball in the opt-in Studio sphere fixture.
+pub struct StudioSphere;
+
+impl StudioSphere {
+    /// Radius of the authored and simulated ball in metres.
+    pub const RADIUS: f32 = 0.5;
+}
+
+pub(crate) fn preview_shape(world: &World, entity: Entity) -> PreviewShape {
+    if world.get::<StudioSphere>(entity).is_some() {
+        PreviewShape::Sphere(StudioSphere::RADIUS)
+    } else {
+        PreviewShape::Cuboid
+    }
+}
 
 /// How a collider participates in the Studio preview.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,6 +60,9 @@ impl StudioCollider {
     /// Describes an eligible prop at its authored pose before a simulation starts.
     #[must_use]
     pub fn authored(world: &World, entity: Entity, role: StudioColliderRole) -> Option<Self> {
+        if preview_shape(world, entity) != PreviewShape::Cuboid {
+            return None;
+        }
         let transform = shape_pose(world, entity, role).ok()?;
         let shape = role.motion().cuboid(transform).ok()?;
         Some(Self {
@@ -139,7 +158,7 @@ fn collider_pose(
     role: StudioColliderRole,
 ) -> Result<Transform, StudioSimulationUnavailable> {
     let pose = shape_pose(world, entity, role)?;
-    role.motion().validate(pose)?;
+    preview_shape(world, entity).validate(pose, role.motion())?;
     Ok(pose)
 }
 

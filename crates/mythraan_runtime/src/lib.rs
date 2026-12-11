@@ -18,8 +18,9 @@ pub use studio_scene::{
     StudioSceneResponse, studio_world_from_document,
 };
 pub use studio_simulation::{
-    StudioCollider, StudioColliderRole, StudioSimulationUnavailable, studio_can_simulate,
-    validate_studio_body, validate_studio_collider, validate_studio_simulation,
+    StudioCollider, StudioColliderRole, StudioSimulationUnavailable, StudioSphere,
+    studio_can_simulate, validate_studio_body, validate_studio_collider,
+    validate_studio_simulation,
 };
 pub use studio_target::StudioTarget;
 
