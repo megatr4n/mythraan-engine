@@ -310,3 +310,47 @@ fn preview_restitution_does_not_change_fixed_or_lift_colliders() {
         assert_eq!(values, [0.0, 0.0, 0.6]);
     }
 }
+
+#[test]
+fn preview_friction_keeps_fixed_colliders_and_averaging_at_their_defaults() {
+    use crate::{Friction, PreviewSurface};
+    use rapier3d::prelude::CoefficientCombineRule;
+
+    let inputs = [
+        (Vec3::Y, BoxMotion::Static, 1.0),
+        (Vec3::Y * 3.0, BoxMotion::Dynamic, 0.0),
+        (Vec3::new(2.0, 3.0, 0.0), BoxMotion::Dynamic, 0.8),
+    ]
+    .map(|(position, motion, coefficient)| {
+        let pose = boxed(position, Quat::IDENTITY, Vec3::ONE);
+        let surface = PreviewSurface {
+            friction: Friction::new(coefficient).unwrap(),
+            ..PreviewSurface::default()
+        };
+        (pose, motion, surface)
+    });
+    let friction_values = |preview: &FallingBoxes| {
+        let mut values = preview
+            .0
+            .world
+            .colliders
+            .iter()
+            .map(|(_, collider)| {
+                assert_eq!(
+                    collider.friction_combine_rule(),
+                    CoefficientCombineRule::Average
+                );
+                collider.friction()
+            })
+            .collect::<Vec<_>>();
+        values.sort_by(f32::total_cmp);
+        values
+    };
+    for lift in [None, Some(0)] {
+        let preview = FallingBoxes::with_surfaces(&inputs, lift).unwrap();
+        assert_eq!(friction_values(&preview), [0.0, 0.5, 0.5, 0.8]);
+    }
+    let legacy =
+        FallingBoxes::with_bodies(&inputs.map(|(pose, motion, _)| (pose, motion))).unwrap();
+    assert_eq!(friction_values(&legacy), [0.5; 4]);
+}
