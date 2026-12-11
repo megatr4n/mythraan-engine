@@ -12,6 +12,7 @@ use thiserror::Error;
 
 mod box_drop;
 mod fixed;
+mod friction;
 mod group_drop;
 mod restitution;
 
@@ -23,6 +24,7 @@ mod group_tests;
 
 pub use box_drop::{BoxStartError, FallingBox};
 pub use fixed::PhysicsPlugin;
+pub use friction::Friction;
 pub use group_drop::{BoxGroupError, BoxMotion, BoxPreviewError, FallingBoxes, PreviewCuboid};
 pub use restitution::Restitution;
 
