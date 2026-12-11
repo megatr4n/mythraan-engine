@@ -10,8 +10,9 @@ use mythraan_math::{
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
 use mythraan_runtime::{
     PixelRect, StudioBodyMotion, StudioCollider, StudioColliderRole, StudioEvent, StudioKey,
-    StudioLiftRequest, StudioPreviewAction, StudioProp, StudioSimulationUnavailable, StudioView,
-    studio_imported_bounds, studio_outliner, validate_studio_collider, validate_studio_simulation,
+    StudioLiftRequest, StudioPreviewAction, StudioPreviewControl, StudioProp,
+    StudioSimulationUnavailable, StudioView, studio_imported_bounds, studio_outliner,
+    validate_studio_collider, validate_studio_simulation,
 };
 
 use crate::{
@@ -72,6 +73,8 @@ pub(crate) struct EditorPanels {
     pub(crate) outliner_refresh: bool,
     pub(crate) files: SceneFiles,
     pub(crate) simulating: bool,
+    pub(crate) paused: bool,
+    pub(crate) preview_control: Option<StudioPreviewControl>,
     pub(crate) simulation_request: Option<StudioPreviewAction>,
     pub(crate) lift_request: Option<StudioLiftRequest>,
     simulation_roles: Vec<(Entity, SimulationRole)>,
@@ -97,6 +100,8 @@ impl EditorPanels {
             outliner_refresh: false,
             files: SceneFiles::default(),
             simulating: false,
+            paused: false,
+            preview_control: None,
             simulation_request: None,
             lift_request: None,
             simulation_roles: Vec::new(),
@@ -113,6 +118,9 @@ impl EditorPanels {
     }
 
     pub(crate) fn scene_replaced(&mut self) {
+        self.simulating = false;
+        self.paused = false;
+        self.preview_control = None;
         self.simulation_roles.clear();
         self.simulation_request = None;
         self.lift_request = None;
@@ -140,6 +148,8 @@ impl EditorPanels {
         self.inspector_draft = None;
         self.viewport_focused = false;
         self.simulating = false;
+        self.paused = false;
+        self.preview_control = None;
         self.simulation_request = None;
         self.lift_request = None;
         self.simulation_roles.clear();
@@ -440,6 +450,18 @@ impl EditorPanels {
                             .clicked()
                         {
                             simulation_clicked = true;
+                        }
+                        if self.simulating {
+                            if self.paused {
+                                if ui.button("Resume Simulation").clicked() {
+                                    self.preview_control = Some(StudioPreviewControl::Resume);
+                                }
+                                if ui.button("Step").clicked() {
+                                    self.preview_control = Some(StudioPreviewControl::Step);
+                                }
+                            } else if ui.button("Pause Simulation").clicked() {
+                                self.preview_control = Some(StudioPreviewControl::Pause);
+                            }
                         }
                         if lifts > 0 {
                             ui.label(format!("{dynamic} dynamic · {fixed} static · {lifts} lift"));
@@ -906,6 +928,69 @@ fn themed_context() -> egui::Context {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_toolbar_queues_controls_without_changing_the_displayed_state() {
+        let mut editor = EditorPanels::new().unwrap();
+        let mut world = World::new();
+        let show = |editor: &mut EditorPanels, world: &mut World, events| {
+            editor
+                .show(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    world,
+                    &[],
+                    None,
+                    None,
+                )
+                .output
+        };
+        let output = show(&mut editor, &mut world, vec![]);
+        let idle_has_controls = find_text(&output.shapes, |text, _| {
+            matches!(text, "Pause Simulation" | "Resume Simulation" | "Step")
+        })
+        .is_some();
+        output.drop_without_applying_deltas();
+        assert!(!idle_has_controls);
+
+        editor.simulating = true;
+        for (paused, label, command) in [
+            (false, "Pause Simulation", StudioPreviewControl::Pause),
+            (true, "Step", StudioPreviewControl::Step),
+            (true, "Resume Simulation", StudioPreviewControl::Resume),
+        ] {
+            editor.paused = paused;
+            let output = show(&mut editor, &mut world, vec![]);
+            let button = find_text(&output.shapes, |text, _| text == label);
+            let stop = find_text(&output.shapes, |text, _| text == "Stop Simulation");
+            let step = find_text(&output.shapes, |text, _| text == "Step");
+            output.drop_without_applying_deltas();
+            assert_eq!(step.is_some(), paused);
+            assert!(stop.is_some());
+            let button = button.unwrap_or_else(|| panic!("missing {label}"));
+            for pressed in [true, false] {
+                show(
+                    &mut editor,
+                    &mut world,
+                    vec![
+                        egui::Event::PointerMoved(button),
+                        egui::Event::PointerButton {
+                            pos: button,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                )
+                .drop_without_applying_deltas();
+            }
+            assert_eq!(editor.preview_control.take(), Some(command));
+            assert_eq!(editor.paused, paused);
+        }
+    }
 
     #[test]
     fn imported_collider_menu_offers_only_off_and_static() {

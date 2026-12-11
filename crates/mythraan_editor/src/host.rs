@@ -7,8 +7,9 @@ use mythraan_reflect::RegisterTypeError;
 use mythraan_runtime::{
     DeleteStudioProp, PixelRect, StudioCollider, StudioCursor, StudioEvent, StudioFrame,
     StudioInput, StudioKey, StudioLiftRequest, StudioModifiers, StudioOptions, StudioOverlay,
-    StudioPreviewAction, StudioSceneError, StudioSceneRequest, StudioSceneResponse, StudioView,
-    UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio_with_options,
+    StudioPreviewAction, StudioPreviewControl, StudioSceneError, StudioSceneRequest,
+    StudioSceneResponse, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex,
+    run_studio_with_options,
 };
 
 use crate::{
@@ -176,9 +177,19 @@ impl StudioOverlay for Host {
         self.panels.lift_request.take()
     }
 
+    fn take_preview_control(&mut self) -> Option<StudioPreviewControl> {
+        self.panels.preview_control.take()
+    }
+
     fn simulation_active(&mut self, active: bool) {
         self.panels.simulating = active;
+        self.panels.paused = false;
+        self.panels.preview_control = None;
         self.presented_view(None);
+    }
+
+    fn simulation_paused(&mut self, paused: bool) {
+        self.panels.paused = paused;
     }
 
     fn simulation_failed(&mut self, message: &str) {
