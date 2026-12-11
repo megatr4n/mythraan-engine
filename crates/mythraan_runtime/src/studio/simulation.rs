@@ -4,9 +4,10 @@ use mythraan_app::{App, AppError, Time};
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
 use mythraan_physics::{
-    BoxGroupError, BoxMotion, BoxPreviewError, FallError, FallingBoxes, PhysicsPlugin,
-    PreviewSurface,
+    BoxGroupError, BoxMotion, BoxPreviewError, FallError, FallingBoxes, Friction, PhysicsPlugin,
+    PreviewSurface, Restitution,
 };
+use mythraan_scene::ScenePhysicsSurface;
 use thiserror::Error;
 
 use crate::{
@@ -22,6 +23,14 @@ mod imported_tests;
 
 #[cfg(test)]
 mod tests;
+
+fn authored_surface(world: &World, entity: Entity) -> Option<PreviewSurface> {
+    let surface = world.get::<ScenePhysicsSurface>(entity)?;
+    Some(PreviewSurface {
+        friction: Friction::new(surface.friction())?,
+        restitution: Restitution::new(surface.restitution())?,
+    })
+}
 
 #[derive(Debug, Error)]
 pub(super) enum SimulationError {
@@ -313,7 +322,7 @@ impl Simulation {
             .iter()
             .map(|pose| {
                 let surface = if pose.motion == BoxMotion::Dynamic {
-                    surface_for(pose.entity)
+                    authored_surface(world, pose.entity).unwrap_or_else(|| surface_for(pose.entity))
                 } else {
                     PreviewSurface::default()
                 };

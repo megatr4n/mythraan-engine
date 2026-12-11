@@ -707,11 +707,14 @@ fn manual_lift_step_moves_both_bodies_at_the_same_tick_as_the_automatic_schedule
 fn restitution_follows_dynamic_entities_in_reordered_groups_and_lifts() {
     use std::cell::RefCell;
 
-    use crate::Restitution;
+    use mythraan_scene::ScenePhysicsSurface;
 
     let (mut world, [platform, cube, observer], mut authored) = lift_fixture();
     authored[1].translation.y = 2.70;
     *world.get_mut::<Transform>(cube).unwrap() = authored[1];
+    world
+        .insert(cube, ScenePhysicsSurface::new(0.5, 0.6).unwrap())
+        .unwrap();
     let roles = [
         (observer, BoxMotion::Dynamic),
         (cube, BoxMotion::Dynamic),
@@ -723,13 +726,10 @@ fn restitution_follows_dynamic_entities_in_reordered_groups_and_lifts() {
         preview
             .start_preview(&world, roles, lift, false, |entity| {
                 requested.borrow_mut().push(entity);
-                PreviewSurface {
-                    restitution: Restitution::new(if entity == cube { 0.6 } else { 0.0 }).unwrap(),
-                    ..PreviewSurface::default()
-                }
+                PreviewSurface::default()
             })
             .unwrap();
-        assert_eq!(requested.into_inner(), [cube, observer]);
+        assert_eq!(requested.into_inner(), [observer]);
 
         let mut contact = false;
         let mut peak = 0.0_f32;
@@ -760,13 +760,10 @@ fn restitution_follows_dynamic_entities_in_reordered_groups_and_lifts() {
 }
 
 #[test]
-fn ramp_preview_replays_and_stop_restores_the_authored_v2_scene() {
-    use crate::{
-        Friction,
-        StudioPreviewControl::{Pause, Step},
-    };
+fn authored_ramp_surface_controls_sliding_and_survives_stop() {
+    use crate::StudioPreviewControl::{Pause, Step};
     use mythraan_math::glam::Quat;
-    use mythraan_scene::ScenePhysicsRole;
+    use mythraan_scene::{ScenePhysicsRole, ScenePhysicsSurface};
 
     let rotation = Quat::from_rotation_z(25.0_f32.to_radians());
     let normal = rotation * Vec3::Y;
@@ -806,24 +803,18 @@ fn ramp_preview_replays_and_stop_restores_the_authored_v2_scene() {
         else {
             panic!("expected a physics scene snapshot");
         };
-        assert_eq!(document.format_version(), 2);
+        assert_eq!(document.format_version(), 3);
         document.to_ron().unwrap()
     };
-    let before = snapshot(&mut world);
     let roles = [(cube_id, BoxMotion::Dynamic), (ramp_id, BoxMotion::Static)];
     let top = ramp.translation + normal * 0.1;
     let mut preview = Simulation::default();
     let mut first_slide = None;
     for coefficient in [0.0, 0.8, 0.0] {
-        preview
-            .start_preview(&world, roles, None, false, |entity| {
-                assert_eq!(entity, cube_id);
-                PreviewSurface {
-                    friction: Friction::new(coefficient).unwrap(),
-                    ..PreviewSurface::default()
-                }
-            })
-            .unwrap();
+        let surface = ScenePhysicsSurface::new(coefficient, 0.0).unwrap();
+        world.insert(cube_id, surface).unwrap();
+        let before = snapshot(&mut world);
+        preview.start(&world, roles, false).unwrap();
         preview.control(&mut world, Pause, Duration::ZERO).unwrap();
         let mut step = || {
             preview.control(&mut world, Step, Duration::ZERO).unwrap();
@@ -849,6 +840,7 @@ fn ramp_preview_replays_and_stop_restores_the_authored_v2_scene() {
         preview.stop(&mut world);
         assert_eq!(world.get::<Transform>(cube_id), Some(&cube));
         assert_eq!(world.get::<Transform>(ramp_id), Some(&ramp));
+        assert_eq!(world.get::<ScenePhysicsSurface>(cube_id), Some(&surface));
         assert_eq!(snapshot(&mut world), before);
     }
 }
