@@ -152,6 +152,9 @@ fn decision_rejected_world_replacement_keeps_the_old_path_and_dirty_status() {
 
 #[test]
 fn save_open_and_close_on_a_mounted_directory() {
+    use mythraan_math::transform::Transform;
+    use mythraan_runtime::{STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID};
+    use mythraan_scene::{SceneObject, ScenePhysicsRole};
     use std::{
         fs,
         path::PathBuf,
@@ -195,7 +198,19 @@ fn save_open_and_close_on_a_mounted_directory() {
     assert!(files.complete(Ok(StudioSceneResponse::Snapshot(doc.clone()))));
     assert_eq!(files.path.as_deref(), Some("studio.scene.ron"));
 
-    let edited = SceneDocument::new(72, vec![]).unwrap();
+    let edited = SceneDocument::new(
+        72,
+        vec![SceneObject {
+            id: 21,
+            name: "Saved platform".into(),
+            transform: Transform::IDENTITY.into(),
+            mesh: STUDIO_CUBE_MESH_ID,
+            material: STUDIO_NEUTRAL_MATERIAL_ID,
+        }],
+    )
+    .unwrap()
+    .with_physics_roles([(21, ScenePhysicsRole::Static)])
+    .unwrap();
     files.leave(Leave::Open("other.scene.ron".to_owned()), dirty);
     decide(&mut files, Choice::Save, dirty);
     assert!(matches!(
@@ -210,6 +225,10 @@ fn save_open_and_close_on_a_mounted_directory() {
     assert_eq!(
         SceneDocument::load(files.mount.as_ref().unwrap(), "studio.scene.ron").unwrap(),
         edited
+    );
+    assert_eq!(
+        fs::read_to_string(output.0.join("studio.scene.ron")).unwrap(),
+        edited.to_ron().unwrap()
     );
     assert!(files.complete(Ok(StudioSceneResponse::Replaced)));
     assert_eq!(files.path.as_deref(), Some("other.scene.ron"));
