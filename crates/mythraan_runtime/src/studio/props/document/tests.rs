@@ -6,6 +6,7 @@ use mythraan_math::{
     transform::GlobalTransform,
 };
 use mythraan_render::scene::SceneResources;
+use mythraan_scene::ScenePhysicsRole;
 
 fn studio() -> (World, SceneResources, StudioProps, Vec<(Entity, String)>) {
     let (mut world, resources, _) = Mode::Editor.setup().unwrap();
@@ -82,6 +83,48 @@ fn scene_bridge_preserves_document_order_exact_transforms_and_assets() {
     let (entity, name) = props.add(&mut world, StudioProp::Cube).unwrap();
     assert_eq!(name, "Cube 10");
     assert_eq!(world.get::<StudioId>(entity).unwrap().local, 71);
+}
+
+#[test]
+fn physics_roles_survive_snapshot_and_replacement_by_local_object_id() {
+    let (mut world, _, mut props, mut outliner) = studio();
+    let document = SceneDocument::new(71, objects())
+        .unwrap()
+        .with_physics_roles([(4, ScenePhysicsRole::Lift), (19, ScenePhysicsRole::Dynamic)])
+        .unwrap();
+    let original = document.to_ron().unwrap();
+    props
+        .document_request(
+            &mut world,
+            &mut outliner,
+            StudioSceneRequest::Replace(document.clone()),
+        )
+        .unwrap();
+    for (entity, _) in &outliner {
+        let id = world.get::<StudioId>(*entity).unwrap().local;
+        assert_eq!(
+            world.get::<ScenePhysicsRole>(*entity),
+            document.physics_roles().get(&id)
+        );
+    }
+    assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), original);
+
+    let mut invalid = objects();
+    invalid[0].mesh = AssetId::from_bytes([0xce; 16]);
+    let candidate = SceneDocument::new(71, invalid)
+        .unwrap()
+        .with_physics_roles([(19, ScenePhysicsRole::Static)])
+        .unwrap();
+    assert!(
+        props
+            .document_request(
+                &mut world,
+                &mut outliner,
+                StudioSceneRequest::Replace(candidate),
+            )
+            .is_err()
+    );
+    assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), original);
 }
 
 #[test]

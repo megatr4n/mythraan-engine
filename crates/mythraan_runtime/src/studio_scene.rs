@@ -4,7 +4,7 @@ use mythraan_core::asset_id::AssetId;
 use mythraan_ecs::{EntityAllocError, World, WorldInsertError};
 use mythraan_math::{aabb::Aabb, color::Color, transform::Transform};
 use mythraan_render::scene::{Material, MaterialRef, Mesh, MeshRef, SceneResources};
-use mythraan_scene::{SceneDocument, SceneValidationError};
+use mythraan_scene::{SceneDocument, ScenePhysicsRole, SceneValidationError};
 use thiserror::Error;
 
 use crate::{
@@ -61,6 +61,14 @@ pub enum StudioSceneError {
         id: u64,
         /// The unresolved asset identifier.
         asset: AssetId,
+    },
+    /// An imported placement requests a role reserved for built-in props.
+    #[error("scene object {id} uses unsupported physics role {role:?} for an imported model")]
+    ImportedPhysicsRole {
+        /// The authored placement identifier.
+        id: u64,
+        /// The invalid assignment.
+        role: ScenePhysicsRole,
     },
     /// A live prop does not have all of its authored components.
     #[error("studio object {id} is missing {component}")]
@@ -138,6 +146,16 @@ pub(crate) fn build_studio_world_with_models(
     document.validate()?;
     let mut world = World::new();
     for (order, object) in document.objects().iter().enumerate() {
+        let role = document.physics_roles().get(&object.id).copied();
+        if let Some(role) = role
+            && role != ScenePhysicsRole::Static
+            && object.mesh != STUDIO_CUBE_MESH_ID
+        {
+            return Err(StudioSceneError::ImportedPhysicsRole {
+                id: object.id,
+                role,
+            });
+        }
         if object.material != STUDIO_NEUTRAL_MATERIAL_ID {
             return Err(StudioSceneError::UnknownMaterial {
                 id: object.id,
@@ -154,7 +172,7 @@ pub(crate) fn build_studio_world_with_models(
             local: object.id,
             order: order as u64,
         };
-        if let Some(asset) = models.get(&object.mesh) {
+        let entity = if let Some(asset) = models.get(&object.mesh) {
             spawn_textured_model(
                 &mut world,
                 object.name.clone(),
@@ -162,36 +180,38 @@ pub(crate) fn build_studio_world_with_models(
                 Arc::clone(asset),
                 transform,
             )
-            .ok_or(StudioSceneError::ModelPlacement(object.id))?;
-            continue;
-        }
-        let (mesh, metadata) = if object.mesh == STUDIO_CUBE_MESH_ID {
-            (mesh, None)
+            .ok_or(StudioSceneError::ModelPlacement(object.id))?
         } else {
-            let (mesh, bounds) =
-                imported
-                    .get(&object.mesh)
-                    .ok_or(StudioSceneError::UnknownMesh {
-                        id: object.id,
-                        asset: object.mesh,
-                    })?;
-            (
-                mesh,
-                Some(ImportedStudioMesh {
-                    id: object.mesh,
-                    bounds: *bounds,
-                }),
-            )
+            let entity = world.spawn()?;
+            let mesh = if object.mesh == STUDIO_CUBE_MESH_ID {
+                mesh
+            } else {
+                let (mesh, bounds) =
+                    imported
+                        .get(&object.mesh)
+                        .ok_or(StudioSceneError::UnknownMesh {
+                            id: object.id,
+                            asset: object.mesh,
+                        })?;
+                world.insert(
+                    entity,
+                    ImportedStudioMesh {
+                        id: object.mesh,
+                        bounds: *bounds,
+                    },
+                )?;
+                mesh
+            };
+            world.insert(entity, id)?;
+            world.insert(entity, StudioName(object.name.clone()))?;
+            world.insert(entity, transform)?;
+            world.insert(entity, mesh.clone())?;
+            world.insert(entity, material.clone())?;
+            entity
         };
-        let entity = world.spawn()?;
-        world.insert(entity, id)?;
-        world.insert(entity, StudioName(object.name.clone()))?;
-        world.insert(entity, transform)?;
-        world.insert(entity, mesh.clone())?;
-        if let Some(metadata) = metadata {
-            world.insert(entity, metadata)?;
+        if let Some(role) = role {
+            world.insert(entity, role)?;
         }
-        world.insert(entity, material.clone())?;
     }
     world.propagate_transforms()?;
     identify_scene(&mut world);
@@ -203,7 +223,7 @@ mod tests {
     use super::*;
     use crate::StudioTarget;
     use mythraan_math::transform::GlobalTransform;
-    use mythraan_scene::SceneObject;
+    use mythraan_scene::{SceneObject, ScenePhysicsRole};
 
     #[test]
     fn restores_grouped_models_in_document_order_with_separate_transforms() {
@@ -297,6 +317,53 @@ mod tests {
                 .mesh(world.get::<MeshRef>(entity).unwrap())
                 .is_some()
         );
+    }
+
+    #[test]
+    fn physics_roles_belong_to_imported_placements_and_reject_ineligible_roles() {
+        let (mut resources, cube, material) = studio_catalog(EDITOR_STUDIO_SRGB);
+        let asset_id = AssetId::from_bytes([42; 16]);
+        let asset = Arc::new(ModelAsset {
+            #[cfg(target_os = "macos")]
+            id: asset_id,
+            bounds: Aabb {
+                min: mythraan_math::glam::Vec3::splat(-0.5),
+                max: mythraan_math::glam::Vec3::splat(0.5),
+            },
+            parts: vec![
+                (cube.clone(), material.clone()),
+                (resources.insert_mesh(Mesh::unit_cube()), material.clone()),
+            ],
+        });
+        let objects = [7, 2].map(|id| SceneObject {
+            id,
+            name: format!("Platform {id}"),
+            transform: Transform::IDENTITY.into(),
+            mesh: asset_id,
+            material: STUDIO_NEUTRAL_MATERIAL_ID,
+        });
+        let models = BTreeMap::from([(asset_id, asset)]);
+        let build = |role| {
+            let document = SceneDocument::new(8, objects.to_vec())
+                .unwrap()
+                .with_physics_roles([(2, role)])
+                .unwrap();
+            build_studio_world_with_models(
+                &document,
+                &cube,
+                &material,
+                &ImportedMeshes::new(),
+                &models,
+            )
+        };
+        let world = build(ScenePhysicsRole::Static).unwrap();
+        let (entity, role) = world.query::<&ScenePhysicsRole>().next().unwrap();
+        assert_eq!(*role, ScenePhysicsRole::Static);
+        assert_eq!(world.get::<StudioId>(entity).unwrap().local, 2);
+        assert_eq!(world.query::<&ScenePhysicsRole>().count(), 1);
+        for invalid in [ScenePhysicsRole::Dynamic, ScenePhysicsRole::Lift] {
+            assert!(build(invalid).is_err());
+        }
     }
 
     #[test]
