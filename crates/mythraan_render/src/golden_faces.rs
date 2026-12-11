@@ -1,6 +1,9 @@
 use mythraan_math::{
     color::Color,
-    glam::{Mat4, Vec2, Vec3, Vec4},
+    glam::{
+        Mat4, Vec2, Vec3, Vec4,
+        camera::rh::{proj::directx::perspective_infinite_reverse, view::look_at_mat4},
+    },
     transform::GlobalTransform,
 };
 
@@ -50,12 +53,9 @@ impl Face {
 
 pub(super) fn fixture_faces([width, height]: [u32; 2]) -> [Face; 3] {
     let model = Mat4::from_rotation_y(15.0_f32.to_radians());
-    let view = Mat4::look_at_rh(Vec3::new(3.0, 2.0, 4.0), Vec3::ZERO, Vec3::Y);
-    let projection = Mat4::perspective_infinite_reverse_rh(
-        60.0_f32.to_radians(),
-        width as f32 / height as f32,
-        0.1,
-    );
+    let view = look_at_mat4(Vec3::new(3.0, 2.0, 4.0), Vec3::ZERO, Vec3::Y);
+    let projection =
+        perspective_infinite_reverse(60.0_f32.to_radians(), width as f32 / height as f32, 0.1);
     let clip = projection * view * model;
     let project = |point| {
         let ndc = clip.project_point3(point);

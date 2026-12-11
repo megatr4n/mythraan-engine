@@ -91,19 +91,22 @@ impl Frustum {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::f32::consts::FRAC_PI_2;
+
+    use glam::camera::rh::{proj::directx, view::look_to_mat4};
+
+    use super::*;
 
     const CAMERA: Vec3 = Vec3::new(10.0, 2.0, 3.0);
 
     fn perspective() -> Frustum {
-        let projection = Mat4::perspective_rh(FRAC_PI_2, 1.0, 1.0, 9.0);
+        let projection = directx::perspective(FRAC_PI_2, 1.0, 1.0, 9.0);
         Frustum::from_view_projection(&projection).unwrap()
     }
 
     fn orthographic() -> Frustum {
-        let projection = Mat4::orthographic_rh(-2.0, 2.0, -2.0, 2.0, 1.0, 9.0);
-        let view = Mat4::look_to_rh(CAMERA, Vec3::X, Vec3::Y);
+        let projection = directx::orthographic(-2.0, 2.0, -2.0, 2.0, 1.0, 9.0);
+        let view = look_to_mat4(CAMERA, Vec3::X, Vec3::Y);
         Frustum::from_view_projection(&(projection * view)).unwrap()
     }
 
@@ -202,7 +205,7 @@ mod tests {
         assert!(!frustum.contains_point(Vec3::new(0.0, 0.0, -0.25)));
         assert!(!frustum.contains_point(Vec3::Z));
         assert!(
-            Frustum::from_infinite_reversed_view_projection(&Mat4::perspective_rh(
+            Frustum::from_infinite_reversed_view_projection(&directx::perspective(
                 FRAC_PI_2, 1.0, 1.0, 9.0
             ))
             .is_none()
@@ -283,7 +286,7 @@ mod tests {
         for _ in 0..cases {
             let eye = vector(-8.0, 8.0);
             let direction = vector(-1.0, 1.0).normalize();
-            let vp = projection * Mat4::look_to_rh(eye, direction, Vec3::Y);
+            let vp = projection * look_to_mat4(eye, direction, Vec3::Y);
             let frustum = Frustum::from_infinite_reversed_view_projection(&vp).unwrap();
             let center = vector(-50.0, 50.0);
             let extents = vector(0.0, 9.0);

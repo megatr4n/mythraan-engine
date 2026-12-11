@@ -188,7 +188,10 @@ impl Bvh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::{Mat4, Vec3};
+    use glam::{
+        Mat4, Vec3,
+        camera::rh::{proj::directx, view::look_to_mat4},
+    };
 
     #[test]
     fn raycast_preserves_corner_contacts_and_extreme_distances() {
@@ -380,11 +383,11 @@ mod tests {
             assert_eq!(actual_boxes, expected_boxes, "AABB case {case}");
 
             let camera = samples.vector(-6.0, 6.0);
-            let view = Mat4::look_to_rh(camera, Vec3::NEG_Z, Vec3::Y);
+            let view = look_to_mat4(camera, Vec3::NEG_Z, Vec3::Y);
             let projection = if case % 2 == 0 {
-                Mat4::perspective_rh(std::f32::consts::FRAC_PI_3, 1.3, 0.5, 18.0)
+                directx::perspective(std::f32::consts::FRAC_PI_3, 1.3, 0.5, 18.0)
             } else {
-                Mat4::orthographic_rh(-3.0, 4.0, -4.0, 3.0, 0.5, 18.0)
+                directx::orthographic(-3.0, 4.0, -4.0, 3.0, 0.5, 18.0)
             };
             let frustum = Frustum::from_view_projection(&(projection * view)).unwrap();
             let mut expected_visible: Vec<_> = items

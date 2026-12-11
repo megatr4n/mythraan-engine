@@ -1,5 +1,8 @@
 use super::*;
-use glam::{Mat4, Vec3};
+use glam::{
+    Vec3,
+    camera::rh::{proj::directx::perspective, view::look_to_mat4},
+};
 
 use crate::frustum::Frustum;
 use crate::ray::Ray;
@@ -240,8 +243,8 @@ fn keeps_all_queries_equal_to_brute_force_after_seeded_edits() {
         actual.sort_unstable();
         assert_eq!(actual, expected, "AABB case {step}");
 
-        let view = Mat4::look_to_rh(samples.vector(-10.0, 10.0), Vec3::NEG_Z, Vec3::Y);
-        let projection = Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 1.0, 1.0, 40.0);
+        let view = look_to_mat4(samples.vector(-10.0, 10.0), Vec3::NEG_Z, Vec3::Y);
+        let projection = perspective(std::f32::consts::FRAC_PI_2, 1.0, 1.0, 40.0);
         let frustum = Frustum::from_view_projection(&(projection * view)).unwrap();
         let mut expected: Vec<_> = model
             .iter()

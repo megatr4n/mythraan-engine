@@ -2,7 +2,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use glam::{Mat4, Quat, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3, camera::rh::proj::directx::perspective_infinite_reverse};
 
 const PITCH_LIMIT: f32 = 89.0_f32.to_radians();
 const MAX_STEP_SECONDS: f32 = 0.1;
@@ -20,7 +20,7 @@ pub fn reversed_perspective(fov_y: f32, aspect: f32, near: f32) -> Option<Mat4> 
     {
         return None;
     }
-    let projection = Mat4::perspective_infinite_reverse_rh(fov_y, aspect, near);
+    let projection = perspective_infinite_reverse(fov_y, aspect, near);
     projection.is_finite().then_some(projection)
 }
 

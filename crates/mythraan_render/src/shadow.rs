@@ -3,7 +3,10 @@
 use mythraan_math::{
     aabb::Aabb,
     camera::Camera,
-    glam::{DMat4, DVec2, DVec3, Mat4},
+    glam::{
+        DMat4, DVec2, DVec3, Mat4,
+        dcamera::rh::{proj::directx::orthographic, view::look_to_mat4},
+    },
 };
 
 /// Receiver start, end and map size for the near and far Studio cascades.
@@ -61,7 +64,7 @@ impl ShadowFit {
         } else {
             DVec3::X
         };
-        let basis = DMat4::look_to_rh(DVec3::ZERO, -light, up);
+        let basis = look_to_mat4(DVec3::ZERO, -light, up);
         let tan = 1.0 / 3.0_f64.sqrt();
         let middle = (distance + near) * 0.5;
         let radius =
@@ -126,7 +129,7 @@ impl ShadowFit {
     /// Maps world points to light clip space with near depth zero and far depth one.
     pub fn matrix(&self) -> Mat4 {
         let h = self.half_width;
-        (DMat4::orthographic_rh(
+        (orthographic(
             self.center.x - h,
             self.center.x + h,
             self.center.y - h,
