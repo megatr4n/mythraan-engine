@@ -166,3 +166,39 @@ fn fixed_platform_contact_replays_across_frame_schedules() {
     assert!((endpoints[0].translation.y - 1.6).abs() < 0.01);
     assert!((run(60, false).translation.y - 0.5).abs() < 0.01);
 }
+
+#[test]
+fn lift_and_rider_match_across_frame_schedules() {
+    let platform = Transform {
+        translation: Vec3::Y,
+        scale: Vec3::new(2.6, 0.2, 2.0),
+        ..Transform::IDENTITY
+    };
+    let cube = Transform {
+        translation: Vec3::Y * 2.7,
+        ..Transform::IDENTITY
+    };
+    let endpoints = [30, 60, 144].map(|rate: u64| {
+        let mut app = App::new();
+        let preview = FallingBoxes::with_lift(
+            &[(cube, BoxMotion::Dynamic), (platform, BoxMotion::Static)],
+            1,
+        )
+        .unwrap();
+        app.insert_resource(preview).add_plugin(PhysicsPlugin);
+        let mut elapsed = 0;
+        for frame in 1..=5 * rate {
+            let next = frame * 1_000_000_000 / rate;
+            app.update(Duration::from_nanos(next - elapsed)).unwrap();
+            elapsed = next;
+        }
+        let resources = app.world().resources();
+        assert_eq!(resources.get::<Time>().unwrap().fixed_ticks(), 300);
+        let preview = resources.get::<FallingBoxes>().unwrap();
+        [0, 1].map(|index| preview.pose(index, 1.0).unwrap())
+    });
+    assert_eq!(endpoints, [endpoints[0]; 3]);
+    let [rider, lift] = endpoints[0];
+    assert_eq!(lift.translation.y, 2.0);
+    assert!((rider.translation.y - 2.6).abs() < 0.01);
+}

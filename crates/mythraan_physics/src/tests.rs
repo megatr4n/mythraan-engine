@@ -93,3 +93,23 @@ fn rejects_invalid_or_initially_penetrating_cubes() {
         .is_ok()
     );
 }
+#[test]
+fn lift_offset_is_bounded_and_eases_at_both_ends() {
+    use crate::lift_offset;
+
+    assert_eq!(lift_offset(0), 0.0);
+    assert_eq!(lift_offset(120), 0.0);
+    assert_eq!(lift_offset(180), 0.5);
+    assert_eq!(lift_offset(240), 1.0);
+    assert_eq!(lift_offset(u16::MAX), 1.0);
+
+    let slow_start = lift_offset(121);
+    let middle = lift_offset(180) - lift_offset(179);
+    let slow_end = 1.0 - lift_offset(239);
+    assert!(slow_start > 0.0 && slow_start < middle);
+    assert!(slow_end > 0.0 && slow_end < middle);
+    for tick in 1..=240 {
+        let displacement = lift_offset(tick) - lift_offset(tick - 1);
+        assert!((0.0..=0.013).contains(&displacement));
+    }
+}
