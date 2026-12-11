@@ -460,3 +460,62 @@ fn repeated_manual_steps_match_continuous_solver_poses_through_contact() {
         );
     }
 }
+
+#[test]
+fn rebound_preview_replays_and_stop_restores_the_authored_v2_scene() {
+    use crate::StudioPreviewControl::{Pause, Step};
+    use mythraan_scene::ScenePhysicsRole;
+
+    let (mut world, platform, cube, authored) = platform_fixture();
+    world.insert(platform, ScenePhysicsRole::Static).unwrap();
+    world.insert(cube, ScenePhysicsRole::Dynamic).unwrap();
+    let mut props = StudioProps::new(&mut world).unwrap();
+    let mut outliner = studio_outliner(&world);
+    let mut snapshot = |world: &mut World| {
+        let StudioSceneResponse::Snapshot(document) = props
+            .document_request(world, &mut outliner, StudioSceneRequest::Snapshot)
+            .unwrap()
+        else {
+            panic!("expected a physics scene snapshot")
+        };
+        assert_eq!(document.format_version(), 2);
+        document.to_ron().unwrap()
+    };
+    let before = snapshot(&mut world);
+    let roles = [(cube, BoxMotion::Dynamic), (platform, BoxMotion::Static)];
+    let mut preview = Simulation::default();
+    let bounce = Restitution::new(0.6).unwrap();
+    let mut previous = None;
+    for steps in [0, 26, 26] {
+        preview
+            .start_preview(&world, roles, None, false, |_| bounce)
+            .unwrap();
+        for _ in 0..19 {
+            preview.advance(&mut world, Time::FIXED_STEP).unwrap();
+        }
+        preview.control(&mut world, Pause, Duration::ZERO).unwrap();
+        let trajectory: Vec<_> = (0..steps)
+            .map(|_| {
+                preview.control(&mut world, Step, Duration::ZERO).unwrap();
+                *world.get::<Transform>(cube).unwrap()
+            })
+            .collect();
+        if steps > 0 {
+            let last = trajectory.last().unwrap();
+            let radius = (last.rotation.conjugate() * Vec3::Y)
+                .abs()
+                .dot(last.scale * 0.5);
+            assert!(last.translation.y - radius > 1.25);
+            assert_eq!(
+                previous.get_or_insert_with(|| trajectory.clone()),
+                &trajectory
+            );
+        }
+        preview.stop(&mut world);
+        assert_eq!(snapshot(&mut world), before);
+        assert_eq!(
+            [platform, cube].map(|entity| *world.get::<Transform>(entity).unwrap()),
+            authored
+        );
+    }
+}
