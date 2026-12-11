@@ -6,8 +6,8 @@ use rapier3d::prelude::{ColliderMassProps, Cuboid};
 use thiserror::Error;
 
 use crate::{
-    BoxStartError, DropSimulation, FallError, FallingBox, Friction, PreviewMass, Restitution,
-    box_drop::validate_geometry,
+    BoxStartError, DropSimulation, FallError, FallingBox, Friction, PreviewBody, PreviewMass,
+    PreviewShape, Restitution, box_drop::validate_geometry,
 };
 
 #[cfg(test)]
@@ -143,9 +143,14 @@ impl FallingBoxes {
     ///
     /// Returns a [BoxGroupError] for an empty group, invalid pose, or initial overlap.
     pub fn new(transforms: &[Transform]) -> Result<Self, BoxGroupError> {
-        let inputs = transforms
-            .iter()
-            .map(|&pose| (pose, BoxMotion::Dynamic, PreviewBodySettings::default()));
+        let inputs = transforms.iter().map(|&pose| {
+            (
+                pose,
+                BoxMotion::Dynamic,
+                PreviewBodySettings::default(),
+                PreviewShape::Cuboid,
+            )
+        });
         validate_group(inputs.clone())?;
         Ok(Self(DropSimulation::with_platform(inputs, None)))
     }
@@ -257,13 +262,35 @@ impl FallingBoxes {
         Self::preview(bodies.iter().copied(), lift_index)
     }
 
+    /// Starts a preview with explicit collider shapes in input order.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid geometry, initial penetration, an invalid lift, or a group with no Dynamic body.
+    pub fn with_shapes(
+        bodies: &[PreviewBody],
+        lift_index: Option<usize>,
+    ) -> Result<Self, BoxPreviewError> {
+        Self::preview_shapes(bodies.iter().copied(), lift_index)
+    }
+
     fn preview(
         bodies: impl Iterator<Item = (Transform, BoxMotion, PreviewBodySettings)> + Clone,
         lift_index: Option<usize>,
     ) -> Result<Self, BoxPreviewError> {
+        Self::preview_shapes(
+            bodies.map(|(pose, motion, settings)| (pose, motion, settings, PreviewShape::Cuboid)),
+            lift_index,
+        )
+    }
+
+    fn preview_shapes(
+        bodies: impl Iterator<Item = PreviewBody> + Clone,
+        lift_index: Option<usize>,
+    ) -> Result<Self, BoxPreviewError> {
         if !bodies
             .clone()
-            .any(|(_, motion, _)| motion == BoxMotion::Dynamic)
+            .any(|(_, motion, _, _)| motion == BoxMotion::Dynamic)
         {
             return Err(BoxPreviewError::NoDynamicBody);
         }
@@ -273,7 +300,9 @@ impl FallingBoxes {
                 index,
                 source: BoxStartError::InvalidPose,
             };
-            let Some((transform, BoxMotion::Static, _)) = bodies.clone().nth(index) else {
+            let Some((transform, BoxMotion::Static, _, PreviewShape::Cuboid)) =
+                bodies.clone().nth(index)
+            else {
                 return Err(invalid.into());
             };
             let end = Transform {
@@ -302,32 +331,37 @@ impl FallingBoxes {
     }
 }
 
-fn validate_group(
-    inputs: impl Iterator<Item = (Transform, BoxMotion, PreviewBodySettings)>,
-) -> Result<(), BoxGroupError> {
-    let boxes: Vec<_> = inputs
+fn validate_group(inputs: impl Iterator<Item = PreviewBody>) -> Result<(), BoxGroupError> {
+    let bodies: Vec<_> = inputs
         .enumerate()
-        .map(|(index, (transform, motion, settings))| {
-            motion
-                .validate(transform)
+        .map(|(index, (transform, motion, settings, shape))| {
+            shape
+                .validate(transform, motion)
                 .map_err(|source| BoxGroupError::InvalidBox { index, source })?;
             if motion == BoxMotion::Dynamic
                 && let Some(mass) = settings.mass
-                && !valid_explicit_mass(transform.scale * 0.5, mass)
+                && (shape != PreviewShape::Cuboid
+                    || !valid_explicit_mass(transform.scale * 0.5, mass))
             {
                 return Err(BoxGroupError::InvalidBox {
                     index,
                     source: BoxStartError::InvalidPose,
                 });
             }
-            Ok((OrientedBox::new(transform), motion))
+            let bounds = match shape {
+                PreviewShape::Cuboid => Bounds::Cuboid(OrientedBox::new(transform)),
+                PreviewShape::Sphere(radius) => {
+                    Bounds::Sphere(transform.translation.as_dvec3(), f64::from(radius))
+                }
+            };
+            Ok((bounds, motion))
         })
         .collect::<Result<_, _>>()?;
-    if boxes.is_empty() {
+    if bodies.is_empty() {
         return Err(BoxGroupError::Empty);
     }
-    for (second, (right, right_motion)) in boxes.iter().enumerate() {
-        for (first, (left, left_motion)) in boxes.iter().take(second).enumerate() {
+    for (second, (right, right_motion)) in bodies.iter().enumerate() {
+        for (first, (left, left_motion)) in bodies.iter().take(second).enumerate() {
             if (*left_motion == BoxMotion::Dynamic || *right_motion == BoxMotion::Dynamic)
                 && left.penetrates(right)
             {
@@ -352,6 +386,31 @@ fn valid_explicit_mass(half: Vec3, mass: PreviewMass) -> bool {
             .to_array()
             .into_iter()
             .all(f32::is_normal)
+}
+
+enum Bounds {
+    Cuboid(OrientedBox),
+    Sphere(DVec3, f64),
+}
+
+impl Bounds {
+    fn penetrates(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Cuboid(left), Self::Cuboid(right)) => left.penetrates(right),
+            (Self::Sphere(center, radius), Self::Cuboid(boxed))
+            | (Self::Cuboid(boxed), Self::Sphere(center, radius)) => {
+                let offset = *center - boxed.center;
+                let local = DVec3::from_array(boxed.axes.map(|axis| offset.dot(axis)));
+                let distance = (local.abs() - boxed.half).max(DVec3::ZERO).length();
+                let slack = 4.0 * f64::from(f32::EPSILON) * radius.max(boxed.half.max_element());
+                distance < radius - slack
+            }
+            (Self::Sphere(left, left_radius), Self::Sphere(right, right_radius)) => {
+                let slack = 4.0 * f64::from(f32::EPSILON) * left_radius.max(*right_radius);
+                left.distance(*right) < left_radius + right_radius - slack
+            }
+        }
+    }
 }
 
 struct OrientedBox {

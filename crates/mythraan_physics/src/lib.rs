@@ -15,6 +15,7 @@ mod fixed;
 mod friction;
 mod group_drop;
 mod mass;
+mod preview_shape;
 mod restitution;
 
 #[cfg(test)]
@@ -31,6 +32,7 @@ pub use group_drop::{
     PreviewSurface,
 };
 pub use mass::PreviewMass;
+pub use preview_shape::{PreviewBody, PreviewShape};
 pub use restitution::Restitution;
 
 #[cfg(test)]
@@ -128,13 +130,14 @@ impl DropSimulation {
                 transform,
                 BoxMotion::Dynamic,
                 PreviewBodySettings::default(),
+                PreviewShape::Cuboid,
             )],
             None,
         )
     }
 
     fn with_platform(
-        inputs: impl IntoIterator<Item = (Transform, BoxMotion, PreviewBodySettings)>,
+        inputs: impl IntoIterator<Item = PreviewBody>,
         lift_index: Option<usize>,
     ) -> Self {
         let mut world = PhysicsWorld {
@@ -154,16 +157,21 @@ impl DropSimulation {
         let bodies = inputs
             .into_iter()
             .enumerate()
-            .map(|(index, (transform, motion, settings))| {
-                let shape = PreviewCuboid::from_valid_transform(transform);
-                let half = shape.half_extents;
-                let pose = Pose::from_parts(shape.center, shape.rotation);
+            .map(|(index, (transform, motion, settings, shape))| {
+                let pose = Pose::from_parts(transform.translation, transform.rotation);
                 let settings = if motion == BoxMotion::Dynamic {
                     settings
                 } else {
                     PreviewBodySettings::default()
                 };
-                let mut collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
+                let builder = match shape {
+                    PreviewShape::Cuboid => {
+                        let half = transform.scale * 0.5;
+                        ColliderBuilder::cuboid(half.x, half.y, half.z)
+                    }
+                    PreviewShape::Sphere(radius) => ColliderBuilder::ball(radius),
+                };
+                let mut collider = builder
                     .friction(settings.surface.friction.get())
                     .restitution(settings.surface.restitution.get())
                     .restitution_combine_rule(CoefficientCombineRule::Max);
