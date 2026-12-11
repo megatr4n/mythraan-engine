@@ -144,6 +144,28 @@ mod tests {
     use mythraan_math::glam::Vec3;
 
     #[test]
+    fn shadow_projection_maps_padded_light_bounds_to_forward_depth() {
+        let eye = Vec3::new(2.0, 4.0, 7.0);
+        let camera = Camera::looking_at(eye, Vec3::ZERO, 1.0).unwrap();
+        let light = DVec3::new(-3.0, 5.0, 4.0).normalize();
+        let fit = ShadowFit::new(camera, 1.5, 20.0, light, 2048).unwrap();
+        let world_from_light = fit.basis.inverse();
+        let clip_from_world = fit.matrix();
+        for (sign, depth, expected_depth) in [
+            (-1.0, fit.depth_max + fit.texel, 0.0),
+            (1.0, fit.depth_min - fit.texel, 1.0),
+        ] {
+            let corner = (fit.center + DVec2::splat(sign * fit.half_width)).extend(depth);
+            let world = world_from_light.transform_point3(corner).as_vec3();
+            let ndc = clip_from_world.project_point3(world);
+            assert!(ndc.abs_diff_eq(Vec3::new(sign as f32, sign as f32, expected_depth), 1e-6));
+        }
+        let origin = clip_from_world.project_point3(Vec3::ZERO);
+        let toward_light = clip_from_world.project_point3(light.as_vec3());
+        assert!(toward_light.z < origin.z);
+    }
+
+    #[test]
     fn cascade_fits_cover_the_overlap_and_snap_in_world_space() {
         let light = DVec3::new(-3., 5., 4.).normalize();
         for z in [0.0, 65_536.0, 4_194_304.0] {
