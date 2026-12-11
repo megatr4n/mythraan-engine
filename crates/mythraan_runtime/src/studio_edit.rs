@@ -8,7 +8,7 @@ use mythraan_scene::{
     LocalTransformRecord, ScenePhysicsMass, ScenePhysicsRole, ScenePhysicsSurface,
 };
 
-use crate::StudioTarget;
+use crate::{StudioSphere, StudioTarget};
 
 /// Label of a prop in the example studio.
 pub(crate) struct StudioName(pub(crate) String);
@@ -73,6 +73,7 @@ struct PropState {
     role: Option<ScenePhysicsRole>,
     surface: Option<ScenePhysicsSurface>,
     mass: Option<ScenePhysicsMass>,
+    sphere: bool,
     geometry: PropGeometry,
 }
 
@@ -167,6 +168,7 @@ impl PropState {
             role: world.get::<ScenePhysicsRole>(entity).copied(),
             surface: world.get::<ScenePhysicsSurface>(entity).copied(),
             mass: world.get::<ScenePhysicsMass>(entity).copied(),
+            sphere: world.get::<StudioSphere>(entity).is_some(),
             geometry,
         })
     }
@@ -176,6 +178,7 @@ impl PropState {
             && world.get::<ScenePhysicsRole>(entity).copied() == self.role
             && world.get::<ScenePhysicsSurface>(entity).copied() == self.surface
             && world.get::<ScenePhysicsMass>(entity).copied() == self.mass
+            && world.get::<StudioSphere>(entity).is_some() == self.sphere
             && world.get::<StudioName>(entity).map(|name| name.0.as_str())
                 == Some(self.name.as_str())
             && world.parent(entity).is_none()
@@ -239,6 +242,9 @@ impl PropState {
             commands.insert(&prop, id);
         }
         commands.insert(&prop, self.transform);
+        if self.sphere {
+            commands.insert(&prop, StudioSphere);
+        }
         if let Some(role) = self.role {
             commands.insert(&prop, role);
         }
@@ -320,6 +326,7 @@ pub(crate) fn spawn_textured_model(
         role: None,
         surface: None,
         mass: None,
+        sphere: false,
         geometry: PropGeometry::Model(asset),
     }
     .spawn(world)
@@ -344,6 +351,7 @@ pub(crate) fn spawn_imported_prop(
         role: None,
         surface: None,
         mass: None,
+        sphere: false,
         geometry: PropGeometry::Single(mesh, material, Some(imported)),
     }
     .spawn(world)
@@ -486,6 +494,20 @@ mod tests {
         assert_eq!(world.get::<ScenePhysicsSurface>(restored), Some(&surface));
         assert!(deletion.remove(&mut world));
         assert!(world.is_alive(unrelated));
+    }
+
+    #[test]
+    fn undo_delete_keeps_the_sphere_shape_on_its_restored_entity() {
+        let (mut world, entity, _) = fixture();
+        identify_scene(&mut world);
+        world.insert(entity, StudioSphere).unwrap();
+        let mut deletion = StudioPropSnapshot::capture(&world, entity).unwrap();
+        assert!(deletion.remove(&mut world));
+        let replacement = world.spawn().unwrap();
+        assert_eq!(replacement.index(), entity.index());
+        let restored = deletion.restore(&mut world).unwrap();
+        assert!(world.get::<StudioSphere>(restored).is_some());
+        assert!(world.get::<StudioSphere>(replacement).is_none());
     }
 
     #[test]
@@ -665,6 +687,7 @@ mod tests {
             role: None,
             surface: None,
             mass: None,
+            sphere: false,
             geometry: PropGeometry::Model(model.clone()),
         };
         let a = make(18).spawn(&mut world).unwrap();

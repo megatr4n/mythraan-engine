@@ -81,7 +81,7 @@ impl StudioProps {
     pub(super) fn new(world: &mut World) -> Result<Self, Box<dyn Error>> {
         let (mesh, material) = world
             .query::<(&MeshRef, &MaterialRef)>()
-            .next()
+            .find(|(entity, _)| world.get::<crate::StudioSphere>(*entity).is_none())
             .map(|(_, (mesh, material))| (mesh.clone(), material.clone()))
             .ok_or_else(|| io::Error::other("missing studio prop template"))?;
         let mut entities: Vec<_> = world
