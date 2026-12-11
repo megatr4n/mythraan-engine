@@ -130,7 +130,7 @@ fn physics_roles_survive_snapshot_and_replacement_by_local_object_id() {
 #[test]
 fn sphere_demo_scene_rejects_snapshots_without_affecting_standard_studio() {
     let (mut world, _, _) = Mode::SphereDemo.setup().unwrap();
-    let mut props = StudioProps::new(&mut world).unwrap();
+    let props = StudioProps::new(&mut world).unwrap();
     let rows = studio_outliner(&world);
     assert_eq!(
         rows.iter()

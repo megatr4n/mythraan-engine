@@ -100,3 +100,36 @@ fn ball_mesh() -> Mesh {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sphere_display_mesh_uses_the_collider_radius_and_outward_triangles() {
+        let mesh = ball_mesh();
+        let positions: Vec<_> = mesh
+            .vertices
+            .as_chunks::<32>()
+            .0
+            .iter()
+            .map(|vertex| {
+                let floats = vertex.as_chunks::<4>().0;
+                Vec3::from_array(std::array::from_fn(|axis| f32::from_le_bytes(floats[axis])))
+            })
+            .collect();
+        assert!(positions.iter().all(|vertex| {
+            (vertex.length() - StudioSphere::RADIUS).abs() < 1.0e-6
+                && vertex.cmpge(mesh.bounds.min).all()
+                && vertex.cmple(mesh.bounds.max).all()
+        }));
+        for indices in mesh.indices.as_chunks::<6>().0 {
+            let [a, b, c] = std::array::from_fn(|corner| {
+                let index = indices.as_chunks::<2>().0[corner];
+                positions[usize::from(u16::from_le_bytes(index))]
+            });
+            assert!((b - a).cross(c - a).dot(a + b + c) > 0.0);
+        }
+        assert!(!mesh.indices.is_empty());
+    }
+}
