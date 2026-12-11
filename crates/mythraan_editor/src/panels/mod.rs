@@ -940,6 +940,110 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restitution_field_rejects_invalid_text_and_locks_during_preview() {
+        use mythraan_runtime::{
+            STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, studio_world_from_document,
+        };
+        use mythraan_scene::{SceneDocument, SceneObject};
+
+        let document = SceneDocument::new(
+            2,
+            vec![SceneObject {
+                id: 1,
+                name: "Cube".into(),
+                transform: Transform::IDENTITY.into(),
+                mesh: STUDIO_CUBE_MESH_ID,
+                material: STUDIO_NEUTRAL_MATERIAL_ID,
+            }],
+        )
+        .unwrap();
+        let (mut world, _) = studio_world_from_document(&document).unwrap();
+        let rows = studio_outliner(&world);
+        let cube = rows[0].0;
+        let mut editor = EditorPanels::new().unwrap();
+        editor.select(cube);
+
+        let draw = |editor: &mut EditorPanels, world: &mut World, events| {
+            editor
+                .show(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    world,
+                    &rows,
+                    None,
+                    None,
+                )
+                .output
+        };
+        let enter = |editor: &mut EditorPanels, world: &mut World, shown: &str, typed: &str| {
+            let output = draw(editor, world, vec![]);
+            let label = find_text(&output.shapes, |text, _| text == "Restitution");
+            let value = label.and_then(|label| {
+                find_text(&output.shapes, |text, point| {
+                    text == shown && (point.y - label.y).abs() < 8.0
+                })
+            });
+            output.drop_without_applying_deltas();
+            let button = value.expect("Restitution value on the Inspector row");
+            for pressed in [true, false] {
+                draw(
+                    editor,
+                    world,
+                    vec![
+                        egui::Event::PointerMoved(button),
+                        egui::Event::PointerButton {
+                            pos: button,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                )
+                .drop_without_applying_deltas();
+            }
+            draw(editor, world, vec![egui::Event::Text(typed.into())])
+                .drop_without_applying_deltas();
+            draw(
+                editor,
+                world,
+                vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            )
+            .drop_without_applying_deltas();
+        };
+        enter(&mut editor, &mut world, "0.00", "0.6");
+        assert_eq!(editor.restitution_for(&world, cube).get(), 0.6);
+        enter(&mut editor, &mut world, "0.60", "1.25");
+        assert_eq!(editor.restitution_for(&world, cube).get(), 0.6);
+
+        editor.simulating = true;
+        editor.paused = true;
+        enter(&mut editor, &mut world, "0.60", "0.2");
+        assert_eq!(editor.restitution_for(&world, cube).get(), 0.6);
+        editor.simulating = false;
+        editor.paused = false;
+        assert_eq!(editor.restitution_for(&world, cube).get(), 0.6);
+        assert!(!editor.history.is_dirty());
+        assert!(!editor.history.can_undo());
+
+        world.insert(cube, SimulationRole::Static).unwrap();
+        let output = draw(&mut editor, &mut world, vec![]);
+        let label = find_text(&output.shapes, |text, _| text == "Restitution");
+        output.drop_without_applying_deltas();
+        assert!(label.is_none());
+        editor.scene_replaced();
+        assert_eq!(editor.restitution_for(&world, cube), Restitution::default());
+    }
+
+    #[test]
     fn restored_physics_roles_drive_the_outliner_and_start_without_reassignment() {
         use mythraan_math::glam::Vec3;
         use mythraan_runtime::{
