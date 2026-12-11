@@ -70,6 +70,9 @@ pub enum StudioSceneError {
         /// The invalid assignment.
         role: ScenePhysicsRole,
     },
+    /// An imported placement has coefficients reserved for built-in props.
+    #[error("scene object {0} uses physics surface settings reserved for built-in props")]
+    ImportedPhysicsSurface(u64),
     /// A live prop does not have all of its authored components.
     #[error("studio object {id} is missing {component}")]
     MissingComponent {
@@ -147,6 +150,10 @@ pub(crate) fn build_studio_world_with_models(
     let mut world = World::new();
     for (order, object) in document.objects().iter().enumerate() {
         let role = document.physics_roles().get(&object.id).copied();
+        let surface = document.physics_surfaces().get(&object.id).copied();
+        if surface.is_some() && object.mesh != STUDIO_CUBE_MESH_ID {
+            return Err(StudioSceneError::ImportedPhysicsSurface(object.id));
+        }
         if let Some(role) = role
             && role != ScenePhysicsRole::Static
             && object.mesh != STUDIO_CUBE_MESH_ID
@@ -211,6 +218,9 @@ pub(crate) fn build_studio_world_with_models(
         };
         if let Some(role) = role {
             world.insert(entity, role)?;
+        }
+        if let Some(surface) = surface {
+            world.insert(entity, surface)?;
         }
     }
     world.propagate_transforms()?;

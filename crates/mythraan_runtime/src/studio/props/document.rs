@@ -12,7 +12,7 @@ use mythraan_core::{asset_id::AssetId, vfs::DirVfs};
 use mythraan_ecs::{Entity, World};
 use mythraan_math::{aabb::Aabb, transform::Transform};
 use mythraan_render::scene::{MaterialRef, MeshRef, PbrModelPart, SceneResources};
-use mythraan_scene::{SceneDocument, SceneObject, ScenePhysicsRole};
+use mythraan_scene::{SceneDocument, SceneObject, ScenePhysicsRole, ScenePhysicsSurface};
 
 use crate::{
     STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioSceneError, StudioSceneRequest,
@@ -163,6 +163,7 @@ impl StudioProps {
         let ordered = ordered_props(world);
         let mut objects = Vec::with_capacity(ordered.len());
         let mut roles = Vec::new();
+        let mut surfaces = Vec::new();
         for (entity, StudioId { local: id, .. }) in ordered {
             if world.parent(entity).is_some() || world.children(entity).is_some() {
                 return Err(StudioSceneError::Hierarchy(id));
@@ -206,8 +207,13 @@ impl StudioProps {
             if let Some(&role) = world.get::<ScenePhysicsRole>(entity) {
                 roles.push((id, role));
             }
+            if let Some(&surface) = world.get::<ScenePhysicsSurface>(entity) {
+                surfaces.push((id, surface));
+            }
         }
-        Ok(SceneDocument::new(self.next_id, objects)?.with_physics_roles(roles)?)
+        Ok(SceneDocument::new(self.next_id, objects)?
+            .with_physics_roles(roles)?
+            .with_physics_surfaces(surfaces)?)
     }
 }
 

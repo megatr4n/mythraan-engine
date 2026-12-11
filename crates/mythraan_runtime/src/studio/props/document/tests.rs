@@ -128,6 +128,57 @@ fn physics_roles_survive_snapshot_and_replacement_by_local_object_id() {
 }
 
 #[test]
+fn physics_surfaces_follow_local_ids_and_reject_imported_placements() {
+    use mythraan_scene::ScenePhysicsSurface;
+
+    let (mut world, _, mut props, mut outliner) = studio();
+    let original_targets = outliner.clone();
+    let low = ScenePhysicsSurface::new(0.0, 0.6).unwrap();
+    let high = ScenePhysicsSurface::new(0.8, 0.0).unwrap();
+    let document = SceneDocument::new(71, objects())
+        .unwrap()
+        .with_physics_roles([(4, ScenePhysicsRole::Static)])
+        .unwrap()
+        .with_physics_surfaces([(4, high), (19, low)])
+        .unwrap();
+    let original = document.to_ron().unwrap();
+    props
+        .document_request(
+            &mut world,
+            &mut outliner,
+            StudioSceneRequest::Replace(document),
+        )
+        .unwrap();
+    for ((entity, _), (local, surface)) in outliner.iter().zip([(19, low), (4, high)]) {
+        assert_eq!(world.get::<StudioId>(*entity).unwrap().local, local);
+        assert_eq!(world.get::<ScenePhysicsSurface>(*entity), Some(&surface));
+    }
+    assert_ne!(outliner, original_targets);
+    assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), original);
+
+    let active = outliner.clone();
+    let mut invalid = objects();
+    invalid[1].mesh = AssetId::from_bytes([0xce; 16]);
+    let candidate = SceneDocument::new(71, invalid)
+        .unwrap()
+        .with_physics_surfaces([(4, high)])
+        .unwrap();
+    let error = props
+        .document_request(
+            &mut world,
+            &mut outliner,
+            StudioSceneRequest::Replace(candidate),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "scene object 4 uses physics surface settings reserved for built-in props"
+    );
+    assert_eq!(outliner, active);
+    assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), original);
+}
+
+#[test]
 fn scene_bridge_rejects_unknown_assets_without_replacing_any_live_state() {
     let (mut world, _, mut props, mut outliner) = studio();
     let before = props.snapshot(&world).unwrap().to_ron().unwrap();
