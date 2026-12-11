@@ -143,9 +143,9 @@ fn reports_unsupported_versions_even_when_the_scene_body_changes() {
     let old = b"(format_version: 0, next_local_id: 1, objects: [])";
     let future = br#"(
         nodes: [(stable_key: "future", props: [Position(5.0, 8.0, 11.0)])],
-        format_version: 3,
+        format_version: 4,
     )"#;
-    for (bytes, expected) in [(old.as_slice(), 0), (future.as_slice(), 3)] {
+    for (bytes, expected) in [(old.as_slice(), 0), (future.as_slice(), 4)] {
         assert!(
             matches!(SceneDocument::from_ron(bytes), Err(SceneCodecError::Invalid(SceneValidationError::UnsupportedVersion(version))) if version == expected)
         );
@@ -174,6 +174,18 @@ fn reports_parse_errors_for_missing_version_unknown_fields_and_damaged_ron() {
 fn with_role_table(rows: &str) -> String {
     let fields = format!("format_version: 2, physics_roles: [{rows}],");
     STUDIO_V1.replacen("format_version: 1,", &fields, 1)
+}
+
+#[test]
+fn canonical_v2_scene_bytes_stay_stable() {
+    let fixture = STUDIO_V1
+        .replace("format_version: 1,", "format_version: 2,")
+        .strip_suffix(")\n")
+        .unwrap()
+        .to_owned()
+        + "    physics_roles: [\n        (3, Dynamic),\n        (12, Lift),\n    ],\n)\n";
+    let decoded = SceneDocument::from_ron(fixture.as_bytes()).unwrap();
+    assert_eq!(decoded.to_ron().unwrap(), fixture);
 }
 
 #[test]
