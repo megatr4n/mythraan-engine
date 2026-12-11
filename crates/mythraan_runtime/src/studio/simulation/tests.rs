@@ -161,6 +161,115 @@ fn removing_a_fixed_target_rolls_back_the_dynamic_preview() {
     assert_eq!(world.get::<Transform>(observer), Some(&poses[2]));
 }
 
+fn lift_fixture() -> (World, [Entity; 3], [Transform; 3]) {
+    let (mut world, ids, mut authored) = stacked_cubes();
+    authored[0].translation.y = 1.0;
+    authored[0].scale = Vec3::new(2.6, 0.2, 2.0);
+    *world.get_mut::<Transform>(ids[0]).unwrap() = authored[0];
+    (world, ids, authored)
+}
+
+#[test]
+fn lift_preview_replays_and_restores_both_poses_and_v1() {
+    let (mut world, ids @ [lift, cube, _], authored) = lift_fixture();
+    let mut props = StudioProps::new(&mut world).unwrap();
+    let mut outliner = studio_outliner(&world);
+    let mut snapshot = |world: &mut World| {
+        let StudioSceneResponse::Snapshot(document) = props
+            .document_request(world, &mut outliner, StudioSceneRequest::Snapshot)
+            .unwrap()
+        else {
+            panic!("expected a V1 snapshot");
+        };
+        document.to_ron().unwrap()
+    };
+    let original = snapshot(&mut world);
+    let mut preview = Simulation::default();
+    let mut during_rise = None;
+    let roles = [(cube, BoxMotion::Dynamic), (lift, BoxMotion::Static)];
+    for ticks in [180, 300, 180] {
+        preview.start_lift(&world, roles, lift, false).unwrap();
+        assert_eq!(ids.map(|id| *world.get::<Transform>(id).unwrap()), authored);
+        for _ in 0..ticks {
+            preview.advance(&mut world, Time::FIXED_STEP).unwrap();
+        }
+        let poses = [lift, cube].map(|entity| *world.get::<Transform>(entity).unwrap());
+        if ticks == 180 {
+            assert!((1.45..1.55).contains(&poses[0].translation.y));
+            assert_eq!(*during_rise.get_or_insert(poses), poses);
+        } else {
+            assert_eq!(poses[0].translation.y, 2.0);
+        }
+        assert!((poses[1].translation.y - poses[0].translation.y - 0.6).abs() < 0.01);
+        preview.stop(&mut world);
+        assert!(!preview.active());
+        assert_eq!(ids.map(|id| *world.get::<Transform>(id).unwrap()), authored);
+        assert_eq!(snapshot(&mut world), original);
+    }
+
+    world.get_mut::<Transform>(cube).unwrap().translation.y = 1.4;
+    let overlap = snapshot(&mut world);
+    let error = preview.start_lift(&world, roles, lift, false).unwrap_err();
+    assert!(
+        matches!(&error, SimulationError::Overlap { first, second }
+            if (first == "Base" && second == "Upper") || (first == "Upper" && second == "Base")),
+        "{error}"
+    );
+    assert!(!preview.active());
+    assert_eq!(snapshot(&mut world), overlap);
+}
+
+#[test]
+fn removed_lift_rolls_back_without_restoring_to_reused_slot() {
+    let (mut world, [lift, cube, _], authored) = lift_fixture();
+    let mut preview = Simulation::default();
+    preview
+        .start_lift(
+            &world,
+            [(cube, BoxMotion::Dynamic), (lift, BoxMotion::Static)],
+            lift,
+            false,
+        )
+        .unwrap();
+    for _ in 0..180 {
+        preview.advance(&mut world, Time::FIXED_STEP).unwrap();
+    }
+    assert_ne!(world.get::<Transform>(cube), Some(&authored[1]));
+    assert!(world.despawn(lift));
+    let reused = world.spawn().unwrap();
+    assert_eq!(lift.index(), reused.index());
+    world.insert(reused, Transform::IDENTITY).unwrap();
+    assert!(matches!(
+        preview.advance(&mut world, Time::FIXED_STEP),
+        Err(SimulationError::StaleTarget)
+    ));
+    assert!(!preview.active());
+    assert_eq!(world.get::<Transform>(cube), Some(&authored[1]));
+    assert_eq!(world.get::<Transform>(reused), Some(&Transform::IDENTITY));
+}
+
+#[test]
+fn lift_slot_uses_sorted_targets_and_rejects_the_wrong_role() {
+    let (world, [lift, cube, _], _) = lift_fixture();
+    let mut preview = Simulation::default();
+    let wrong = [(cube, BoxMotion::Dynamic), (lift, BoxMotion::Dynamic)];
+    assert!(matches!(
+        preview.start_lift(&world, wrong, lift, false),
+        Err(SimulationError::InvalidLift(name)) if name == "Base"
+    ));
+    assert!(!preview.active());
+    let group = capture_group(
+        &world,
+        [(cube, BoxMotion::Dynamic), (lift, BoxMotion::Static)],
+    )
+    .unwrap();
+    assert_eq!(lift_slot(&world, &group, lift).unwrap(), 0);
+    assert!(matches!(
+        lift_slot(&world, &group, cube),
+        Err(SimulationError::InvalidLift(_))
+    ));
+}
+
 #[test]
 fn mixed_roles_for_the_same_target_are_rejected() {
     use mythraan_physics::BoxMotion::{Dynamic, Static};

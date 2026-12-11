@@ -24,8 +24,8 @@ use winit::{
 };
 
 use crate::{
-    STUDIO_CUBE_MESH_ID, StudioInput, StudioOptions, StudioOverlay, StudioPreviewAction,
-    StudioSceneRequest, StudioSceneResponse, StudioView,
+    STUDIO_CUBE_MESH_ID, StudioInput, StudioLiftRequest, StudioOptions, StudioOverlay,
+    StudioPreviewAction, StudioSceneRequest, StudioSceneResponse, StudioView,
     studio_edit::sync_model_parts,
     studio_outliner,
     window::timing::{SceneTrace, Timing},
@@ -198,21 +198,31 @@ struct EditorWindow {
     colliders: Vec<Obstacle>,
 }
 
+enum PreviewRequest {
+    Group(StudioPreviewAction),
+    Lift(StudioLiftRequest),
+}
+
 impl EditorWindow {
     fn simulate(
         &mut self,
         world: &mut World,
         overlay: &mut dyn StudioOverlay,
-        request: Option<StudioPreviewAction>,
+        request: Option<PreviewRequest>,
         elapsed: Duration,
     ) {
         let was_active = self.simulation.active();
         let result = match request {
-            Some(StudioPreviewAction::Start(entities)) => {
-                self.simulation
-                    .start(world, entities, self.walking.is_some())
-            }
-            Some(StudioPreviewAction::Stop) => {
+            Some(PreviewRequest::Group(StudioPreviewAction::Start(entities))) => self
+                .simulation
+                .start(world, entities, self.walking.is_some()),
+            Some(PreviewRequest::Lift(lift)) => self.simulation.start_lift(
+                world,
+                lift.participants,
+                lift.platform,
+                self.walking.is_some(),
+            ),
+            Some(PreviewRequest::Group(StudioPreviewAction::Stop)) => {
                 self.simulation.stop(world);
                 Ok(())
             }
@@ -430,8 +440,11 @@ impl Active {
         }
         let outcome = if let (Some(editor), Some(overlay)) = (&mut self.editor, overlay) {
             let size = self.window.inner_size();
-            let simulation = overlay
-                .take_preview_action()
+            let preview = overlay.take_preview_action();
+            let lift = overlay.take_lift_request();
+            let simulation = preview
+                .map(PreviewRequest::Group)
+                .or_else(|| lift.map(PreviewRequest::Lift))
                 .filter(|_| self.benchmark.is_none());
             let allow_edits = !editor.simulation.active() && simulation.is_none();
             if allow_edits && let Some(request) = overlay.take_scene_request() {
@@ -835,7 +848,7 @@ impl ApplicationHandler for App {
                     editor.simulate(
                         &mut active.world,
                         overlay.as_mut(),
-                        Some(StudioPreviewAction::Stop),
+                        Some(PreviewRequest::Group(StudioPreviewAction::Stop)),
                         Duration::ZERO,
                     );
                 }

@@ -146,6 +146,15 @@ pub enum StudioPreviewAction {
     Stop,
 }
 
+/// Starts a simulation with one kinematic lift and at least one dynamic participant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudioLiftRequest {
+    /// The group, including the platform in a `Static` slot.
+    pub participants: Vec<(Entity, StudioBodyMotion)>,
+    /// The static participant to move along the lift trajectory.
+    pub platform: Entity,
+}
+
 /// Draw and input requests produced by the editor.
 pub struct StudioFrame {
     /// Meshes and atlas changes for the whole native window.
@@ -225,6 +234,11 @@ pub trait StudioOverlay {
             ),
             StudioSimulationAction::Stop => StudioPreviewAction::Stop,
         })
+    }
+
+    /// Takes a lift Start request. Use [`Self::take_preview_action`] for Stop.
+    fn take_lift_request(&mut self) -> Option<StudioLiftRequest> {
+        None
     }
 
     /// Reports a transition into or out of the simulation preview.

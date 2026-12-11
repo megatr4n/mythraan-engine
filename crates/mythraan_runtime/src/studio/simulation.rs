@@ -30,6 +30,8 @@ pub(super) enum SimulationError {
     Overlap { first: String, second: String },
     #[error("{0} has conflicting simulation roles.")]
     MixedRoles(String),
+    #[error("{0} must be a static participant to start a lift preview.")]
+    InvalidLift(String),
     #[error(transparent)]
     Group(#[from] BoxPreviewError),
     #[error("The simulated object is no longer in the active scene.")]
@@ -115,10 +117,22 @@ fn capture_group(
     Ok(authored)
 }
 
+fn lift_slot(
+    world: &World,
+    authored: &[AuthoredPose],
+    lift: Entity,
+) -> Result<usize, SimulationError> {
+    authored
+        .iter()
+        .position(|pose| pose.entity == lift && pose.motion == BoxMotion::Static)
+        .ok_or_else(|| SimulationError::InvalidLift(prop_name(world, lift).to_owned()))
+}
+
 struct Session {
     authored: Vec<AuthoredPose>,
     samples: Vec<(usize, Transform)>,
     app: App,
+    lift_index: Option<usize>,
 }
 
 impl Session {
@@ -137,7 +151,7 @@ impl Session {
             if !authored.is_live(world) {
                 return Err(SimulationError::StaleTarget);
             }
-            if authored.motion == BoxMotion::Dynamic {
+            if authored.motion == BoxMotion::Dynamic || self.lift_index == Some(index) {
                 self.samples.push((index, bodies.pose(index, alpha)?));
             }
         }
@@ -165,6 +179,26 @@ impl Simulation {
         entities: impl IntoIterator<Item = (Entity, BoxMotion)>,
         walking: bool,
     ) -> Result<(), SimulationError> {
+        self.start_preview(world, entities, None, walking)
+    }
+
+    pub(super) fn start_lift(
+        &mut self,
+        world: &World,
+        entities: impl IntoIterator<Item = (Entity, BoxMotion)>,
+        lift: Entity,
+        walking: bool,
+    ) -> Result<(), SimulationError> {
+        self.start_preview(world, entities, Some(lift), walking)
+    }
+
+    fn start_preview(
+        &mut self,
+        world: &World,
+        entities: impl IntoIterator<Item = (Entity, BoxMotion)>,
+        lift: Option<Entity>,
+        walking: bool,
+    ) -> Result<(), SimulationError> {
         if walking {
             return Err(SimulationError::Walking);
         }
@@ -172,11 +206,18 @@ impl Simulation {
             return Ok(());
         }
         let authored = capture_group(world, entities)?;
+        let lift_index = lift
+            .map(|entity| lift_slot(world, &authored, entity))
+            .transpose()?;
         let inputs: Vec<_> = authored
             .iter()
             .map(|pose| (pose.transform, pose.motion))
             .collect();
-        let bodies = FallingBoxes::with_bodies(&inputs).map_err(|error| {
+        let bodies = match lift_index {
+            Some(index) => FallingBoxes::with_lift(&inputs, index),
+            None => FallingBoxes::with_bodies(&inputs),
+        }
+        .map_err(|error| {
             let name = |index| {
                 authored
                     .get(index)
@@ -189,6 +230,12 @@ impl Simulation {
                         second: name(second).unwrap_or("Prop").to_owned(),
                     }
                 }
+                BoxPreviewError::Group(BoxGroupError::InvalidBox { index, source }) => {
+                    SimulationError::Selection {
+                        prop: name(index).unwrap_or("Prop").to_owned(),
+                        reason: source.into(),
+                    }
+                }
                 _ => SimulationError::Group(error),
             }
         })?;
@@ -199,18 +246,17 @@ impl Simulation {
             authored,
             samples,
             app,
+            lift_index,
         });
         Ok(())
     }
 
     pub(super) fn stop(&mut self, world: &mut World) {
         if let Some(session) = self.0.take() {
-            for authored in session
-                .authored
-                .into_iter()
-                .filter(|pose| pose.motion == BoxMotion::Dynamic)
-            {
-                authored.restore(world);
+            for (index, authored) in session.authored.into_iter().enumerate() {
+                if authored.motion == BoxMotion::Dynamic || session.lift_index == Some(index) {
+                    authored.restore(world);
+                }
             }
         }
     }
