@@ -44,11 +44,8 @@ fn show_coefficient(
             let response = ui
                 .add_enabled(
                     editing,
-                    DragValue::new(&mut coefficient)
+                    preview_drag(&mut coefficient, 2)
                         .range(0.0..=1.0)
-                        .speed(0.01)
-                        .fixed_decimals(2)
-                        .update_while_editing(false)
                         .custom_parser(|text| {
                             text.trim()
                                 .parse::<f64>()
@@ -62,4 +59,11 @@ fn show_coefficient(
         .inner
     })
     .inner
+}
+
+pub(super) fn preview_drag(value: &mut f32, decimals: usize) -> DragValue<'_> {
+    DragValue::new(value)
+        .speed(0.01)
+        .fixed_decimals(decimals)
+        .update_while_editing(false)
 }
