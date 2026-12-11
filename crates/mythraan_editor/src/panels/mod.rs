@@ -896,6 +896,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn view_menu_toggles_collider_diagnostics_during_simulation() {
+        let mut editor = EditorPanels::new().unwrap();
+        let mut world = World::new();
+        let show = |editor: &mut EditorPanels, world: &mut World, events| {
+            editor
+                .show(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    world,
+                    &[],
+                    None,
+                    None,
+                )
+                .output
+        };
+        let click = |editor: &mut EditorPanels, world: &mut World, position| {
+            for pressed in [true, false] {
+                show(
+                    editor,
+                    world,
+                    vec![
+                        egui::Event::PointerMoved(position),
+                        egui::Event::PointerButton {
+                            pos: position,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                )
+                .drop_without_applying_deltas();
+            }
+        };
+        assert!(!editor.show_colliders());
+        for (simulating, enabled) in [(false, true), (true, false), (true, true)] {
+            editor.simulating = simulating;
+            let frame = show(&mut editor, &mut world, vec![]);
+            let view = find_text(&frame.shapes, |text, _| text == "View").unwrap();
+            frame.drop_without_applying_deltas();
+            click(&mut editor, &mut world, view);
+            let frame = show(&mut editor, &mut world, vec![]);
+            let toggle = find_text(&frame.shapes, |text, _| text == "Show Colliders").unwrap();
+            frame.drop_without_applying_deltas();
+            click(&mut editor, &mut world, toggle);
+            assert_eq!(editor.show_colliders(), enabled);
+            assert!(editor.simulation_request.is_none());
+            assert!(editor.lift_request.is_none());
+            assert!(!editor.history.is_dirty());
+        }
+    }
+
+    #[test]
     fn collider_overlay_is_opt_in_and_uses_the_authored_preview_group() {
         use mythraan_math::glam::Vec3;
         use mythraan_runtime::{
