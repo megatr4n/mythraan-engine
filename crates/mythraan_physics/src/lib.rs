@@ -27,7 +27,8 @@ pub use box_drop::{BoxStartError, FallingBox};
 pub use fixed::PhysicsPlugin;
 pub use friction::Friction;
 pub use group_drop::{
-    BoxGroupError, BoxMotion, BoxPreviewError, FallingBoxes, PreviewCuboid, PreviewSurface,
+    BoxGroupError, BoxMotion, BoxPreviewError, FallingBoxes, PreviewBodySettings, PreviewCuboid,
+    PreviewSurface,
 };
 pub use mass::PreviewMass;
 pub use restitution::Restitution;
@@ -122,20 +123,18 @@ struct DropBody {
 
 impl DropSimulation {
     fn new(transform: Transform) -> Self {
-        Self::with_bodies([(transform, BoxMotion::Dynamic)])
-    }
-
-    fn with_bodies(inputs: impl IntoIterator<Item = (Transform, BoxMotion)>) -> Self {
         Self::with_platform(
-            inputs
-                .into_iter()
-                .map(|(pose, motion)| (pose, motion, PreviewSurface::default())),
+            [(
+                transform,
+                BoxMotion::Dynamic,
+                PreviewBodySettings::default(),
+            )],
             None,
         )
     }
 
     fn with_platform(
-        inputs: impl IntoIterator<Item = (Transform, BoxMotion, PreviewSurface)>,
+        inputs: impl IntoIterator<Item = (Transform, BoxMotion, PreviewBodySettings)>,
         lift_index: Option<usize>,
     ) -> Self {
         let mut world = PhysicsWorld {
@@ -155,19 +154,22 @@ impl DropSimulation {
         let bodies = inputs
             .into_iter()
             .enumerate()
-            .map(|(index, (transform, motion, surface))| {
+            .map(|(index, (transform, motion, settings))| {
                 let shape = PreviewCuboid::from_valid_transform(transform);
                 let half = shape.half_extents;
                 let pose = Pose::from_parts(shape.center, shape.rotation);
-                let surface = if motion == BoxMotion::Dynamic {
-                    surface
+                let settings = if motion == BoxMotion::Dynamic {
+                    settings
                 } else {
-                    PreviewSurface::default()
+                    PreviewBodySettings::default()
                 };
-                let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
-                    .friction(surface.friction.get())
-                    .restitution(surface.restitution.get())
+                let mut collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
+                    .friction(settings.surface.friction.get())
+                    .restitution(settings.surface.restitution.get())
                     .restitution_combine_rule(CoefficientCombineRule::Max);
+                if let Some(mass) = settings.mass {
+                    collider = collider.mass(mass.kilograms());
+                }
                 let is_lift = lift_index == Some(index);
                 if motion == BoxMotion::Static && !is_lift {
                     world.insert_collider(collider.position(pose), None);

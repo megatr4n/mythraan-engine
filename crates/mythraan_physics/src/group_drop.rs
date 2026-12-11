@@ -2,10 +2,11 @@ use mythraan_math::{
     glam::{DMat3, DVec3, Quat, Vec3},
     transform::Transform,
 };
+use rapier3d::prelude::{ColliderMassProps, Cuboid};
 use thiserror::Error;
 
 use crate::{
-    BoxStartError, DropSimulation, FallError, FallingBox, Friction, Restitution,
+    BoxStartError, DropSimulation, FallError, FallingBox, Friction, PreviewMass, Restitution,
     box_drop::validate_geometry,
 };
 
@@ -16,6 +17,10 @@ mod fixed_tests;
 #[cfg(test)]
 #[path = "lift_tests.rs"]
 mod lift_tests;
+
+#[cfg(test)]
+#[path = "mass_tests.rs"]
+mod mass_tests;
 
 /// Why a group of boxes could not begin simulation.
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
@@ -57,6 +62,15 @@ pub struct PreviewSurface {
     pub restitution: Restitution,
     /// How strongly the body resists tangential sliding.
     pub friction: Friction,
+}
+
+/// Settings applied when a preview cuboid participates as Dynamic.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PreviewBodySettings {
+    /// Contact coefficients for the collider.
+    pub surface: PreviewSurface,
+    /// Explicit total mass. `None` uses the cuboid's unit-density mass.
+    pub mass: Option<PreviewMass>,
 }
 
 /// A preview collider expressed in world units without backend types.
@@ -125,9 +139,11 @@ impl FallingBoxes {
     ///
     /// Returns a [BoxGroupError] for an empty group, invalid pose, or initial overlap.
     pub fn new(transforms: &[Transform]) -> Result<Self, BoxGroupError> {
-        let inputs = transforms.iter().map(|&pose| (pose, BoxMotion::Dynamic));
+        let inputs = transforms
+            .iter()
+            .map(|&pose| (pose, BoxMotion::Dynamic, PreviewBodySettings::default()));
         validate_group(inputs.clone())?;
-        Ok(Self(DropSimulation::with_bodies(inputs)))
+        Ok(Self(DropSimulation::with_platform(inputs, None)))
     }
 
     /// Starts one world with dynamic bodies and fixed colliders in input order.
@@ -139,7 +155,7 @@ impl FallingBoxes {
         Self::preview(
             bodies
                 .iter()
-                .map(|&(pose, motion)| (pose, motion, PreviewSurface::default())),
+                .map(|&(pose, motion)| (pose, motion, PreviewBodySettings::default())),
             None,
         )
     }
@@ -160,7 +176,7 @@ impl FallingBoxes {
         Self::preview(
             bodies
                 .iter()
-                .map(|&(pose, motion)| (pose, motion, PreviewSurface::default())),
+                .map(|&(pose, motion)| (pose, motion, PreviewBodySettings::default())),
             Some(lift_index),
         )
     }
@@ -183,7 +199,14 @@ impl FallingBoxes {
                     restitution,
                     ..PreviewSurface::default()
                 };
-                (pose, motion, surface)
+                (
+                    pose,
+                    motion,
+                    PreviewBodySettings {
+                        surface,
+                        ..PreviewBodySettings::default()
+                    },
+                )
             }),
             lift_index,
         )
@@ -201,11 +224,37 @@ impl FallingBoxes {
         bodies: &[(Transform, BoxMotion, PreviewSurface)],
         lift_index: Option<usize>,
     ) -> Result<Self, BoxPreviewError> {
+        Self::preview(
+            bodies.iter().map(|&(pose, motion, surface)| {
+                (
+                    pose,
+                    motion,
+                    PreviewBodySettings {
+                        surface,
+                        ..PreviewBodySettings::default()
+                    },
+                )
+            }),
+            lift_index,
+        )
+    }
+
+    /// Starts one world with per-body settings and an optional Static slot driven as a lift.
+    ///
+    /// Input order is preserved. Only Dynamic bodies use the supplied settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BoxPreviewError`] for invalid bodies, overlap, or an invalid lift.
+    pub fn with_body_settings(
+        bodies: &[(Transform, BoxMotion, PreviewBodySettings)],
+        lift_index: Option<usize>,
+    ) -> Result<Self, BoxPreviewError> {
         Self::preview(bodies.iter().copied(), lift_index)
     }
 
     fn preview(
-        bodies: impl Iterator<Item = (Transform, BoxMotion, PreviewSurface)> + Clone,
+        bodies: impl Iterator<Item = (Transform, BoxMotion, PreviewBodySettings)> + Clone,
         lift_index: Option<usize>,
     ) -> Result<Self, BoxPreviewError> {
         if !bodies
@@ -214,7 +263,7 @@ impl FallingBoxes {
         {
             return Err(BoxPreviewError::NoDynamicBody);
         }
-        validate_group(bodies.clone().map(|(pose, motion, _)| (pose, motion)))?;
+        validate_group(bodies.clone())?;
         if let Some(index) = lift_index {
             let invalid = BoxGroupError::InvalidBox {
                 index,
@@ -250,14 +299,23 @@ impl FallingBoxes {
 }
 
 fn validate_group(
-    inputs: impl Iterator<Item = (Transform, BoxMotion)>,
+    inputs: impl Iterator<Item = (Transform, BoxMotion, PreviewBodySettings)>,
 ) -> Result<(), BoxGroupError> {
     let boxes: Vec<_> = inputs
         .enumerate()
-        .map(|(index, (transform, motion))| {
+        .map(|(index, (transform, motion, settings))| {
             motion
                 .validate(transform)
                 .map_err(|source| BoxGroupError::InvalidBox { index, source })?;
+            if motion == BoxMotion::Dynamic
+                && let Some(mass) = settings.mass
+                && !valid_explicit_mass(transform.scale * 0.5, mass)
+            {
+                return Err(BoxGroupError::InvalidBox {
+                    index,
+                    source: BoxStartError::InvalidPose,
+                });
+            }
             Ok((OrientedBox::new(transform), motion))
         })
         .collect::<Result<_, _>>()?;
@@ -274,6 +332,22 @@ fn validate_group(
         }
     }
     Ok(())
+}
+
+fn valid_explicit_mass(half: Vec3, mass: PreviewMass) -> bool {
+    // Check the same scaled shape and inverse inertia that Rapier will use.
+    let properties = ColliderMassProps::Mass(mass.kilograms()).mass_properties(&Cuboid::new(half));
+    properties.mass().is_normal()
+        && properties
+            .principal_inertia()
+            .to_array()
+            .into_iter()
+            .all(f32::is_normal)
+        && properties
+            .inv_principal_inertia
+            .to_array()
+            .into_iter()
+            .all(f32::is_normal)
 }
 
 struct OrientedBox {
