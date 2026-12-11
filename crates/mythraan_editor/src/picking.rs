@@ -268,6 +268,39 @@ mod tests {
     }
 
     #[test]
+    fn tilted_cuboid_outline_matches_twelve_distinct_projected_edges() {
+        let view = view(Vec3::ZERO, Vec3::NEG_Z);
+        let shape = Aabb {
+            min: Vec3::new(-0.2, -0.5, -0.6),
+            max: Vec3::new(0.2, 0.5, 0.6),
+        };
+        let rotation = Quat::from_rotation_z(0.28) * Quat::from_rotation_x(0.37);
+        let center = Vec3::new(0.4, 0.1, -4.0);
+        let model = Mat4::from_rotation_translation(rotation, center);
+        let lines: Vec<_> = outline(view, model, shape).collect();
+        assert_eq!(lines.len(), 12);
+        for (index, line) in lines.iter().enumerate() {
+            assert_ne!(line[0], line[1]);
+            assert!(
+                !lines[..index]
+                    .iter()
+                    .any(|earlier| { *earlier == *line || *earlier == [line[1], line[0]] })
+            );
+        }
+        let local = [shape.min, Vec3::new(shape.max.x, shape.min.y, shape.min.z)];
+        let expected = local.map(|corner| {
+            let world = center + rotation * corner;
+            let clip = view.projection * world.extend(1.0);
+            let x = 101.0 + (clip.x / clip.w + 1.0) * 200.0;
+            let y = 53.0 + (1.0 - clip.y / clip.w) * 100.0;
+            Vec2::new(x, y)
+        });
+        assert!(lines.iter().any(|line| {
+            line[0].abs_diff_eq(expected[0], 0.001) && line[1].abs_diff_eq(expected[1], 0.001)
+        }));
+    }
+
+    #[test]
     fn non_cube_bounds_can_be_picked_outside_the_builtin_cube() {
         let ray = Ray {
             origin: Vec3::new(2.0, 0.5, 3.0),
