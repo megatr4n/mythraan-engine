@@ -88,7 +88,22 @@ impl FallingCube {
 struct DropSimulation {
     world: PhysicsWorld,
     bodies: Vec<Option<DropBody>>,
+    lift: Option<Lift>,
     failed: bool,
+}
+
+struct Lift {
+    handle: RigidBodyHandle,
+    start: Pose,
+    tick: u16,
+}
+
+const LIFT_WAIT: u16 = 120;
+const LIFT_RISE: u16 = 120;
+
+fn lift_offset(tick: u16) -> f32 {
+    let progress = f32::from(tick.saturating_sub(LIFT_WAIT).min(LIFT_RISE)) / f32::from(LIFT_RISE);
+    progress * progress * (3.0 - 2.0 * progress)
 }
 
 struct DropBody {
@@ -103,6 +118,13 @@ impl DropSimulation {
     }
 
     fn with_bodies(inputs: impl IntoIterator<Item = (Transform, BoxMotion)>) -> Self {
+        Self::with_platform(inputs, None)
+    }
+
+    fn with_platform(
+        inputs: impl IntoIterator<Item = (Transform, BoxMotion)>,
+        lift_index: Option<usize>,
+    ) -> Self {
         let mut world = PhysicsWorld {
             gravity: Vec3::NEG_Y * 9.81,
             integration_parameters: IntegrationParameters {
@@ -112,17 +134,32 @@ impl DropSimulation {
             ..PhysicsWorld::default()
         };
         world.insert_collider(ColliderBuilder::new(SharedShape::halfspace(Vec3::Y)), None);
+        let mut lift = None;
         let bodies = inputs
             .into_iter()
-            .map(|(transform, motion)| {
+            .enumerate()
+            .map(|(index, (transform, motion))| {
                 let half = transform.scale * 0.5;
                 let pose = Pose::from_parts(transform.translation, transform.rotation);
                 let collider = ColliderBuilder::cuboid(half.x, half.y, half.z).restitution(0.0);
-                if motion == BoxMotion::Static {
+                let is_lift = lift_index == Some(index);
+                if motion == BoxMotion::Static && !is_lift {
                     world.insert_collider(collider.position(pose), None);
                     return None;
                 }
-                let (handle, _) = world.insert(RigidBodyBuilder::dynamic().pose(pose), collider);
+                let builder = if is_lift {
+                    RigidBodyBuilder::kinematic_position_based()
+                } else {
+                    RigidBodyBuilder::dynamic()
+                };
+                let (handle, _) = world.insert(builder.pose(pose), collider);
+                if is_lift {
+                    lift = Some(Lift {
+                        handle,
+                        start: pose,
+                        tick: 0,
+                    });
+                }
                 Some(DropBody {
                     handle,
                     previous: transform,
@@ -133,6 +170,7 @@ impl DropSimulation {
         Self {
             world,
             bodies,
+            lift,
             failed: false,
         }
     }
@@ -140,6 +178,16 @@ impl DropSimulation {
     fn step(&mut self) {
         if self.failed {
             return;
+        }
+        if let Some(lift) = &mut self.lift {
+            let Some(body) = self.world.bodies.get_mut(lift.handle) else {
+                self.failed = true;
+                return;
+            };
+            lift.tick = (lift.tick + 1).min(LIFT_WAIT + LIFT_RISE);
+            let mut next = lift.start;
+            next.translation.y += lift_offset(lift.tick);
+            body.set_next_kinematic_position(next);
         }
         self.world.step();
         self.failed = !self.world.quarantine().is_empty();

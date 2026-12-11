@@ -10,6 +10,10 @@ use crate::{BoxStartError, DropSimulation, FallError, FallingBox, box_drop::vali
 #[path = "fixed_tests.rs"]
 mod fixed_tests;
 
+#[cfg(test)]
+#[path = "lift_tests.rs"]
+mod lift_tests;
+
 /// Why a group of boxes could not begin simulation.
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum BoxGroupError {
@@ -68,7 +72,7 @@ pub enum BoxPreviewError {
     Group(#[from] BoxGroupError),
 }
 
-/// Dynamic cuboids and optional fixed obstacles in one world with a static floor at Y = 0.
+/// Dynamic cuboids and optional obstacles in one world with a static floor at Y = 0.
 pub struct FallingBoxes(DropSimulation);
 
 impl FallingBoxes {
@@ -89,6 +93,29 @@ impl FallingBoxes {
     ///
     /// Returns a [BoxPreviewError] for an invalid group or a group without a dynamic body.
     pub fn with_bodies(bodies: &[(Transform, BoxMotion)]) -> Result<Self, BoxPreviewError> {
+        Self::preview(bodies, None)
+    }
+
+    /// Replaces one `Static` slot with a platform that rises one metre after two seconds.
+    ///
+    /// The platform takes two seconds to rise and then holds its height. Its pose
+    /// can be sampled by input index in the same way as a dynamic body.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BoxPreviewError`] for an invalid group, an invalid lift slot or pose,
+    /// or a group without a dynamic body.
+    pub fn with_lift(
+        bodies: &[(Transform, BoxMotion)],
+        lift_index: usize,
+    ) -> Result<Self, BoxPreviewError> {
+        Self::preview(bodies, Some(lift_index))
+    }
+
+    fn preview(
+        bodies: &[(Transform, BoxMotion)],
+        lift_index: Option<usize>,
+    ) -> Result<Self, BoxPreviewError> {
         if !bodies
             .iter()
             .any(|(_, motion)| *motion == BoxMotion::Dynamic)
@@ -96,7 +123,26 @@ impl FallingBoxes {
             return Err(BoxPreviewError::NoDynamicBody);
         }
         validate_group(bodies.iter().copied())?;
-        Ok(Self(DropSimulation::with_bodies(bodies.iter().copied())))
+        if let Some(index) = lift_index {
+            let invalid = BoxGroupError::InvalidBox {
+                index,
+                source: BoxStartError::InvalidPose,
+            };
+            let Some(&(transform, BoxMotion::Static)) = bodies.get(index) else {
+                return Err(invalid.into());
+            };
+            let end = Transform {
+                translation: transform.translation + mythraan_math::glam::Vec3::Y,
+                ..transform
+            };
+            if end.translation.y <= transform.translation.y || validate_geometry(end).is_err() {
+                return Err(invalid.into());
+            }
+        }
+        Ok(Self(DropSimulation::with_platform(
+            bodies.iter().copied(),
+            lift_index,
+        )))
     }
 
     /// Advances every body by one 60 Hz tick in the same physics world.
@@ -104,7 +150,7 @@ impl FallingBoxes {
         self.0.step();
     }
 
-    /// Samples the dynamic body at the given input index between the last two ticks.
+    /// Samples a dynamic body or lift at the given input index between the last two ticks.
     ///
     /// # Errors
     ///
