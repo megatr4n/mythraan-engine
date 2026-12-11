@@ -10,6 +10,10 @@ use rapier3d::prelude::{
 };
 use thiserror::Error;
 
+mod fixed;
+
+pub use fixed::PhysicsPlugin;
+
 #[cfg(test)]
 mod tests;
 

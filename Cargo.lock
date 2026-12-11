@@ -1438,6 +1438,7 @@ name = "mythraan_physics"
 version = "0.1.0"
 dependencies = [
  "mythraan_app",
+ "mythraan_ecs",
  "mythraan_math",
  "rapier3d",
  "thiserror 2.0.21",
