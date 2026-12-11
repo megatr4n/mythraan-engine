@@ -1,10 +1,13 @@
-//! Fixed-step cube regressions across frame schedules.
+//! Fixed-step physics regressions across frame schedules.
 
 use std::time::Duration;
 
 use mythraan_app::{App, Time};
-use mythraan_math::{glam::Vec3, transform::Transform};
-use mythraan_physics::{FallingCube, PhysicsPlugin};
+use mythraan_math::{
+    glam::{Quat, Vec3},
+    transform::Transform,
+};
+use mythraan_physics::{FallingBox, FallingCube, PhysicsPlugin};
 
 fn app() -> App {
     let cube = FallingCube::new(Transform {
@@ -58,4 +61,32 @@ fn long_frames_drop_excess_time_instead_of_accumulating_physics_debt() {
     assert_eq!(sample(&capped), sample(&reference));
     capped.update(Duration::ZERO).unwrap();
     assert_eq!(sample(&capped), sample(&reference));
+}
+
+#[test]
+fn fixed_box_simulation_matches_at_30_60_and_144_hz() {
+    let start = Transform {
+        translation: Vec3::Y * 2.5,
+        rotation: Quat::from_rotation_x(0.28) * Quat::from_rotation_z(0.35),
+        scale: Vec3::new(1.8, 1.4, 0.3),
+    };
+    let endpoints = [30, 60, 144].map(|rate| {
+        let mut app = App::new();
+        app.insert_resource(FallingBox::new(start).unwrap())
+            .add_plugin(PhysicsPlugin);
+        let mut elapsed = 0;
+        for frame in 1..=4 * rate {
+            let next = frame * 1_000_000_000 / rate;
+            app.update(Duration::from_nanos(next - elapsed)).unwrap();
+            elapsed = next;
+        }
+        let resources = app.world().resources();
+        let tick = resources.get::<Time>().unwrap().fixed_ticks();
+        let pose = resources.get::<FallingBox>().unwrap().pose(1.0).unwrap();
+        assert_eq!(tick, 240);
+        assert!(pose.translation.y < start.translation.y - 1.0);
+        assert_eq!(pose.scale, start.scale);
+        pose
+    });
+    assert_eq!(endpoints, [endpoints[0]; 3]);
 }

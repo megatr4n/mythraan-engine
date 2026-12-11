@@ -1,9 +1,9 @@
 use mythraan_app::{App, Plugin, Stage};
 use mythraan_ecs::prelude::{ResMut, SystemAccess};
 
-use crate::FallingCube;
+use crate::{FallingBox, FallingCube};
 
-/// Steps the application's [`FallingCube`] resource in `FixedUpdate` when it is present.
+/// Steps installed [`FallingCube`] and [`FallingBox`] resources in `FixedUpdate`.
 pub struct PhysicsPlugin;
 
 impl Plugin for PhysicsPlugin {
@@ -13,6 +13,15 @@ impl Plugin for PhysicsPlugin {
                 SystemAccess::of::<ResMut<'_, FallingCube>>(),
                 |mut scope, _| {
                     if let Some(mut simulation) = scope.resources.get_mut::<FallingCube>()? {
+                        simulation.step();
+                    }
+                    Ok(())
+                },
+            );
+            schedule.add_system(
+                SystemAccess::of::<ResMut<'_, FallingBox>>(),
+                |mut scope, _| {
+                    if let Some(mut simulation) = scope.resources.get_mut::<FallingBox>()? {
                         simulation.step();
                     }
                     Ok(())
