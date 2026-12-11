@@ -1013,3 +1013,42 @@ fn block_on<F: Future>(future: F) -> F::Output {
         }
     }
 }
+
+#[cfg(test)]
+mod preview_request_tests {
+    use super::*;
+
+    struct Overlay {
+        preview: Option<StudioPreviewAction>,
+        control: Option<StudioPreviewControl>,
+    }
+
+    impl StudioOverlay for Overlay {
+        fn replace_surface(&mut self) {}
+
+        fn take_preview_action(&mut self) -> Option<StudioPreviewAction> {
+            self.preview.take()
+        }
+
+        fn take_preview_control(&mut self) -> Option<StudioPreviewControl> {
+            self.control.take()
+        }
+
+        fn frame(&mut self, _: StudioInput<'_>, _: &mut World) -> crate::StudioFrame {
+            unreachable!("only the preview request is exercised")
+        }
+    }
+
+    #[test]
+    fn stop_takes_precedence_and_discards_a_pending_manual_step() {
+        let mut overlay = Overlay {
+            preview: Some(StudioPreviewAction::Stop),
+            control: Some(StudioPreviewControl::Step),
+        };
+        assert!(matches!(
+            PreviewRequest::take(&mut overlay),
+            Some(PreviewRequest::Group(StudioPreviewAction::Stop))
+        ));
+        assert!(PreviewRequest::take(&mut overlay).is_none());
+    }
+}
