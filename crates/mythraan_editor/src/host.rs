@@ -7,8 +7,8 @@ use mythraan_reflect::RegisterTypeError;
 use mythraan_runtime::{
     DeleteStudioProp, PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey,
     StudioModifiers, StudioOptions, StudioOverlay, StudioSceneError, StudioSceneRequest,
-    StudioSceneResponse, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex,
-    run_studio_with_options,
+    StudioSceneResponse, StudioSimulationRequest, StudioView, UiFrame, UiMesh, UiTextureUpdate,
+    UiVertex, run_studio_with_options,
 };
 
 use crate::{
@@ -139,7 +139,23 @@ impl StudioOverlay for Host {
         self.panels.files.close
     }
 
+    fn take_simulation_request(&mut self) -> Option<StudioSimulationRequest> {
+        self.panels.simulation_request.take()
+    }
+
+    fn simulation_active(&mut self, active: bool) {
+        self.panels.simulating = active;
+        self.presented_view(None);
+    }
+
+    fn simulation_failed(&mut self, message: &str) {
+        self.panels.files.show_error(message.to_owned());
+    }
+
     fn take_scene_request(&mut self) -> Option<StudioSceneRequest> {
+        if self.panels.simulating {
+            return None;
+        }
         self.panels.files.take_request()
     }
 
@@ -579,6 +595,74 @@ mod tests {
                 assert!(objects.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn simulation_preserves_the_selected_pose_and_both_history_branches() {
+        use mythraan_math::glam::Vec3;
+
+        let initial = Transform {
+            translation: Vec3::Y * 1.5,
+            ..Transform::IDENTITY
+        };
+        let authored = Transform {
+            translation: Vec3::Y * 2.0,
+            ..initial
+        };
+        let later = Transform {
+            translation: Vec3::Y * 3.0,
+            ..initial
+        };
+        let (mut world, _) = studio_world_from_document(&studio_fixture(initial)).unwrap();
+        let objects = mythraan_runtime::studio_outliner(&world);
+        let entity = objects[0].0;
+        let mut host = Host {
+            panels: EditorPanels::new().unwrap(),
+            modifiers: StudioModifiers::default(),
+            view: None,
+            primary_down: false,
+        };
+        host.panels.select(entity);
+        for (before, after) in [(initial, authored), (authored, later)] {
+            let edit = SceneEdit::transform(&world, entity, before, after).unwrap();
+            assert!(host.panels.history.execute(&mut world, edit).is_ok());
+            if after == authored {
+                host.panels.history.mark_saved();
+            }
+        }
+        assert!(host.panels.history.undo(&mut world).unwrap());
+        assert_eq!(world.get::<Transform>(entity), Some(&authored));
+        host.simulation_active(true);
+        for shift in [false, true] {
+            host.frame(
+                StudioInput {
+                    extent: [960, 540],
+                    scale: 1.0,
+                    focused: true,
+                    time: f64::from(u8::from(shift)),
+                    fps: None,
+                    events: &[
+                        StudioEvent::Modifiers(StudioModifiers {
+                            command: true,
+                            shift,
+                            ..Default::default()
+                        }),
+                        StudioEvent::Key(StudioKey::Z, true, false),
+                        StudioEvent::Key(StudioKey::Z, false, false),
+                        StudioEvent::Modifiers(StudioModifiers::default()),
+                    ],
+                    objects: &objects,
+                },
+                &mut world,
+            );
+            assert_eq!(world.get::<Transform>(entity), Some(&authored));
+            assert!(host.panels.history.can_undo());
+            assert!(host.panels.history.can_redo());
+            assert!(!host.panels.history.is_dirty());
+        }
+        host.simulation_active(false);
+        assert!(host.panels.history.redo(&mut world).unwrap());
+        assert_eq!(world.get::<Transform>(entity), Some(&later));
     }
 
     #[test]

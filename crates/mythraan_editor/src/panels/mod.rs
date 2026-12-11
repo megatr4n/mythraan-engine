@@ -9,7 +9,8 @@ use mythraan_math::{
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
 use mythraan_runtime::{
-    PixelRect, StudioEvent, StudioKey, StudioProp, StudioView, studio_outliner,
+    PixelRect, StudioEvent, StudioKey, StudioProp, StudioSimulationRequest, StudioView,
+    studio_can_simulate, studio_outliner,
 };
 
 use crate::{
@@ -62,6 +63,8 @@ pub(crate) struct EditorPanels {
     history_action: Option<history_controls::Action>,
     pub(crate) outliner_refresh: bool,
     pub(crate) files: SceneFiles,
+    pub(crate) simulating: bool,
+    pub(crate) simulation_request: Option<StudioSimulationRequest>,
     object_filter: String,
     gizmo: gizmo::Gizmo,
     inspector_draft: Option<inspector::Draft>,
@@ -82,6 +85,8 @@ impl EditorPanels {
             history_action: None,
             outliner_refresh: false,
             files: SceneFiles::default(),
+            simulating: false,
+            simulation_request: None,
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
             inspector_draft: None,
@@ -117,6 +122,8 @@ impl EditorPanels {
         self.gizmo = gizmo::Gizmo::default();
         self.inspector_draft = None;
         self.viewport_focused = false;
+        self.simulating = false;
+        self.simulation_request = None;
     }
 
     /// Borrows the retained context for tessellation and focus queries.
@@ -133,6 +140,7 @@ impl EditorPanels {
         fps: Option<f64>,
         presented: Option<ViewportInput<'_>>,
     ) -> PanelFrame {
+        let editing = !self.simulating;
         let cancel_inspector = !input.focused
             || input.events.iter().any(|event| {
                 matches!(
@@ -147,7 +155,7 @@ impl EditorPanels {
         let accepts_viewport_press = presented.is_some_and(|input| input.events.iter().any(|event| {
             matches!(event, StudioEvent::Primary(point, true) if inside_viewport(input.view.viewport, point))
         }));
-        if cancel_inspector || accepts_viewport_press || self.files.close_requested {
+        if editing && (cancel_inspector || accepts_viewport_press || self.files.close_requested) {
             inspector::finish(
                 &mut self.inspector_draft,
                 world,
@@ -161,7 +169,8 @@ impl EditorPanels {
         }
         let file_modal = self.files.busy();
         let presented = presented.filter(|_| !file_modal);
-        let can_replay = !file_modal && !self.gizmo.is_dragging() && self.inspector_draft.is_none();
+        let can_replay =
+            editing && !file_modal && !self.gizmo.is_dragging() && self.inspector_draft.is_none();
         let queued = self.history_action.take();
         let replayed = can_replay
             && queued
@@ -175,7 +184,7 @@ impl EditorPanels {
         });
         // Structural edits run once at the frame boundary, before egui visits the scene.
         let remaining;
-        let removed = (!replayed)
+        let removed = (editing && !replayed)
             .then(|| self.delete_selected(&input, presented, world))
             .flatten();
         let objects = if let Some(removed) = removed {
@@ -202,14 +211,16 @@ impl EditorPanels {
             self.gizmo.cancel(world);
         }
         let mut viewport_owns_input = file_modal;
-        let mut interaction = presented.filter(|_| !replayed);
+        let mut interaction = presented.filter(|_| editing && !replayed);
         let chrome = Frame::new()
             .fill(BAR)
             .inner_margin(Margin::symmetric(10, 5));
         let panel = Frame::new().fill(PANEL);
         let body = Frame::new().inner_margin(8);
         let output = self.context.run_ui(input, |ui| {
-            self.files.show_dialog(ui.ctx(), self.history.is_dirty());
+            if editing {
+                self.files.show_dialog(ui.ctx(), self.history.is_dirty());
+            }
             let size = ui.available_size();
             let Some(layout) = WorkspaceLayout::new([size.x.round() as u32, size.y.round() as u32])
             else {
@@ -261,7 +272,7 @@ impl EditorPanels {
                         }
                         ui.separator();
                         self.files
-                            .menu(ui, !file_modal && !self.gizmo.is_dragging());
+                            .menu(ui, editing && !file_modal && !self.gizmo.is_dragging());
                         self.history_action = history_controls::menu(ui, &self.history, can_replay);
                         ui.menu_button("View", |ui| {
                             if ui.button("Toggle Grid    G").clicked() {
@@ -270,17 +281,40 @@ impl EditorPanels {
                             }
                         });
                         ui.separator();
-                        for (label, prop) in [
-                            ("Add Cube", StudioProp::Cube),
-                            ("Add Wall", StudioProp::Wall),
-                            ("Add Pillar", StudioProp::Pillar),
-                        ] {
-                            if ui.add_sized([80.0, 24.0], Button::new(label)).clicked() {
-                                add_prop = Some(prop);
+                        ui.add_enabled_ui(editing, |ui| {
+                            for (label, prop) in [
+                                ("Add Cube", StudioProp::Cube),
+                                ("Add Wall", StudioProp::Wall),
+                                ("Add Pillar", StudioProp::Pillar),
+                            ] {
+                                if ui.add_sized([80.0, 24.0], Button::new(label)).clicked() {
+                                    add_prop = Some(prop);
+                                }
                             }
-                        }
+                        });
                         ui.separator();
-                        self.gizmo.tools(ui, world);
+                        ui.add_enabled_ui(editing, |ui| self.gizmo.tools(ui, world));
+                        ui.separator();
+                        let (label, request) = if self.simulating {
+                            ("Stop Simulation", Some(StudioSimulationRequest::Stop))
+                        } else {
+                            let start = self
+                                .selected
+                                .filter(|&entity| can_replay && studio_can_simulate(world, entity));
+                            (
+                                "Start Simulation",
+                                start.map(StudioSimulationRequest::Start),
+                            )
+                        };
+                        if ui
+                            .add_enabled(request.is_some(), Button::new(label))
+                            .on_disabled_hover_text(
+                                "Select an upright, uniformly scaled cube on or above the floor.",
+                            )
+                            .clicked()
+                        {
+                            self.simulation_request = request;
+                        }
                     });
                 });
             Panel::right("sidebar")
@@ -295,12 +329,14 @@ impl EditorPanels {
                         .show(ui, |ui| {
                             panel_heading(ui, "Scene Outliner");
                             body.show(ui, |ui| {
-                                show_outliner(
-                                    ui,
-                                    objects,
-                                    &mut self.object_filter,
-                                    &mut self.selected,
-                                );
+                                ui.add_enabled_ui(editing, |ui| {
+                                    show_outliner(
+                                        ui,
+                                        objects,
+                                        &mut self.object_filter,
+                                        &mut self.selected,
+                                    );
+                                });
                             });
                         });
                     egui::CentralPanel::no_frame().frame(panel).show(ui, |ui| {
@@ -333,7 +369,10 @@ impl EditorPanels {
                                         });
                                     if let Some(frame) = ui
                                         .push_id(entity, |ui| {
-                                            inspector::show(ui, &self.registry, transform)
+                                            ui.add_enabled_ui(editing, |ui| {
+                                                inspector::show(ui, &self.registry, transform)
+                                            })
+                                            .inner
                                         })
                                         .inner
                                     {
@@ -370,14 +409,14 @@ impl EditorPanels {
             }
             paint_viewport_badge(ui, viewport, Align2::LEFT_TOP, VIEWPORT_HINT.to_owned());
             paint_frame_status(ui, viewport, objects.len(), fps);
-            if let Some(ViewportInput { view, .. }) = presented {
+            if editing && let Some(ViewportInput { view, .. }) = presented {
                 self.gizmo.paint(ui, viewport, view, world, self.selected);
             }
         });
-        if !cancel_inspector && !replayed {
+        if editing && !cancel_inspector && !replayed {
             inspector::update(&mut self.inspector_draft, world, &mut self.history, pending);
         }
-        if self.files.busy() {
+        if editing && self.files.busy() {
             inspector::finish(&mut self.inspector_draft, world, &mut self.history, false);
         }
         PanelFrame {
@@ -766,6 +805,80 @@ mod tests {
         shapes
             .iter()
             .find_map(|shape| visit(&shape.shape, &matches))
+    }
+
+    #[test]
+    fn simulation_toolbar_queues_start_and_stop_for_the_selected_cube() {
+        use mythraan_math::glam::Vec3;
+        use mythraan_runtime::{
+            STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, studio_world_from_document,
+        };
+        use mythraan_scene::{SceneDocument, SceneObject};
+
+        let authored = Transform {
+            translation: Vec3::Y * 2.0,
+            ..Transform::IDENTITY
+        };
+        let scene = SceneDocument::new(
+            2,
+            vec![SceneObject {
+                id: 1,
+                name: "Cube".to_owned(),
+                transform: authored.into(),
+                mesh: STUDIO_CUBE_MESH_ID,
+                material: STUDIO_NEUTRAL_MATERIAL_ID,
+            }],
+        )
+        .unwrap();
+        let (mut world, _) = studio_world_from_document(&scene).unwrap();
+        let objects = studio_outliner(&world);
+        let cube = objects[0].0;
+        let mut editor = EditorPanels::new().unwrap();
+        editor.select(cube);
+        let input = |events| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+
+        for (running, label, expected) in [
+            (
+                false,
+                "Start Simulation",
+                StudioSimulationRequest::Start(cube),
+            ),
+            (true, "Stop Simulation", StudioSimulationRequest::Stop),
+        ] {
+            editor.simulating = running;
+            let output = editor
+                .show(input(vec![]), &mut world, &objects, None, None)
+                .output;
+            let button = find_text(&output.shapes, |text, _| text == label).unwrap();
+            output.drop_without_applying_deltas();
+            for pressed in [true, false] {
+                editor
+                    .show(
+                        input(vec![
+                            egui::Event::PointerMoved(button),
+                            egui::Event::PointerButton {
+                                pos: button,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ]),
+                        &mut world,
+                        &objects,
+                        None,
+                        None,
+                    )
+                    .output
+                    .drop_without_applying_deltas();
+            }
+            assert_eq!(editor.simulation_request.take(), Some(expected));
+            assert_eq!(editor.selected, Some(cube));
+            assert_eq!(world.get::<Transform>(cube), Some(&authored));
+        }
     }
 
     #[test]
