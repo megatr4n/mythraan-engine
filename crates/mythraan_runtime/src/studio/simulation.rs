@@ -4,7 +4,7 @@ use mythraan_app::{App, AppError, Time};
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
 use mythraan_physics::{
-    BoxGroupError, BoxMotion, BoxPreviewError, FallError, FallingBoxes, PhysicsPlugin,
+    BoxGroupError, BoxMotion, BoxPreviewError, FallError, FallingBoxes, PhysicsPlugin, Restitution,
 };
 use thiserror::Error;
 
@@ -265,15 +265,17 @@ impl Simulation {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn start(
         &mut self,
         world: &World,
         entities: impl IntoIterator<Item = (Entity, BoxMotion)>,
         walking: bool,
     ) -> Result<(), SimulationError> {
-        self.start_preview(world, entities, None, walking)
+        self.start_preview(world, entities, None, walking, |_| Restitution::default())
     }
 
+    #[cfg(test)]
     pub(super) fn start_lift(
         &mut self,
         world: &World,
@@ -281,15 +283,18 @@ impl Simulation {
         lift: Entity,
         walking: bool,
     ) -> Result<(), SimulationError> {
-        self.start_preview(world, entities, Some(lift), walking)
+        self.start_preview(world, entities, Some(lift), walking, |_| {
+            Restitution::default()
+        })
     }
 
-    fn start_preview(
+    pub(super) fn start_preview(
         &mut self,
         world: &World,
         entities: impl IntoIterator<Item = (Entity, BoxMotion)>,
         lift: Option<Entity>,
         walking: bool,
+        restitution: impl Fn(Entity) -> Restitution,
     ) -> Result<(), SimulationError> {
         if walking {
             return Err(SimulationError::Walking);
@@ -303,13 +308,16 @@ impl Simulation {
             .transpose()?;
         let inputs: Vec<_> = authored
             .iter()
-            .map(|pose| (pose.body_pose, pose.motion))
+            .map(|pose| {
+                let coefficient = if pose.motion == BoxMotion::Dynamic {
+                    restitution(pose.entity)
+                } else {
+                    Restitution::default()
+                };
+                (pose.body_pose, pose.motion, coefficient)
+            })
             .collect();
-        let bodies = match lift_index {
-            Some(index) => FallingBoxes::with_lift(&inputs, index),
-            None => FallingBoxes::with_bodies(&inputs),
-        }
-        .map_err(|error| {
+        let bodies = FallingBoxes::with_restitution(&inputs, lift_index).map_err(|error| {
             let name = |index| {
                 authored
                     .get(index)

@@ -252,6 +252,11 @@ pub trait StudioOverlay {
         None
     }
 
+    /// Supplies the coefficient for a live Dynamic prop when the preview starts.
+    fn preview_restitution(&self, _world: &World, _entity: Entity) -> crate::Restitution {
+        crate::Restitution::default()
+    }
+
     /// Takes a clock control for the active preview. Start and Stop take precedence.
     fn take_preview_control(&mut self) -> Option<StudioPreviewControl> {
         None

@@ -702,3 +702,54 @@ fn manual_lift_step_moves_both_bodies_at_the_same_tick_as_the_automatic_schedule
     };
     assert_eq!(sample(true), sample(false));
 }
+
+#[test]
+fn restitution_follows_dynamic_entities_in_reordered_groups_and_lifts() {
+    use std::cell::RefCell;
+
+    let (mut world, [platform, cube, observer], mut authored) = lift_fixture();
+    authored[1].translation.y = 2.70;
+    *world.get_mut::<Transform>(cube).unwrap() = authored[1];
+    let roles = [
+        (observer, BoxMotion::Dynamic),
+        (cube, BoxMotion::Dynamic),
+        (platform, BoxMotion::Static),
+    ];
+    let mut preview = Simulation::default();
+    for lift in [None, Some(platform)] {
+        let requested = RefCell::new(Vec::new());
+        preview
+            .start_preview(&world, roles, lift, false, |entity| {
+                requested.borrow_mut().push(entity);
+                Restitution::new(if entity == cube { 0.6 } else { 0.0 }).unwrap()
+            })
+            .unwrap();
+        assert_eq!(requested.into_inner(), [cube, observer]);
+
+        let mut contact = false;
+        let mut peak = 0.0_f32;
+        for _ in 0..108 {
+            preview.advance(&mut world, Time::FIXED_STEP).unwrap();
+            let pose = world.get::<Transform>(cube).unwrap();
+            let radius = (pose.rotation.conjugate() * Vec3::Y)
+                .abs()
+                .dot(pose.scale * 0.5);
+            let clearance = pose.translation.y - radius - 1.10;
+            contact |= clearance <= 0.01;
+            if contact {
+                peak = peak.max(clearance);
+            }
+        }
+        assert!(
+            contact && peak >= 0.15,
+            "cube peak with lift {lift:?}: {peak}"
+        );
+        let other = world.get::<Transform>(observer).unwrap();
+        assert!((other.translation.y - 0.5).abs() < 0.01);
+        preview.stop(&mut world);
+        assert_eq!(
+            [platform, cube, observer].map(|entity| *world.get::<Transform>(entity).unwrap()),
+            authored
+        );
+    }
+}

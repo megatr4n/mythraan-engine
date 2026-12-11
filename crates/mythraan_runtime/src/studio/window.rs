@@ -229,12 +229,15 @@ impl EditorWindow {
         let result = match request {
             Some(PreviewRequest::Group(StudioPreviewAction::Start(entities))) => self
                 .simulation
-                .start(world, entities, self.walking.is_some()),
-            Some(PreviewRequest::Lift(lift)) => self.simulation.start_lift(
+                .start_preview(world, entities, None, self.walking.is_some(), |entity| {
+                    overlay.preview_restitution(world, entity)
+                }),
+            Some(PreviewRequest::Lift(lift)) => self.simulation.start_preview(
                 world,
                 lift.participants,
-                lift.platform,
+                Some(lift.platform),
                 self.walking.is_some(),
+                |entity| overlay.preview_restitution(world, entity),
             ),
             Some(PreviewRequest::Group(StudioPreviewAction::Stop)) => {
                 self.simulation.stop(world);

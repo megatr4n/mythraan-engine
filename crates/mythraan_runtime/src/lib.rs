@@ -9,6 +9,7 @@ mod studio_scene;
 mod studio_simulation;
 mod studio_target;
 
+pub use mythraan_physics::Restitution;
 pub use studio_edit::{
     DeleteStudioProp, StudioPropSnapshot, studio_imported_bounds, studio_outliner,
 };
