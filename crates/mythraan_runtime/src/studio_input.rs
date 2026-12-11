@@ -257,6 +257,11 @@ pub trait StudioOverlay {
         crate::Restitution::default()
     }
 
+    /// Supplies the friction for a live Dynamic prop when the preview starts.
+    fn preview_friction(&self, _world: &World, _entity: Entity) -> crate::Friction {
+        crate::Friction::default()
+    }
+
     /// Takes a clock control for the active preview. Start and Stop take precedence.
     fn take_preview_control(&mut self) -> Option<StudioPreviewControl> {
         None

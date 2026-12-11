@@ -463,7 +463,10 @@ fn repeated_manual_steps_match_continuous_solver_poses_through_contact() {
 
 #[test]
 fn rebound_preview_replays_and_stop_restores_the_authored_v2_scene() {
-    use crate::StudioPreviewControl::{Pause, Step};
+    use crate::{
+        Restitution,
+        StudioPreviewControl::{Pause, Step},
+    };
     use mythraan_scene::ScenePhysicsRole;
 
     let (mut world, platform, cube, authored) = platform_fixture();
@@ -488,7 +491,10 @@ fn rebound_preview_replays_and_stop_restores_the_authored_v2_scene() {
     let mut previous = None;
     for steps in [0, 26, 26] {
         preview
-            .start_preview(&world, roles, None, false, |_| bounce)
+            .start_preview(&world, roles, None, false, |_| PreviewSurface {
+                restitution: bounce,
+                ..PreviewSurface::default()
+            })
             .unwrap();
         for _ in 0..19 {
             preview.advance(&mut world, Time::FIXED_STEP).unwrap();

@@ -9,6 +9,7 @@ use std::{
 use mythraan_core::vfs::DirVfs;
 use mythraan_ecs::{Entity, Schedule, World};
 use mythraan_math::{camera::Camera, glam::Vec2, transform::Transform};
+use mythraan_physics::PreviewSurface;
 use mythraan_render::{
     FrameOutcome, PresentMode, Renderer, UiPainter,
     scene::{SceneOptions, SceneRenderer, SceneResources, scene_projection},
@@ -226,18 +227,20 @@ impl EditorWindow {
     ) {
         let was_active = self.simulation.active();
         let was_paused = self.simulation.paused();
+        let surface = |entity| PreviewSurface {
+            restitution: overlay.preview_restitution(world, entity),
+            friction: overlay.preview_friction(world, entity),
+        };
         let result = match request {
             Some(PreviewRequest::Group(StudioPreviewAction::Start(entities))) => self
                 .simulation
-                .start_preview(world, entities, None, self.walking.is_some(), |entity| {
-                    overlay.preview_restitution(world, entity)
-                }),
+                .start_preview(world, entities, None, self.walking.is_some(), surface),
             Some(PreviewRequest::Lift(lift)) => self.simulation.start_preview(
                 world,
                 lift.participants,
                 Some(lift.platform),
                 self.walking.is_some(),
-                |entity| overlay.preview_restitution(world, entity),
+                surface,
             ),
             Some(PreviewRequest::Group(StudioPreviewAction::Stop)) => {
                 self.simulation.stop(world);

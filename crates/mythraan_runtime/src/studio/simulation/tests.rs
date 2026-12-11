@@ -707,6 +707,8 @@ fn manual_lift_step_moves_both_bodies_at_the_same_tick_as_the_automatic_schedule
 fn restitution_follows_dynamic_entities_in_reordered_groups_and_lifts() {
     use std::cell::RefCell;
 
+    use crate::Restitution;
+
     let (mut world, [platform, cube, observer], mut authored) = lift_fixture();
     authored[1].translation.y = 2.70;
     *world.get_mut::<Transform>(cube).unwrap() = authored[1];
@@ -721,7 +723,10 @@ fn restitution_follows_dynamic_entities_in_reordered_groups_and_lifts() {
         preview
             .start_preview(&world, roles, lift, false, |entity| {
                 requested.borrow_mut().push(entity);
-                Restitution::new(if entity == cube { 0.6 } else { 0.0 }).unwrap()
+                PreviewSurface {
+                    restitution: Restitution::new(if entity == cube { 0.6 } else { 0.0 }).unwrap(),
+                    ..PreviewSurface::default()
+                }
             })
             .unwrap();
         assert_eq!(requested.into_inner(), [cube, observer]);
@@ -751,5 +756,99 @@ fn restitution_follows_dynamic_entities_in_reordered_groups_and_lifts() {
             [platform, cube, observer].map(|entity| *world.get::<Transform>(entity).unwrap()),
             authored
         );
+    }
+}
+
+#[test]
+fn ramp_preview_replays_and_stop_restores_the_authored_v2_scene() {
+    use crate::{
+        Friction,
+        StudioPreviewControl::{Pause, Step},
+    };
+    use mythraan_math::glam::Quat;
+    use mythraan_scene::ScenePhysicsRole;
+
+    let rotation = Quat::from_rotation_z(25.0_f32.to_radians());
+    let normal = rotation * Vec3::Y;
+    let downhill = rotation * Vec3::NEG_X;
+    let ramp = Transform {
+        translation: Vec3::Y * 3.2,
+        rotation,
+        scale: Vec3::new(12.0, 0.2, 3.0),
+    };
+    let cube = Transform {
+        translation: ramp.translation + normal * 0.72,
+        rotation,
+        scale: Vec3::ONE,
+    };
+    let objects = [(1, "Ramp", ramp), (2, "Sliding Cube", cube)]
+        .into_iter()
+        .map(|(id, name, transform)| SceneObject {
+            id,
+            name: name.into(),
+            transform: transform.into(),
+            mesh: STUDIO_CUBE_MESH_ID,
+            material: STUDIO_NEUTRAL_MATERIAL_ID,
+        })
+        .collect();
+    let document = SceneDocument::new(3, objects).unwrap();
+    let (mut world, _) = studio_world_from_document(&document).unwrap();
+    let mut outliner = studio_outliner(&world);
+    let [ramp_id, cube_id] = ["Ramp", "Sliding Cube"]
+        .map(|name| outliner.iter().find(|(_, label)| label == name).unwrap().0);
+    world.insert(ramp_id, ScenePhysicsRole::Static).unwrap();
+    world.insert(cube_id, ScenePhysicsRole::Dynamic).unwrap();
+    let mut props = StudioProps::new(&mut world).unwrap();
+    let mut snapshot = |world: &mut World| {
+        let StudioSceneResponse::Snapshot(document) = props
+            .document_request(world, &mut outliner, StudioSceneRequest::Snapshot)
+            .unwrap()
+        else {
+            panic!("expected a physics scene snapshot");
+        };
+        assert_eq!(document.format_version(), 2);
+        document.to_ron().unwrap()
+    };
+    let before = snapshot(&mut world);
+    let roles = [(cube_id, BoxMotion::Dynamic), (ramp_id, BoxMotion::Static)];
+    let top = ramp.translation + normal * 0.1;
+    let mut preview = Simulation::default();
+    let mut first_slide = None;
+    for coefficient in [0.0, 0.8, 0.0] {
+        preview
+            .start_preview(&world, roles, None, false, |entity| {
+                assert_eq!(entity, cube_id);
+                PreviewSurface {
+                    friction: Friction::new(coefficient).unwrap(),
+                    ..PreviewSurface::default()
+                }
+            })
+            .unwrap();
+        preview.control(&mut world, Pause, Duration::ZERO).unwrap();
+        let mut step = || {
+            preview.control(&mut world, Step, Duration::ZERO).unwrap();
+            *world.get::<Transform>(cube_id).unwrap()
+        };
+        let contact = (0..45)
+            .find_map(|_| {
+                let pose = step();
+                let radius = (pose.rotation.conjugate() * normal)
+                    .abs()
+                    .dot(pose.scale * 0.5);
+                ((pose.translation - top).dot(normal) - radius <= 0.003).then_some(pose)
+            })
+            .unwrap();
+        let trace: Vec<_> = (0..90).map(|_| step()).collect();
+        let travel = (trace.last().unwrap().translation - contact.translation).dot(downhill);
+        if coefficient == 0.0 {
+            assert!(travel >= 1.0, "low-friction travel: {travel} m");
+            assert_eq!(first_slide.get_or_insert_with(|| trace.clone()), &trace);
+        } else {
+            assert!(travel.abs() <= 0.1, "high-friction travel: {travel} m");
+        }
+        preview.stop(&mut world);
+        assert_eq!(world.get::<Transform>(cube_id), Some(&cube));
+        assert_eq!(world.get::<Transform>(ramp_id), Some(&ramp));
+        assert_eq!(snapshot(&mut world), before);
     }
 }
