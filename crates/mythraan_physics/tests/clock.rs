@@ -7,7 +7,7 @@ use mythraan_math::{
     glam::{Quat, Vec3},
     transform::Transform,
 };
-use mythraan_physics::{FallingBox, FallingBoxes, FallingCube, PhysicsPlugin};
+use mythraan_physics::{BoxMotion, FallingBox, FallingBoxes, FallingCube, PhysicsPlugin};
 
 fn app() -> App {
     let cube = FallingCube::new(Transform {
@@ -125,4 +125,44 @@ fn colliding_group_matches_at_30_60_and_144_hz() {
     });
     assert!((endpoints[0][1].translation.y - 1.5).abs() < 0.01);
     assert_eq!(endpoints, [endpoints[0]; 3]);
+}
+
+#[test]
+fn fixed_platform_contact_replays_across_frame_schedules() {
+    let platform = Transform {
+        translation: Vec3::Y,
+        scale: Vec3::new(2.6, 0.2, 2.0),
+        ..Transform::IDENTITY
+    };
+    let cube = Transform {
+        translation: Vec3::Y * 2.7,
+        ..Transform::IDENTITY
+    };
+    let run = |rate: u64, use_platform| {
+        let mut app = App::new();
+        let preview = if use_platform {
+            FallingBoxes::with_bodies(&[(cube, BoxMotion::Dynamic), (platform, BoxMotion::Static)])
+                .unwrap()
+        } else {
+            FallingBoxes::new(&[cube]).unwrap()
+        };
+        app.insert_resource(preview).add_plugin(PhysicsPlugin);
+        let mut elapsed = 0;
+        for frame in 1..=4 * rate {
+            let next = frame * 1_000_000_000 / rate;
+            app.update(Duration::from_nanos(next - elapsed)).unwrap();
+            elapsed = next;
+        }
+        let resources = app.world().resources();
+        assert_eq!(resources.get::<Time>().unwrap().fixed_ticks(), 240);
+        resources
+            .get::<FallingBoxes>()
+            .unwrap()
+            .pose(0, 1.0)
+            .unwrap()
+    };
+    let endpoints = [30, 60, 144].map(|rate| run(rate, true));
+    assert_eq!(endpoints, [endpoints[0]; 3]);
+    assert!((endpoints[0].translation.y - 1.6).abs() < 0.01);
+    assert!((run(60, false).translation.y - 0.5).abs() < 0.01);
 }
