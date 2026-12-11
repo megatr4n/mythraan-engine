@@ -262,6 +262,13 @@ pub trait StudioOverlay {
         crate::Friction::default()
     }
 
+    /// Supplies an optional total mass for a live Dynamic prop when the preview starts.
+    ///
+    /// The default uses the mass of the scaled collider at unit density.
+    fn preview_mass(&self, _world: &World, _entity: Entity) -> Option<crate::PreviewMass> {
+        None
+    }
+
     /// Takes a clock control for the active preview. Start and Stop take precedence.
     fn take_preview_control(&mut self) -> Option<StudioPreviewControl> {
         None

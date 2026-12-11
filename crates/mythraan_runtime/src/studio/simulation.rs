@@ -5,7 +5,7 @@ use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
 use mythraan_physics::{
     BoxGroupError, BoxMotion, BoxPreviewError, FallError, FallingBoxes, Friction, PhysicsPlugin,
-    PreviewSurface, Restitution,
+    PreviewBodySettings, PreviewMass, PreviewSurface, Restitution,
 };
 use mythraan_scene::ScenePhysicsSurface;
 use thiserror::Error;
@@ -20,6 +20,9 @@ use crate::{
 
 #[cfg(test)]
 mod imported_tests;
+
+#[cfg(test)]
+mod mass_tests;
 
 #[cfg(test)]
 mod tests;
@@ -282,9 +285,14 @@ impl Simulation {
         entities: impl IntoIterator<Item = (Entity, BoxMotion)>,
         walking: bool,
     ) -> Result<(), SimulationError> {
-        self.start_preview(world, entities, None, walking, |_| {
-            PreviewSurface::default()
-        })
+        self.start_preview(
+            world,
+            entities,
+            None,
+            walking,
+            |_| PreviewSurface::default(),
+            |_| None,
+        )
     }
 
     #[cfg(test)]
@@ -295,9 +303,14 @@ impl Simulation {
         lift: Entity,
         walking: bool,
     ) -> Result<(), SimulationError> {
-        self.start_preview(world, entities, Some(lift), walking, |_| {
-            PreviewSurface::default()
-        })
+        self.start_preview(
+            world,
+            entities,
+            Some(lift),
+            walking,
+            |_| PreviewSurface::default(),
+            |_| None,
+        )
     }
 
     pub(super) fn start_preview(
@@ -307,6 +320,7 @@ impl Simulation {
         lift: Option<Entity>,
         walking: bool,
         surface_for: impl Fn(Entity) -> PreviewSurface,
+        mass_for: impl Fn(Entity) -> Option<PreviewMass>,
     ) -> Result<(), SimulationError> {
         if walking {
             return Err(SimulationError::Walking);
@@ -321,15 +335,19 @@ impl Simulation {
         let inputs: Vec<_> = authored
             .iter()
             .map(|pose| {
-                let surface = if pose.motion == BoxMotion::Dynamic {
-                    authored_surface(world, pose.entity).unwrap_or_else(|| surface_for(pose.entity))
+                let settings = if pose.motion == BoxMotion::Dynamic {
+                    PreviewBodySettings {
+                        surface: authored_surface(world, pose.entity)
+                            .unwrap_or_else(|| surface_for(pose.entity)),
+                        mass: mass_for(pose.entity),
+                    }
                 } else {
-                    PreviewSurface::default()
+                    PreviewBodySettings::default()
                 };
-                (pose.body_pose, pose.motion, surface)
+                (pose.body_pose, pose.motion, settings)
             })
             .collect();
-        let bodies = FallingBoxes::with_surfaces(&inputs, lift_index).map_err(|error| {
+        let bodies = FallingBoxes::with_body_settings(&inputs, lift_index).map_err(|error| {
             let name = |index| {
                 authored
                     .get(index)

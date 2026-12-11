@@ -491,10 +491,17 @@ fn rebound_preview_replays_and_stop_restores_the_authored_v2_scene() {
     let mut previous = None;
     for steps in [0, 26, 26] {
         preview
-            .start_preview(&world, roles, None, false, |_| PreviewSurface {
-                restitution: bounce,
-                ..PreviewSurface::default()
-            })
+            .start_preview(
+                &world,
+                roles,
+                None,
+                false,
+                |_| PreviewSurface {
+                    restitution: bounce,
+                    ..PreviewSurface::default()
+                },
+                |_| None,
+            )
             .unwrap();
         for _ in 0..19 {
             preview.advance(&mut world, Time::FIXED_STEP).unwrap();

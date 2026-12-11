@@ -724,10 +724,17 @@ fn restitution_follows_dynamic_entities_in_reordered_groups_and_lifts() {
     for lift in [None, Some(platform)] {
         let requested = RefCell::new(Vec::new());
         preview
-            .start_preview(&world, roles, lift, false, |entity| {
-                requested.borrow_mut().push(entity);
-                PreviewSurface::default()
-            })
+            .start_preview(
+                &world,
+                roles,
+                lift,
+                false,
+                |entity| {
+                    requested.borrow_mut().push(entity);
+                    PreviewSurface::default()
+                },
+                |_| None,
+            )
             .unwrap();
         assert_eq!(requested.into_inner(), [observer]);
 

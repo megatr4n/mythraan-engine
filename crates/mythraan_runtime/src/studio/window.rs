@@ -231,16 +231,18 @@ impl EditorWindow {
             restitution: overlay.preview_restitution(world, entity),
             friction: overlay.preview_friction(world, entity),
         };
+        let mass = |entity| overlay.preview_mass(world, entity);
         let result = match request {
             Some(PreviewRequest::Group(StudioPreviewAction::Start(entities))) => self
                 .simulation
-                .start_preview(world, entities, None, self.walking.is_some(), surface),
+                .start_preview(world, entities, None, self.walking.is_some(), surface, mass),
             Some(PreviewRequest::Lift(lift)) => self.simulation.start_preview(
                 world,
                 lift.participants,
                 Some(lift.platform),
                 self.walking.is_some(),
                 surface,
+                mass,
             ),
             Some(PreviewRequest::Group(StudioPreviewAction::Stop)) => {
                 self.simulation.stop(world);
