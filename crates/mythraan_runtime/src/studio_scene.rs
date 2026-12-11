@@ -73,6 +73,9 @@ pub enum StudioSceneError {
     /// An imported placement has coefficients reserved for built-in props.
     #[error("scene object {0} uses physics surface settings reserved for built-in props")]
     ImportedPhysicsSurface(u64),
+    /// An imported placement has an explicit mass reserved for built-in props.
+    #[error("scene object {0} uses a physics mass reserved for built-in props")]
+    ImportedPhysicsMass(u64),
     /// A live prop does not have all of its authored components.
     #[error("studio object {id} is missing {component}")]
     MissingComponent {
@@ -151,8 +154,12 @@ pub(crate) fn build_studio_world_with_models(
     for (order, object) in document.objects().iter().enumerate() {
         let role = document.physics_roles().get(&object.id).copied();
         let surface = document.physics_surfaces().get(&object.id).copied();
+        let mass = document.physics_masses().get(&object.id).copied();
         if surface.is_some() && object.mesh != STUDIO_CUBE_MESH_ID {
             return Err(StudioSceneError::ImportedPhysicsSurface(object.id));
+        }
+        if mass.is_some() && object.mesh != STUDIO_CUBE_MESH_ID {
+            return Err(StudioSceneError::ImportedPhysicsMass(object.id));
         }
         if let Some(role) = role
             && role != ScenePhysicsRole::Static
@@ -221,6 +228,9 @@ pub(crate) fn build_studio_world_with_models(
         }
         if let Some(surface) = surface {
             world.insert(entity, surface)?;
+        }
+        if let Some(mass) = mass {
+            world.insert(entity, mass)?;
         }
     }
     world.propagate_transforms()?;

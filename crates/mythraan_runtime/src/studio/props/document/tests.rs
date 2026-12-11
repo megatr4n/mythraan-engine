@@ -179,6 +179,56 @@ fn physics_surfaces_follow_local_ids_and_reject_imported_placements() {
 }
 
 #[test]
+fn physics_masses_follow_local_ids_and_reject_imported_placements_atomically() {
+    use mythraan_scene::ScenePhysicsMass;
+
+    let (mut world, _, mut props, mut outliner) = studio();
+    let original_targets = outliner.clone();
+    let light = ScenePhysicsMass::new(0.125).unwrap();
+    let heavy = ScenePhysicsMass::new(2.0).unwrap();
+    let document = SceneDocument::new(71, objects())
+        .unwrap()
+        .with_physics_roles([(4, ScenePhysicsRole::Static)])
+        .unwrap()
+        .with_physics_masses([(4, heavy), (19, light)])
+        .unwrap();
+    let canonical = document.to_ron().unwrap();
+    for _ in 0..2 {
+        props
+            .document_request(
+                &mut world,
+                &mut outliner,
+                StudioSceneRequest::Replace(SceneDocument::from_ron(canonical.as_bytes()).unwrap()),
+            )
+            .unwrap();
+        for ((entity, _), (local, mass)) in outliner.iter().zip([(19, light), (4, heavy)]) {
+            assert_eq!(world.get::<StudioId>(*entity).unwrap().local, local);
+            assert_eq!(world.get::<ScenePhysicsMass>(*entity), Some(&mass));
+        }
+        assert_ne!(outliner, original_targets);
+        assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), canonical);
+    }
+
+    let active = outliner.clone();
+    let mut invalid = objects();
+    invalid[1].mesh = AssetId::from_bytes([0xce; 16]);
+    let candidate = SceneDocument::new(71, invalid)
+        .unwrap()
+        .with_physics_masses([(4, heavy)])
+        .unwrap();
+    let error = props
+        .document_request(
+            &mut world,
+            &mut outliner,
+            StudioSceneRequest::Replace(candidate),
+        )
+        .unwrap_err();
+    assert!(matches!(error, StudioSceneError::ImportedPhysicsMass(4)));
+    assert_eq!(outliner, active);
+    assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), canonical);
+}
+
+#[test]
 fn scene_bridge_rejects_unknown_assets_without_replacing_any_live_state() {
     let (mut world, _, mut props, mut outliner) = studio();
     let before = props.snapshot(&world).unwrap().to_ron().unwrap();
