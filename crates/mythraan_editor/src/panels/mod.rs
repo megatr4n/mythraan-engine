@@ -8,14 +8,13 @@ use mythraan_math::{
     transform::{GlobalTransform, Transform},
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
-use mythraan_runtime::{Friction, Restitution};
 use mythraan_runtime::{
     PixelRect, StudioBodyMotion, StudioCollider, StudioColliderRole, StudioEvent, StudioKey,
     StudioLiftRequest, StudioPreviewAction, StudioPreviewControl, StudioProp,
     StudioSimulationUnavailable, StudioView, studio_imported_bounds, studio_outliner,
     validate_studio_collider, validate_studio_simulation,
 };
-use mythraan_scene::ScenePhysicsRole as SimulationRole;
+use mythraan_scene::{ScenePhysicsRole as SimulationRole, ScenePhysicsSurface};
 
 use crate::{
     SceneEdit, SceneHistory, picking,
@@ -77,7 +76,6 @@ pub(crate) struct EditorPanels {
     object_filter: String,
     gizmo: gizmo::Gizmo,
     inspector_draft: Option<inspector::Draft>,
-    physics_preview: physics_preview::Settings,
     viewport_focused: bool,
 }
 
@@ -105,7 +103,6 @@ impl EditorPanels {
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
             inspector_draft: None,
-            physics_preview: physics_preview::Settings::default(),
             viewport_focused: false,
         })
     }
@@ -115,7 +112,6 @@ impl EditorPanels {
     }
 
     pub(crate) fn scene_replaced(&mut self) {
-        self.physics_preview = physics_preview::Settings::default();
         self.simulating = false;
         self.paused = false;
         self.preview_control = None;
@@ -137,7 +133,6 @@ impl EditorPanels {
     }
 
     pub(crate) fn reset_context(&mut self) {
-        self.physics_preview = physics_preview::Settings::default();
         self.context = themed_context();
         self.history = SceneHistory::default();
         self.history_action = None;
@@ -159,14 +154,6 @@ impl EditorPanels {
 
     pub(crate) const fn show_colliders(&self) -> bool {
         self.show_colliders
-    }
-
-    pub(crate) fn restitution_for(&self, world: &World, entity: Entity) -> Restitution {
-        self.physics_preview.get(world, entity).restitution
-    }
-
-    pub(crate) fn friction_for(&self, world: &World, entity: Entity) -> Friction {
-        self.physics_preview.get(world, entity).friction
     }
 
     pub(crate) fn authored_colliders(&self, world: &World) -> Vec<StudioCollider> {
@@ -286,7 +273,6 @@ impl EditorPanels {
         let removed = (editing && !replayed)
             .then(|| self.delete_selected(&input, presented, world))
             .flatten();
-        self.physics_preview.prune(world);
         let objects = if let Some(removed) = removed {
             remaining = objects
                 .iter()
@@ -308,6 +294,7 @@ impl EditorPanels {
         let mut add_prop = None;
         let mut simulation_clicked = false;
         let mut role_edit = None;
+        let mut surface_edit = None;
         let mut pending = None;
         if presented.is_none() {
             self.gizmo.cancel(world);
@@ -541,12 +528,17 @@ impl EditorPanels {
                                         None => world.query::<&SimulationRole>().next().is_none(),
                                     };
                                     if dynamic && studio_imported_bounds(world, entity).is_none() {
-                                        self.physics_preview.show(
+                                        let surface = world
+                                            .get::<ScenePhysicsSurface>(entity)
+                                            .copied()
+                                            .unwrap_or_default();
+                                        surface_edit = physics_preview::show(
                                             ui,
-                                            world,
                                             entity,
-                                            editing && !file_modal,
-                                        );
+                                            surface,
+                                            editing && !file_modal && !replayed,
+                                        )
+                                        .map(|surface| (entity, surface));
                                     }
                                 }
                             });
@@ -583,6 +575,13 @@ impl EditorPanels {
                 self.gizmo.paint(ui, viewport, view, world, self.selected);
             }
         });
+        if !cancel_inspector
+            && let Some((entity, surface)) = surface_edit
+            && let Some(edit) = SceneEdit::physics_surface(world, entity, surface)
+            && let Err(error) = self.history.execute(world, edit)
+        {
+            eprintln!("could not change the studio physics surface: {error}");
+        }
         if let Some((entity, role)) = role_edit {
             if let Some(edit) = SceneEdit::physics_role(world, entity, role)
                 && let Err(error) = self.history.execute(world, edit)
@@ -945,28 +944,24 @@ mod tests {
 
     #[test]
     fn restitution_field_rejects_invalid_text_and_locks_during_preview() {
-        check_coefficient_field("Restitution", 0.0, 0.6, |editor, world, entity| {
-            editor.restitution_for(world, entity).get()
-        });
+        check_coefficient_field("Restitution", 0.0, 0.6, |surface| surface.restitution());
     }
 
     #[test]
     fn friction_field_rejects_invalid_text_and_locks_during_preview() {
-        check_coefficient_field("Friction", 0.5, 0.8, |editor, world, entity| {
-            editor.friction_for(world, entity).get()
-        });
+        check_coefficient_field("Friction", 0.5, 0.8, |surface| surface.friction());
     }
 
     fn check_coefficient_field(
         field: &str,
         default: f32,
         chosen: f32,
-        coefficient: impl Fn(&EditorPanels, &World, Entity) -> f32,
+        coefficient: impl Fn(mythraan_scene::ScenePhysicsSurface) -> f32,
     ) {
         use mythraan_runtime::{
             STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, studio_world_from_document,
         };
-        use mythraan_scene::{SceneDocument, SceneObject};
+        use mythraan_scene::{SceneDocument, SceneObject, ScenePhysicsSurface};
 
         let document = SceneDocument::new(
             2,
@@ -1045,50 +1040,67 @@ mod tests {
             )
             .drop_without_applying_deltas();
         };
-        assert_eq!(coefficient(&editor, &world, cube), default);
+        let surface = |world: &World| {
+            world
+                .get::<ScenePhysicsSurface>(cube)
+                .copied()
+                .unwrap_or_default()
+        };
+        assert_eq!(coefficient(surface(&world)), default);
         let (other, other_text) = if field == "Friction" {
             ("Restitution", "0.00")
         } else {
             ("Friction", "0.50")
         };
-        let other_value = |editor: &EditorPanels, world: &World| {
+        let other_value = |world: &World| {
             if other == "Friction" {
-                editor.friction_for(world, cube).get()
+                surface(world).friction()
             } else {
-                editor.restitution_for(world, cube).get()
+                surface(world).restitution()
             }
         };
         enter(&mut editor, &mut world, other, other_text, "0.35");
-        assert_eq!(other_value(&editor, &world), 0.35);
+        assert_eq!(other_value(&world), 0.35);
+        editor.history.mark_saved();
         let default_text = format!("{default:.2}");
         let chosen_text = format!("{chosen:.2}");
         enter(&mut editor, &mut world, field, &default_text, &chosen_text);
-        assert_eq!(coefficient(&editor, &world, cube), chosen);
-        assert_eq!(other_value(&editor, &world), 0.35);
+        assert_eq!(coefficient(surface(&world)), chosen);
+        assert_eq!(other_value(&world), 0.35);
+        assert!(editor.history.is_dirty());
+        assert!(editor.history.undo(&mut world).unwrap());
+        assert_eq!(coefficient(surface(&world)), default);
+        assert!(!editor.history.is_dirty());
+        assert!(editor.history.redo(&mut world).unwrap());
+        assert_eq!(coefficient(surface(&world)), chosen);
+        editor.history.mark_saved();
         for invalid in ["1.25", "NaN", "-0.1"] {
             enter(&mut editor, &mut world, field, &chosen_text, invalid);
-            assert_eq!(coefficient(&editor, &world, cube), chosen);
+            assert_eq!(coefficient(surface(&world)), chosen);
+            assert!(!editor.history.is_dirty());
         }
 
         editor.simulating = true;
         for paused in [false, true] {
             editor.paused = paused;
             enter(&mut editor, &mut world, field, &chosen_text, "0.2");
-            assert_eq!(coefficient(&editor, &world, cube), chosen);
+            assert_eq!(coefficient(surface(&world)), chosen);
         }
         editor.simulating = false;
         editor.paused = false;
-        assert_eq!(coefficient(&editor, &world, cube), chosen);
+        assert_eq!(coefficient(surface(&world)), chosen);
         assert!(!editor.history.is_dirty());
-        assert!(!editor.history.can_undo());
 
         world.insert(cube, SimulationRole::Static).unwrap();
         let output = draw(&mut editor, &mut world, vec![]);
         let label = find_text(&output.shapes, |text, _| text == field);
         output.drop_without_applying_deltas();
         assert!(label.is_none());
+        assert_eq!(coefficient(surface(&world)), chosen);
         editor.scene_replaced();
-        assert_eq!(coefficient(&editor, &world, cube), default);
+        let (replacement, _) = studio_world_from_document(&document).unwrap();
+        assert_eq!(studio_outliner(&replacement)[0].0, cube);
+        assert_eq!(coefficient(surface(&replacement)), default);
     }
 
     #[test]
