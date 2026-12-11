@@ -8,6 +8,7 @@ use mythraan_math::{
     transform::{GlobalTransform, Transform},
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
+use mythraan_runtime::Restitution;
 use mythraan_runtime::{
     PixelRect, StudioBodyMotion, StudioCollider, StudioColliderRole, StudioEvent, StudioKey,
     StudioLiftRequest, StudioPreviewAction, StudioPreviewControl, StudioProp,
@@ -25,6 +26,7 @@ use crate::{
 mod gizmo;
 mod history_controls;
 mod inspector;
+mod physics_preview;
 
 const FIELD: Color32 = Color32::from_rgb(0x0d, 0x0e, 0x11);
 const HEADER: Color32 = Color32::from_rgb(0x1a, 0x1d, 0x22);
@@ -75,6 +77,7 @@ pub(crate) struct EditorPanels {
     object_filter: String,
     gizmo: gizmo::Gizmo,
     inspector_draft: Option<inspector::Draft>,
+    physics_preview: physics_preview::Settings,
     viewport_focused: bool,
 }
 
@@ -102,6 +105,7 @@ impl EditorPanels {
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
             inspector_draft: None,
+            physics_preview: physics_preview::Settings::default(),
             viewport_focused: false,
         })
     }
@@ -111,6 +115,7 @@ impl EditorPanels {
     }
 
     pub(crate) fn scene_replaced(&mut self) {
+        self.physics_preview = physics_preview::Settings::default();
         self.simulating = false;
         self.paused = false;
         self.preview_control = None;
@@ -132,6 +137,7 @@ impl EditorPanels {
     }
 
     pub(crate) fn reset_context(&mut self) {
+        self.physics_preview = physics_preview::Settings::default();
         self.context = themed_context();
         self.history = SceneHistory::default();
         self.history_action = None;
@@ -153,6 +159,10 @@ impl EditorPanels {
 
     pub(crate) const fn show_colliders(&self) -> bool {
         self.show_colliders
+    }
+
+    pub(crate) fn restitution_for(&self, world: &World, entity: Entity) -> Restitution {
+        self.physics_preview.get(world, entity)
     }
 
     pub(crate) fn authored_colliders(&self, world: &World) -> Vec<StudioCollider> {
@@ -272,6 +282,7 @@ impl EditorPanels {
         let removed = (editing && !replayed)
             .then(|| self.delete_selected(&input, presented, world))
             .flatten();
+        self.physics_preview.prune(world);
         let objects = if let Some(removed) = removed {
             remaining = objects
                 .iter()
@@ -520,6 +531,18 @@ impl EditorPanels {
                                         .inner
                                     {
                                         pending = Some((entity, frame));
+                                    }
+                                    let dynamic = match world.get::<SimulationRole>(entity) {
+                                        Some(role) => *role == SimulationRole::Dynamic,
+                                        None => world.query::<&SimulationRole>().next().is_none(),
+                                    };
+                                    if dynamic && studio_imported_bounds(world, entity).is_none() {
+                                        self.physics_preview.show(
+                                            ui,
+                                            world,
+                                            entity,
+                                            editing && !file_modal,
+                                        );
                                     }
                                 }
                             });
