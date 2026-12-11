@@ -10,6 +10,10 @@ pub(crate) fn raised_cube() -> (World, Entity, Transform) {
         rotation: Quat::from_rotation_y(0.4),
         ..Transform::IDENTITY
     };
+    raised_prop(transform)
+}
+
+pub(crate) fn raised_prop(transform: Transform) -> (World, Entity, Transform) {
     let document = SceneDocument::new(
         2,
         vec![SceneObject {
@@ -24,6 +28,36 @@ pub(crate) fn raised_cube() -> (World, Entity, Transform) {
     let (world, _) = studio_world_from_document(&document).unwrap();
     let cube = world.query::<&Transform>().next().unwrap().0;
     (world, cube, transform)
+}
+
+pub(crate) fn tilted_props() -> [Transform; 3] {
+    [
+        (Vec3::ONE, Quat::from_rotation_x(0.38)),
+        (
+            Vec3::new(1.8, 1.4, 0.3),
+            Quat::from_rotation_z(0.35) * Quat::from_rotation_x(0.28),
+        ),
+        (Vec3::new(0.55, 2.1, 0.55), Quat::from_rotation_z(0.48)),
+    ]
+    .map(|(scale, rotation)| Transform {
+        translation: Vec3::Y * 2.5,
+        rotation,
+        scale,
+    })
+}
+
+#[test]
+fn simulation_validates_all_tilted_props_and_reports_floor_overlap() {
+    for transform in tilted_props() {
+        let (mut world, entity, _) = raised_prop(transform);
+        assert!(studio_can_simulate(&world, entity));
+        world.get_mut::<Transform>(entity).unwrap().translation.y = 0.0;
+        assert!(!studio_can_simulate(&world, entity));
+        assert_eq!(
+            validate_studio_simulation(&world, entity),
+            Err(StudioSimulationUnavailable::BelowFloor)
+        );
+    }
 }
 
 #[test]

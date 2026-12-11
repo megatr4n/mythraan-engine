@@ -16,7 +16,9 @@ pub use studio_scene::{
     STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioSceneError, StudioSceneRequest,
     StudioSceneResponse, studio_world_from_document,
 };
-pub use studio_simulation::studio_can_simulate;
+pub use studio_simulation::{
+    StudioSimulationUnavailable, studio_can_simulate, validate_studio_simulation,
+};
 pub use studio_target::StudioTarget;
 
 pub use studio_input::{

@@ -2,8 +2,10 @@ use mythraan_math::glam::Vec3;
 
 use super::*;
 use crate::{
-    StudioSceneRequest, StudioSceneResponse, studio::props::StudioProps, studio_outliner,
-    studio_simulation::tests::raised_cube,
+    StudioSceneRequest, StudioSceneResponse,
+    studio::props::StudioProps,
+    studio_outliner,
+    studio_simulation::tests::{raised_cube, raised_prop, tilted_props},
 };
 
 #[test]
@@ -47,6 +49,66 @@ fn authored_pose_never_writes_to_reused_slots_or_another_scene() {
         replacement.get::<Transform>(replacement_cube),
         Some(&different_pose)
     );
+}
+
+#[test]
+fn authored_pose_restores_each_tilt_and_nonuniform_scale() {
+    for transform in tilted_props() {
+        let (mut world, entity, original) = raised_prop(transform);
+        let saved = AuthoredPose::capture(&world, entity).unwrap();
+        saved.apply(&mut world, Transform::IDENTITY).unwrap();
+        saved.restore(&mut world);
+        assert_eq!(world.get::<Transform>(entity), Some(&original));
+    }
+}
+
+#[test]
+fn tilted_prop_sessions_restore_the_authored_document_on_each_stop() {
+    for transform in tilted_props() {
+        let (mut world, entity, authored) = raised_prop(transform);
+        let mut props = StudioProps::new(&mut world).unwrap();
+        let mut outliner = studio_outliner(&world);
+        let mut snapshot = |world: &mut World| {
+            let StudioSceneResponse::Snapshot(document) = props
+                .document_request(world, &mut outliner, StudioSceneRequest::Snapshot)
+                .unwrap()
+            else {
+                panic!("expected a V1 snapshot");
+            };
+            document.to_ron().unwrap().into_bytes()
+        };
+        let original = snapshot(&mut world);
+        let mut simulation = Simulation::default();
+        let mut early_pose = None;
+        for ticks in [18, 240, 18] {
+            simulation.start(&world, entity, false).unwrap();
+            for _ in 0..ticks {
+                simulation.advance(&mut world, Time::FIXED_STEP).unwrap();
+            }
+            let pose = *world.get::<Transform>(entity).unwrap();
+            assert!(pose.translation.y < authored.translation.y - 0.15);
+            assert_eq!(pose.scale, authored.scale);
+            if ticks == 18 {
+                assert_eq!(*early_pose.get_or_insert(pose), pose);
+            } else {
+                assert!(pose.translation.y < early_pose.unwrap().translation.y);
+            }
+            simulation.stop(&mut world);
+            assert_eq!(world.get::<Transform>(entity), Some(&authored));
+            assert_eq!(snapshot(&mut world), original);
+        }
+
+        world.get_mut::<Transform>(entity).unwrap().translation.y = 0.0;
+        let invalid = snapshot(&mut world);
+        assert!(matches!(
+            simulation.start(&world, entity, false),
+            Err(SimulationError::Selection(
+                StudioSimulationUnavailable::BelowFloor
+            ))
+        ));
+        assert!(!simulation.active());
+        assert_eq!(snapshot(&mut world), invalid);
+    }
 }
 
 #[test]
@@ -105,7 +167,7 @@ fn studio_simulation_failure_rolls_back_the_preview() {
         .app
         .world_mut()
         .resources_mut()
-        .remove::<FallingCube>();
+        .remove::<FallingBox>();
 
     assert!(simulation.advance(&mut world, Time::FIXED_STEP).is_err());
     assert!(!simulation.active());

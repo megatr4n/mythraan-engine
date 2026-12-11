@@ -3,10 +3,10 @@ use std::time::Duration;
 use mythraan_app::{App, AppError, Time};
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
-use mythraan_physics::{FallError, FallingCube, PhysicsPlugin};
+use mythraan_physics::{FallError, FallingBox, PhysicsPlugin};
 use thiserror::Error;
 
-use crate::{StudioTarget, studio_simulation::cube_pose};
+use crate::{StudioSimulationUnavailable, StudioTarget, studio_simulation::box_pose};
 
 #[cfg(test)]
 mod tests;
@@ -15,11 +15,11 @@ mod tests;
 pub(super) enum SimulationError {
     #[error("Leave Walk Mode before starting simulation.")]
     Walking,
-    #[error("Select a built-in upright cube with uniform scale on or above the floor.")]
-    InvalidSelection,
-    #[error("The simulated cube is no longer in the active scene.")]
+    #[error(transparent)]
+    Selection(#[from] StudioSimulationUnavailable),
+    #[error("The simulated object is no longer in the active scene.")]
     StaleTarget,
-    #[error("The simulation lost its cube state or clock.")]
+    #[error("The simulation lost its body state or clock.")]
     MissingState,
     #[error(transparent)]
     Physics(#[from] FallError),
@@ -34,11 +34,11 @@ struct AuthoredPose {
 }
 
 impl AuthoredPose {
-    fn capture(world: &World, entity: Entity) -> Option<Self> {
-        Some(Self {
+    fn capture(world: &World, entity: Entity) -> Result<Self, SimulationError> {
+        Ok(Self {
             entity,
-            target: StudioTarget::capture(world, entity)?,
-            transform: cube_pose(world, entity)?,
+            target: StudioTarget::capture(world, entity).ok_or(SimulationError::StaleTarget)?,
+            transform: box_pose(world, entity)?,
         })
     }
 
@@ -72,11 +72,11 @@ impl Session {
         let time = resources
             .get::<Time>()
             .ok_or(SimulationError::MissingState)?;
-        let cube = resources
-            .get::<FallingCube>()
+        let body = resources
+            .get::<FallingBox>()
             .ok_or(SimulationError::MissingState)?;
         self.authored
-            .apply(world, cube.pose(time.interpolation_alpha() as f32)?)
+            .apply(world, body.pose(time.interpolation_alpha() as f32)?)
     }
 }
 
@@ -100,11 +100,11 @@ impl Simulation {
         if self.active() {
             return Ok(());
         }
-        let authored =
-            AuthoredPose::capture(world, entity).ok_or(SimulationError::InvalidSelection)?;
+        let authored = AuthoredPose::capture(world, entity)?;
         let mut app = App::new();
-        app.insert_resource(FallingCube::new(authored.transform)?)
-            .add_plugin(PhysicsPlugin);
+        let body =
+            FallingBox::new(authored.transform).map_err(StudioSimulationUnavailable::from)?;
+        app.insert_resource(body).add_plugin(PhysicsPlugin);
         self.0 = Some(Session { authored, app });
         Ok(())
     }
