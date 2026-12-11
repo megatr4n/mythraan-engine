@@ -23,10 +23,10 @@ pub use studio_simulation::{
 pub use studio_target::StudioTarget;
 
 pub use studio_input::{
-    PixelRect, StudioBenchmark, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey,
-    StudioModifiers, StudioOptions, StudioOverlay, StudioProp, StudioSimulationAction,
-    StudioSimulationRequest, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio,
-    run_studio_layout_preview, run_studio_with_options,
+    PixelRect, StudioBenchmark, StudioBodyMotion, StudioCursor, StudioEvent, StudioFrame,
+    StudioInput, StudioKey, StudioModifiers, StudioOptions, StudioOverlay, StudioPreviewAction,
+    StudioProp, StudioSimulationAction, StudioSimulationRequest, StudioView, UiFrame, UiMesh,
+    UiTextureUpdate, UiVertex, run_studio, run_studio_layout_preview, run_studio_with_options,
 };
 
 #[cfg(target_os = "macos")]

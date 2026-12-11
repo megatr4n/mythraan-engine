@@ -134,6 +134,18 @@ pub enum StudioSimulationAction {
     Stop,
 }
 
+/// Physics role of a Studio preview participant.
+pub use mythraan_physics::BoxMotion as StudioBodyMotion;
+
+/// A frame-boundary request with explicit roles for the preview group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StudioPreviewAction {
+    /// Starts all participants together with their specified body roles.
+    Start(Vec<(Entity, StudioBodyMotion)>),
+    /// Restores the authored poses and stops the preview.
+    Stop,
+}
+
 /// Draw and input requests produced by the editor.
 pub struct StudioFrame {
     /// Meshes and atlas changes for the whole native window.
@@ -199,6 +211,19 @@ pub trait StudioOverlay {
         self.take_simulation_request().map(|request| match request {
             StudioSimulationRequest::Start(entity) => StudioSimulationAction::Start(vec![entity]),
             StudioSimulationRequest::Stop => StudioSimulationAction::Stop,
+        })
+    }
+
+    /// Takes a role-aware preview action, treating bodies from older overlays as dynamic.
+    fn take_preview_action(&mut self) -> Option<StudioPreviewAction> {
+        self.take_simulation_action().map(|action| match action {
+            StudioSimulationAction::Start(entities) => StudioPreviewAction::Start(
+                entities
+                    .into_iter()
+                    .map(|entity| (entity, StudioBodyMotion::Dynamic))
+                    .collect(),
+            ),
+            StudioSimulationAction::Stop => StudioPreviewAction::Stop,
         })
     }
 
@@ -297,6 +322,25 @@ mod simulation_action_tests {
         assert_eq!(
             overlay.take_simulation_action(),
             Some(StudioSimulationAction::Stop)
+        );
+    }
+
+    #[test]
+    fn preview_actions_adapt_existing_overlays_to_dynamic_roles() {
+        let entity = World::new().spawn().unwrap();
+        let mut overlay = LegacyOverlay(Some(StudioSimulationRequest::Start(entity)));
+        assert_eq!(
+            overlay.take_preview_action(),
+            Some(StudioPreviewAction::Start(vec![(
+                entity,
+                StudioBodyMotion::Dynamic
+            )]))
+        );
+        assert_eq!(overlay.take_preview_action(), None);
+        overlay.0 = Some(StudioSimulationRequest::Stop);
+        assert_eq!(
+            overlay.take_preview_action(),
+            Some(StudioPreviewAction::Stop)
         );
     }
 }

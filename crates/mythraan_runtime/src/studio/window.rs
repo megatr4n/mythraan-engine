@@ -24,8 +24,8 @@ use winit::{
 };
 
 use crate::{
-    STUDIO_CUBE_MESH_ID, StudioInput, StudioOptions, StudioOverlay, StudioSceneRequest,
-    StudioSceneResponse, StudioSimulationAction, StudioView,
+    STUDIO_CUBE_MESH_ID, StudioInput, StudioOptions, StudioOverlay, StudioPreviewAction,
+    StudioSceneRequest, StudioSceneResponse, StudioView,
     studio_edit::sync_model_parts,
     studio_outliner,
     window::timing::{SceneTrace, Timing},
@@ -203,19 +203,16 @@ impl EditorWindow {
         &mut self,
         world: &mut World,
         overlay: &mut dyn StudioOverlay,
-        request: Option<StudioSimulationAction>,
+        request: Option<StudioPreviewAction>,
         elapsed: Duration,
     ) {
         let was_active = self.simulation.active();
         let result = match request {
-            Some(StudioSimulationAction::Start(entities)) => self.simulation.start(
-                world,
-                entities
-                    .into_iter()
-                    .map(|entity| (entity, mythraan_physics::BoxMotion::Dynamic)),
-                self.walking.is_some(),
-            ),
-            Some(StudioSimulationAction::Stop) => {
+            Some(StudioPreviewAction::Start(entities)) => {
+                self.simulation
+                    .start(world, entities, self.walking.is_some())
+            }
+            Some(StudioPreviewAction::Stop) => {
                 self.simulation.stop(world);
                 Ok(())
             }
@@ -434,7 +431,7 @@ impl Active {
         let outcome = if let (Some(editor), Some(overlay)) = (&mut self.editor, overlay) {
             let size = self.window.inner_size();
             let simulation = overlay
-                .take_simulation_action()
+                .take_preview_action()
                 .filter(|_| self.benchmark.is_none());
             let allow_edits = !editor.simulation.active() && simulation.is_none();
             if allow_edits && let Some(request) = overlay.take_scene_request() {
@@ -838,7 +835,7 @@ impl ApplicationHandler for App {
                     editor.simulate(
                         &mut active.world,
                         overlay.as_mut(),
-                        Some(StudioSimulationAction::Stop),
+                        Some(StudioPreviewAction::Stop),
                         Duration::ZERO,
                     );
                 }
