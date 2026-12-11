@@ -83,6 +83,6 @@ impl FallingBox {
     ///
     /// Returns [`FallError::InvalidPose`] after a backend failure or for a nonfinite blend.
     pub fn pose(&self, alpha: f32) -> Result<Transform, FallError> {
-        self.0.pose(alpha)
+        self.0.pose(0, alpha)
     }
 }

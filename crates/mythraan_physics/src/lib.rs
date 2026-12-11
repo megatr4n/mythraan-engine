@@ -12,12 +12,17 @@ use thiserror::Error;
 
 mod box_drop;
 mod fixed;
+mod group_drop;
 
 #[cfg(test)]
 mod box_tests;
 
+#[cfg(test)]
+mod group_tests;
+
 pub use box_drop::{BoxStartError, FallingBox};
 pub use fixed::PhysicsPlugin;
+pub use group_drop::{BoxGroupError, FallingBoxes};
 
 #[cfg(test)]
 mod tests;
@@ -76,20 +81,28 @@ impl FallingCube {
     ///
     /// Returns [`FallError::InvalidPose`] after a backend failure or for a nonfinite blend.
     pub fn pose(&self, alpha: f32) -> Result<Transform, FallError> {
-        self.0.pose(alpha)
+        self.0.pose(0, alpha)
     }
 }
 
 struct DropSimulation {
     world: PhysicsWorld,
-    body: RigidBodyHandle,
+    bodies: Vec<DropBody>,
+    failed: bool,
+}
+
+struct DropBody {
+    handle: RigidBodyHandle,
     previous: Transform,
-    current: Result<Transform, FallError>,
+    current: Transform,
 }
 
 impl DropSimulation {
     fn new(transform: Transform) -> Self {
-        let half = transform.scale * 0.5;
+        Self::with_boxes(&[transform])
+    }
+
+    fn with_boxes(transforms: &[Transform]) -> Self {
         let mut world = PhysicsWorld {
             gravity: Vec3::NEG_Y * 9.81,
             integration_parameters: IntegrationParameters {
@@ -99,58 +112,73 @@ impl DropSimulation {
             ..PhysicsWorld::default()
         };
         world.insert_collider(ColliderBuilder::new(SharedShape::halfspace(Vec3::Y)), None);
-        let (body, _) = world.insert(
-            RigidBodyBuilder::dynamic()
-                .pose(Pose::from_parts(transform.translation, transform.rotation)),
-            ColliderBuilder::cuboid(half.x, half.y, half.z).restitution(0.0),
-        );
+        let bodies = transforms
+            .iter()
+            .map(|&transform| {
+                let half = transform.scale * 0.5;
+                let (handle, _) = world.insert(
+                    RigidBodyBuilder::dynamic()
+                        .pose(Pose::from_parts(transform.translation, transform.rotation)),
+                    ColliderBuilder::cuboid(half.x, half.y, half.z).restitution(0.0),
+                );
+                DropBody {
+                    handle,
+                    previous: transform,
+                    current: transform,
+                }
+            })
+            .collect();
         Self {
             world,
-            body,
-            previous: transform,
-            current: Ok(transform),
+            bodies,
+            failed: false,
         }
     }
 
     fn step(&mut self) {
-        let Ok(previous) = self.current else {
+        if self.failed {
             return;
-        };
+        }
         self.world.step();
-        self.previous = previous;
-        self.current = self
-            .world
-            .bodies
-            .get(self.body)
-            .and_then(|body| {
-                let translation = body.translation();
-                let rotation = *body.rotation();
-                (self.world.quarantine().is_empty()
-                    && translation.is_finite()
-                    && rotation.is_normalized())
-                .then_some(Transform {
-                    translation,
-                    rotation,
-                    ..previous
-                })
-            })
-            .ok_or(FallError::InvalidPose);
+        self.failed = !self.world.quarantine().is_empty();
+        for body in &mut self.bodies {
+            let Some(simulated) = self.world.bodies.get(body.handle) else {
+                self.failed = true;
+                break;
+            };
+            let translation = simulated.translation();
+            let rotation = *simulated.rotation();
+            if !translation.is_finite() || !rotation.is_normalized() {
+                self.failed = true;
+                break;
+            }
+            body.previous = body.current;
+            body.current.translation = translation;
+            body.current.rotation = rotation;
+        }
     }
 
-    fn pose(&self, alpha: f32) -> Result<Transform, FallError> {
-        let current = self.current?;
-        if !alpha.is_finite() {
+    fn pose(&self, index: usize, alpha: f32) -> Result<Transform, FallError> {
+        if self.failed || !alpha.is_finite() {
             return Err(FallError::InvalidPose);
         }
-        if alpha >= 1.0 || self.previous == current {
+        let body = self.bodies.get(index).ok_or(FallError::InvalidPose)?;
+        let current = body.current;
+        let previous = body.previous;
+        if alpha >= 1.0 || previous == current {
             return Ok(current);
         }
         if alpha <= 0.0 {
-            return Ok(self.previous);
+            return Ok(previous);
+        }
+        let translation = previous.translation.lerp(current.translation, alpha);
+        let rotation = previous.rotation.slerp(current.rotation, alpha);
+        if !translation.is_finite() || !rotation.is_normalized() {
+            return Err(FallError::InvalidPose);
         }
         Ok(Transform {
-            translation: self.previous.translation.lerp(current.translation, alpha),
-            rotation: self.previous.rotation.slerp(current.rotation, alpha),
+            translation,
+            rotation,
             scale: current.scale,
         })
     }
