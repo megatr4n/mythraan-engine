@@ -6,6 +6,49 @@ use mythraan_math::{
 use super::{BoxGroupError, BoxMotion, BoxPreviewError, BoxStartError, FallingBoxes};
 
 #[test]
+fn auto_mass_preserves_the_legacy_trace_and_ignores_fixed_overrides() {
+    use crate::{PreviewBodySettings, PreviewMass};
+
+    let ramp = boxed(Vec3::Y, Quat::IDENTITY, Vec3::new(2.0, 0.25, 2.0));
+    let cube = boxed(Vec3::Y * 3.0, Quat::IDENTITY, Vec3::ONE);
+    let legacy_inputs = [(ramp, BoxMotion::Static), (cube, BoxMotion::Dynamic)];
+    let inputs = [
+        (
+            ramp,
+            BoxMotion::Static,
+            PreviewBodySettings {
+                mass: PreviewMass::new(100.0),
+                ..PreviewBodySettings::default()
+            },
+        ),
+        (cube, BoxMotion::Dynamic, PreviewBodySettings::default()),
+    ];
+    for lift in [None, Some(0)] {
+        let mut legacy = if let Some(index) = lift {
+            FallingBoxes::with_lift(&legacy_inputs, index).unwrap()
+        } else {
+            FallingBoxes::with_bodies(&legacy_inputs).unwrap()
+        };
+        let mut preview = FallingBoxes::with_body_settings(&inputs, lift).unwrap();
+        let colliders = &preview.0.world.colliders;
+        let platform = colliders.iter().find_map(|(_, collider)| {
+            let cuboid = collider.shape().as_cuboid()?;
+            (cuboid.half_extents == ramp.scale * 0.5).then_some(collider)
+        });
+        assert_eq!(platform.unwrap().mass(), 1.0);
+        let ticks = if cfg!(miri) { 100 } else { 300 };
+        for _ in 0..ticks {
+            legacy.step();
+            preview.step();
+            assert_eq!(preview.pose(1, 1.0), legacy.pose(1, 1.0));
+            if lift.is_some() {
+                assert_eq!(preview.pose(0, 1.0), legacy.pose(0, 1.0));
+            }
+        }
+    }
+}
+
+#[test]
 fn preview_friction_changes_sliding_on_a_tilted_platform() {
     use crate::{Friction, PreviewSurface};
 
