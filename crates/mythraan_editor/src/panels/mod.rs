@@ -11,7 +11,7 @@ use mythraan_reflect::{RegisterTypeError, TypeRegistry};
 use mythraan_runtime::{
     PixelRect, StudioBodyMotion, StudioCollider, StudioColliderRole, StudioEvent, StudioKey,
     StudioLiftRequest, StudioPreviewAction, StudioProp, StudioSimulationUnavailable, StudioView,
-    studio_outliner, validate_studio_body, validate_studio_simulation,
+    studio_imported_bounds, studio_outliner, validate_studio_collider, validate_studio_simulation,
 };
 
 use crate::{
@@ -665,6 +665,27 @@ fn panel_heading(ui: &mut egui::Ui, label: &'static str) {
         });
 }
 
+fn simulation_options(
+    ui: &mut egui::Ui,
+    role: &mut Option<SimulationRole>,
+    imported: bool,
+    dynamic_available: bool,
+    static_available: bool,
+) {
+    ui.selectable_value(role, None, "Off");
+    if !imported {
+        ui.add_enabled_ui(dynamic_available, |ui| {
+            ui.selectable_value(role, Some(SimulationRole::Dynamic), "Dynamic");
+        });
+    }
+    ui.add_enabled_ui(static_available, |ui| {
+        ui.selectable_value(role, Some(SimulationRole::Static), "Static");
+        if !imported {
+            ui.selectable_value(role, Some(SimulationRole::Lift), "Lift");
+        }
+    });
+}
+
 fn show_outliner(
     ui: &mut egui::Ui,
     world: &World,
@@ -721,9 +742,9 @@ fn show_outliner(
                             .iter()
                             .find_map(|&(marked, role)| (marked == *entity).then_some(role));
                         let mut role = old_role;
-                        let static_available =
-                            validate_studio_body(world, *entity, StudioBodyMotion::Static).is_ok();
-                        ui.add_enabled_ui(static_available || role.is_some(), |ui| {
+                        let static_status =
+                            validate_studio_collider(world, *entity, StudioColliderRole::Static);
+                        ui.add_enabled_ui(static_status.is_ok() || role.is_some(), |ui| {
                             egui::ComboBox::from_id_salt("simulation-role")
                                 .width(68.0)
                                 .selected_text(match role {
@@ -733,30 +754,21 @@ fn show_outliner(
                                     Some(SimulationRole::Lift) => "Lift",
                                 })
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut role, None, "Off");
-                                    ui.add_enabled_ui(
+                                    let imported = studio_imported_bounds(world, *entity).is_some();
+                                    simulation_options(
+                                        ui,
+                                        &mut role,
+                                        imported,
                                         validate_studio_simulation(world, *entity).is_ok(),
-                                        |ui| {
-                                            ui.selectable_value(
-                                                &mut role,
-                                                Some(SimulationRole::Dynamic),
-                                                "Dynamic",
-                                            );
-                                        },
+                                        static_status.is_ok(),
                                     );
-                                    ui.add_enabled_ui(static_available, |ui| {
-                                        ui.selectable_value(
-                                            &mut role,
-                                            Some(SimulationRole::Static),
-                                            "Static",
-                                        );
-                                        ui.selectable_value(
-                                            &mut role,
-                                            Some(SimulationRole::Lift),
-                                            "Lift",
-                                        );
-                                    });
                                 });
+                        })
+                        .response
+                        .on_disabled_hover_ui(|ui| {
+                            if let Err(reason) = static_status {
+                                ui.label(reason.to_string());
+                            }
                         });
                         if role != old_role {
                             simulation_roles.retain(|&(marked, _)| marked != *entity);
@@ -894,6 +906,23 @@ fn themed_context() -> egui::Context {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_collider_menu_offers_only_off_and_static() {
+        let mut role = None;
+        let context = themed_context();
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            simulation_options(ui, &mut role, true, false, true);
+        });
+        output.textures_delta.clear();
+        for label in ["Off", "Static"] {
+            assert!(find_text(&output.shapes, |text, _| text == label).is_some());
+        }
+        for label in ["Dynamic", "Lift"] {
+            assert!(find_text(&output.shapes, |text, _| text == label).is_none());
+        }
+        assert!(role.is_none());
+    }
 
     #[test]
     fn view_menu_toggles_collider_diagnostics_during_simulation() {
