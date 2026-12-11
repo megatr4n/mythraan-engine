@@ -536,3 +536,36 @@ fn studio_simulation_failure_rolls_back_the_preview() {
         poses
     );
 }
+
+#[test]
+fn lift_restores_both_movers_if_physics_state_is_lost() {
+    let (mut world, ids @ [lift, cube, _], authored) = lift_fixture();
+    let mut preview = Simulation::default();
+    preview
+        .start_lift(
+            &world,
+            [(lift, BoxMotion::Static), (cube, BoxMotion::Dynamic)],
+            lift,
+            false,
+        )
+        .unwrap();
+    for _ in 0..180 {
+        preview.advance(&mut world, Time::FIXED_STEP).unwrap();
+    }
+    assert_ne!(world.get::<Transform>(lift), Some(&authored[0]));
+    assert_ne!(world.get::<Transform>(cube), Some(&authored[1]));
+    preview
+        .0
+        .as_mut()
+        .unwrap()
+        .app
+        .world_mut()
+        .resources_mut()
+        .remove::<FallingBoxes>();
+    assert!(matches!(
+        preview.advance(&mut world, Time::FIXED_STEP),
+        Err(SimulationError::MissingState)
+    ));
+    assert!(!preview.active());
+    assert_eq!(ids.map(|id| *world.get::<Transform>(id).unwrap()), authored);
+}
