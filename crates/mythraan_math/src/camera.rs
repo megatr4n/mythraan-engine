@@ -115,6 +115,23 @@ mod tests {
     }
 
     #[test]
+    fn projection_preserves_webgpu_clip_edges() {
+        let near = 0.25;
+        let aspect = 16.0 / 9.0;
+        let projection = reversed_perspective(PI / 3.0, aspect, near).unwrap();
+        let half_height = near / 3.0_f32.sqrt();
+        for sign in [-1.0, 1.0] {
+            let point = Vec3::new(sign * half_height * aspect, sign * half_height, -near);
+            assert!(
+                projection
+                    .project_point3(point)
+                    .abs_diff_eq(Vec3::new(sign, sign, 1.0), 1e-6)
+            );
+        }
+        assert!(projection.project_point3(Vec3::NEG_Z * (near * 0.5)).z > 1.0);
+    }
+
+    #[test]
     fn view_and_projection_follow_model_transform_in_order() {
         let model = Transform {
             translation: Vec3::new(1.0, 0.0, -1.0),
