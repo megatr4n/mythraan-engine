@@ -22,7 +22,7 @@ mod group_tests;
 
 pub use box_drop::{BoxStartError, FallingBox};
 pub use fixed::PhysicsPlugin;
-pub use group_drop::{BoxGroupError, BoxMotion, BoxPreviewError, FallingBoxes};
+pub use group_drop::{BoxGroupError, BoxMotion, BoxPreviewError, FallingBoxes, PreviewCuboid};
 
 #[cfg(test)]
 mod tests;
@@ -139,8 +139,9 @@ impl DropSimulation {
             .into_iter()
             .enumerate()
             .map(|(index, (transform, motion))| {
-                let half = transform.scale * 0.5;
-                let pose = Pose::from_parts(transform.translation, transform.rotation);
+                let shape = PreviewCuboid::from_valid_transform(transform);
+                let half = shape.half_extents;
+                let pose = Pose::from_parts(shape.center, shape.rotation);
                 let collider = ColliderBuilder::cuboid(half.x, half.y, half.z).restitution(0.0);
                 let is_lift = lift_index == Some(index);
                 if motion == BoxMotion::Static && !is_lift {

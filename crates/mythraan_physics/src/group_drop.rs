@@ -1,5 +1,5 @@
 use mythraan_math::{
-    glam::{DMat3, DVec3},
+    glam::{DMat3, DVec3, Quat, Vec3},
     transform::Transform,
 };
 use thiserror::Error;
@@ -47,7 +47,38 @@ pub enum BoxMotion {
     Static,
 }
 
+/// A preview collider expressed in world units without backend types.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreviewCuboid {
+    /// Center in world space.
+    pub center: Vec3,
+    /// Rotation from box space to world space.
+    pub rotation: Quat,
+    /// Positive half-extents in local box space.
+    pub half_extents: Vec3,
+}
+
+impl PreviewCuboid {
+    pub(crate) fn from_valid_transform(transform: Transform) -> Self {
+        Self {
+            center: transform.translation,
+            rotation: transform.rotation,
+            half_extents: transform.scale * 0.5,
+        }
+    }
+}
+
 impl BoxMotion {
+    /// Describes the collider this role would build at the authored transform.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same error as [`Self::validate`] for an invalid starting pose.
+    pub fn cuboid(self, transform: Transform) -> Result<PreviewCuboid, BoxStartError> {
+        self.validate(transform)?;
+        Ok(PreviewCuboid::from_valid_transform(transform))
+    }
+
     /// Checks whether a transform is valid for this role.
     ///
     /// # Errors

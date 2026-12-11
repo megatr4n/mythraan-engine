@@ -5,6 +5,60 @@ use mythraan_math::{
 
 use super::{BoxGroupError, BoxMotion, BoxPreviewError, BoxStartError, FallingBoxes};
 
+#[test]
+fn preview_cuboid_matches_the_solver_wall_corners() {
+    let wall = boxed(
+        Vec3::new(2.0, 1.4, -1.3),
+        Quat::from_rotation_z(0.31) * Quat::from_rotation_x(-0.22),
+        Vec3::new(0.3, 1.4, 3.1),
+    );
+    let cube = boxed(Vec3::Y * 5.0, Quat::IDENTITY, Vec3::ONE);
+    let simulation =
+        FallingBoxes::with_bodies(&[(wall, BoxMotion::Static), (cube, BoxMotion::Dynamic)])
+            .unwrap();
+    let collider = simulation
+        .0
+        .world
+        .colliders
+        .iter()
+        .find_map(|(_, collider)| {
+            (collider.parent().is_none() && collider.shape().as_cuboid().is_some())
+                .then_some(collider)
+        })
+        .unwrap();
+    let model = BoxMotion::Static.cuboid(wall).unwrap();
+    let pose = collider.position();
+    let half = collider.shape().as_cuboid().unwrap().half_extents;
+    for mask in 0..8 {
+        let sign = |bit| if mask & bit == 0 { -1.0 } else { 1.0 };
+        let corner = Vec3::new(sign(1), sign(2), sign(4));
+        let expected = pose.translation + pose.rotation * (half * corner);
+        let actual = model.center + model.rotation * (model.half_extents * corner);
+        assert!(
+            actual.abs_diff_eq(expected, 1e-6),
+            "{actual:?} != {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn preview_cuboid_uses_the_same_role_validation_as_start() {
+    let buried = boxed(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
+    assert_eq!(
+        BoxMotion::Dynamic.cuboid(buried),
+        Err(BoxStartError::BelowFloor)
+    );
+    assert!(BoxMotion::Static.cuboid(buried).is_ok());
+    let invalid = Transform {
+        scale: Vec3::ZERO,
+        ..buried
+    };
+    assert_eq!(
+        BoxMotion::Static.cuboid(invalid),
+        Err(BoxStartError::InvalidPose)
+    );
+}
+
 fn boxed(translation: Vec3, rotation: Quat, scale: Vec3) -> Transform {
     Transform {
         translation,
