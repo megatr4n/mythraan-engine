@@ -6,6 +6,62 @@ use mythraan_math::{
 use super::{BoxGroupError, BoxMotion, BoxPreviewError, BoxStartError, FallingBoxes};
 
 #[test]
+fn preview_friction_changes_sliding_on_a_tilted_platform() {
+    use crate::{Friction, PreviewSurface};
+
+    let rotation = Quat::from_rotation_z(25.0_f32.to_radians());
+    let normal = rotation * Vec3::Y;
+    let downhill = rotation * Vec3::NEG_X;
+    let ramp = boxed(Vec3::Y * 3.2, rotation, Vec3::new(12.0, 0.2, 3.0));
+    let cube = boxed(ramp.translation + normal * 0.72, rotation, Vec3::ONE);
+    let top = ramp.translation + normal * 0.1;
+    let trace = |coefficient| {
+        let surface = PreviewSurface {
+            friction: Friction::new(coefficient).unwrap(),
+            ..PreviewSurface::default()
+        };
+        let mut preview = FallingBoxes::with_surfaces(
+            &[
+                (ramp, BoxMotion::Static, PreviewSurface::default()),
+                (cube, BoxMotion::Dynamic, surface),
+            ],
+            None,
+        )
+        .unwrap();
+        let contact = (0..45)
+            .find_map(|_| {
+                preview.step();
+                let pose = preview.pose(1, 1.0).unwrap();
+                let radius = (pose.rotation.conjugate() * normal)
+                    .abs()
+                    .dot(pose.scale * 0.5);
+                ((pose.translation - top).dot(normal) - radius <= 0.003).then_some(pose)
+            })
+            .expect("cube contacts the ramp");
+        (0..90)
+            .map(|_| {
+                preview.step();
+                let pose = preview.pose(1, 1.0).unwrap();
+                let local = rotation.conjugate() * (pose.translation - top);
+                assert!(local.x.abs() < 5.0 && local.z.abs() < 0.9, "{local}");
+                assert!(local.y > 0.4 && local.y < 0.6, "{local}");
+                (pose.translation - contact.translation).dot(downhill)
+            })
+            .collect::<Vec<_>>()
+    };
+    let low = trace(0.0);
+    let high = trace(0.8);
+    assert!(low[89] >= 1.0, "low-friction travel: {} m", low[89]);
+    assert!(
+        high[89].abs() <= 0.1,
+        "high-friction travel: {} m",
+        high[89]
+    );
+    assert_eq!(trace(0.0), low);
+    assert_eq!(trace(0.8), high);
+}
+
+#[test]
 fn preview_cuboid_matches_the_solver_wall_corners() {
     let wall = boxed(
         Vec3::new(2.0, 1.4, -1.3),

@@ -25,7 +25,9 @@ mod group_tests;
 pub use box_drop::{BoxStartError, FallingBox};
 pub use fixed::PhysicsPlugin;
 pub use friction::Friction;
-pub use group_drop::{BoxGroupError, BoxMotion, BoxPreviewError, FallingBoxes, PreviewCuboid};
+pub use group_drop::{
+    BoxGroupError, BoxMotion, BoxPreviewError, FallingBoxes, PreviewCuboid, PreviewSurface,
+};
 pub use restitution::Restitution;
 
 #[cfg(test)]
@@ -125,13 +127,13 @@ impl DropSimulation {
         Self::with_platform(
             inputs
                 .into_iter()
-                .map(|(pose, motion)| (pose, motion, Restitution::default())),
+                .map(|(pose, motion)| (pose, motion, PreviewSurface::default())),
             None,
         )
     }
 
     fn with_platform(
-        inputs: impl IntoIterator<Item = (Transform, BoxMotion, Restitution)>,
+        inputs: impl IntoIterator<Item = (Transform, BoxMotion, PreviewSurface)>,
         lift_index: Option<usize>,
     ) -> Self {
         let mut world = PhysicsWorld {
@@ -151,17 +153,18 @@ impl DropSimulation {
         let bodies = inputs
             .into_iter()
             .enumerate()
-            .map(|(index, (transform, motion, restitution))| {
+            .map(|(index, (transform, motion, surface))| {
                 let shape = PreviewCuboid::from_valid_transform(transform);
                 let half = shape.half_extents;
                 let pose = Pose::from_parts(shape.center, shape.rotation);
-                let restitution = if motion == BoxMotion::Dynamic {
-                    restitution.get()
+                let surface = if motion == BoxMotion::Dynamic {
+                    surface
                 } else {
-                    0.0
+                    PreviewSurface::default()
                 };
                 let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
-                    .restitution(restitution)
+                    .friction(surface.friction.get())
+                    .restitution(surface.restitution.get())
                     .restitution_combine_rule(CoefficientCombineRule::Max);
                 let is_lift = lift_index == Some(index);
                 if motion == BoxMotion::Static && !is_lift {

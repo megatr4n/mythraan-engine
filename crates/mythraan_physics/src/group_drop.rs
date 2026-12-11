@@ -5,7 +5,8 @@ use mythraan_math::{
 use thiserror::Error;
 
 use crate::{
-    BoxStartError, DropSimulation, FallError, FallingBox, Restitution, box_drop::validate_geometry,
+    BoxStartError, DropSimulation, FallError, FallingBox, Friction, Restitution,
+    box_drop::validate_geometry,
 };
 
 #[cfg(test)]
@@ -47,6 +48,15 @@ pub enum BoxMotion {
     Dynamic,
     /// Serves as a fixed obstacle at its authored transform.
     Static,
+}
+
+/// Per-body contact settings for a dynamic preview collider.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PreviewSurface {
+    /// How much the body rebounds along the contact normal.
+    pub restitution: Restitution,
+    /// How strongly the body resists tangential sliding.
+    pub friction: Friction,
 }
 
 /// A preview collider expressed in world units without backend types.
@@ -129,7 +139,7 @@ impl FallingBoxes {
         Self::preview(
             bodies
                 .iter()
-                .map(|&(pose, motion)| (pose, motion, Restitution::default())),
+                .map(|&(pose, motion)| (pose, motion, PreviewSurface::default())),
             None,
         )
     }
@@ -150,7 +160,7 @@ impl FallingBoxes {
         Self::preview(
             bodies
                 .iter()
-                .map(|&(pose, motion)| (pose, motion, Restitution::default())),
+                .map(|&(pose, motion)| (pose, motion, PreviewSurface::default())),
             Some(lift_index),
         )
     }
@@ -167,11 +177,35 @@ impl FallingBoxes {
         bodies: &[(Transform, BoxMotion, Restitution)],
         lift_index: Option<usize>,
     ) -> Result<Self, BoxPreviewError> {
+        Self::preview(
+            bodies.iter().map(|&(pose, motion, restitution)| {
+                let surface = PreviewSurface {
+                    restitution,
+                    ..PreviewSurface::default()
+                };
+                (pose, motion, surface)
+            }),
+            lift_index,
+        )
+    }
+
+    /// Starts a preview with contact settings for each Dynamic body.
+    ///
+    /// Static bodies, including an optional lift, retain the default contact
+    /// settings. Input order is preserved when sampling poses.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BoxPreviewError`] for invalid bodies, overlap, or an invalid lift.
+    pub fn with_surfaces(
+        bodies: &[(Transform, BoxMotion, PreviewSurface)],
+        lift_index: Option<usize>,
+    ) -> Result<Self, BoxPreviewError> {
         Self::preview(bodies.iter().copied(), lift_index)
     }
 
     fn preview(
-        bodies: impl Iterator<Item = (Transform, BoxMotion, Restitution)> + Clone,
+        bodies: impl Iterator<Item = (Transform, BoxMotion, PreviewSurface)> + Clone,
         lift_index: Option<usize>,
     ) -> Result<Self, BoxPreviewError> {
         if !bodies
