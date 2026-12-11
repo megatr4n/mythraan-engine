@@ -10,8 +10,13 @@ use rapier3d::prelude::{
 };
 use thiserror::Error;
 
+mod box_drop;
 mod fixed;
 
+#[cfg(test)]
+mod box_tests;
+
+pub use box_drop::{BoxStartError, FallingBox};
 pub use fixed::PhysicsPlugin;
 
 #[cfg(test)]
@@ -29,12 +34,7 @@ pub enum FallError {
 }
 
 /// A dynamic cube above a static floor whose top is at Y = 0.
-pub struct FallingCube {
-    world: PhysicsWorld,
-    body: RigidBodyHandle,
-    previous: Transform,
-    current: Result<Transform, FallError>,
-}
+pub struct FallingCube(DropSimulation);
 
 impl FallingCube {
     /// Returns whether this transform describes a supported cube and starting height.
@@ -62,7 +62,34 @@ impl FallingCube {
         if !Self::supports(transform) {
             return Err(FallError::InvalidStart);
         }
-        let half = transform.scale.x * 0.5;
+        Ok(Self(DropSimulation::new(transform)))
+    }
+
+    /// Advances one 60 Hz tick. A backend failure remains available through [`Self::pose`].
+    pub fn step(&mut self) {
+        self.0.step();
+    }
+
+    /// Samples the last two fixed poses for rendering without changing the simulation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FallError::InvalidPose`] after a backend failure or for a nonfinite blend.
+    pub fn pose(&self, alpha: f32) -> Result<Transform, FallError> {
+        self.0.pose(alpha)
+    }
+}
+
+struct DropSimulation {
+    world: PhysicsWorld,
+    body: RigidBodyHandle,
+    previous: Transform,
+    current: Result<Transform, FallError>,
+}
+
+impl DropSimulation {
+    fn new(transform: Transform) -> Self {
+        let half = transform.scale * 0.5;
         let mut world = PhysicsWorld {
             gravity: Vec3::NEG_Y * 9.81,
             integration_parameters: IntegrationParameters {
@@ -75,18 +102,17 @@ impl FallingCube {
         let (body, _) = world.insert(
             RigidBodyBuilder::dynamic()
                 .pose(Pose::from_parts(transform.translation, transform.rotation)),
-            ColliderBuilder::cuboid(half, half, half).restitution(0.0),
+            ColliderBuilder::cuboid(half.x, half.y, half.z).restitution(0.0),
         );
-        Ok(Self {
+        Self {
             world,
             body,
             previous: transform,
             current: Ok(transform),
-        })
+        }
     }
 
-    /// Advances one 60 Hz tick. A backend failure remains available through [`Self::pose`].
-    pub fn step(&mut self) {
+    fn step(&mut self) {
         let Ok(previous) = self.current else {
             return;
         };
@@ -111,12 +137,7 @@ impl FallingCube {
             .ok_or(FallError::InvalidPose);
     }
 
-    /// Samples the last two fixed poses for rendering without changing the simulation.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FallError::InvalidPose`] after a backend failure or for a nonfinite blend.
-    pub fn pose(&self, alpha: f32) -> Result<Transform, FallError> {
+    fn pose(&self, alpha: f32) -> Result<Transform, FallError> {
         let current = self.current?;
         if !alpha.is_finite() {
             return Err(FallError::InvalidPose);
