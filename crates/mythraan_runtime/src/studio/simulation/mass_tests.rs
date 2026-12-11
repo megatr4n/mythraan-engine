@@ -113,3 +113,44 @@ fn preview_mass_routes_through_groups_and_lifts_and_stop_restores_the_scene() {
         assert!(gap >= 0.020, "lift {lift_slot:?}, displacement gap {gap}");
     }
 }
+
+#[test]
+fn rejected_explicit_mass_leaves_the_named_prop_ready_to_retry() {
+    let authored = Transform {
+        translation: Vec3::Y,
+        scale: Vec3::new(8.0e18, 3.5e-10, 3.5e-10),
+        ..Transform::IDENTITY
+    };
+    let document = SceneDocument::new(
+        2,
+        vec![SceneObject {
+            id: 1,
+            name: "Wide Wall".into(),
+            transform: authored.into(),
+            mesh: STUDIO_CUBE_MESH_ID,
+            material: STUDIO_NEUTRAL_MATERIAL_ID,
+        }],
+    )
+    .unwrap();
+    let (mut world, _resources) = studio_world_from_document(&document).unwrap();
+    let entity = studio_outliner(&world)[0].0;
+    let roles = [(entity, BoxMotion::Dynamic)];
+    let mut preview = Simulation::default();
+    assert!(matches!(
+        preview.start_preview(
+            &world,
+            roles,
+            None,
+            false,
+            |_| PreviewSurface::default(),
+            |_| PreviewMass::new(100.0),
+        ),
+        Err(SimulationError::Selection { prop, reason: StudioSimulationUnavailable::InvalidTransform })
+            if prop == "Wide Wall"
+    ));
+    assert!(!preview.active());
+    assert_eq!(world.get::<Transform>(entity), Some(&authored));
+    preview.start(&world, roles, false).unwrap();
+    preview.stop(&mut world);
+    assert_eq!(world.get::<Transform>(entity), Some(&authored));
+}
