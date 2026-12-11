@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mythraan_core::prelude::AssetId;
 use mythraan_math::transform::Transform;
@@ -8,8 +8,20 @@ use thiserror::Error;
 
 use crate::{LocalTransformRecord, TransformRecordError};
 
-/// Current source scene format version.
+/// Source scene format version for documents without explicit physics roles.
 pub const SCENE_FORMAT_VERSION: u32 = 1;
+pub(super) const PHYSICS_FORMAT_VERSION: u32 = 2;
+
+/// An authored assignment for the Studio physics preview.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Reflect, Deserialize, Serialize)]
+pub enum ScenePhysicsRole {
+    /// A body moved by the simulation.
+    Dynamic,
+    /// An immovable collider.
+    Static,
+    /// A platform driven by the existing lift preset.
+    Lift,
+}
 
 /// One flat scene object with stable references to its geometry and material.
 #[derive(Clone, Debug, PartialEq, Reflect, Deserialize, Serialize)]
@@ -33,6 +45,7 @@ pub struct SceneDocument {
     format_version: u32,
     next_local_id: u64,
     objects: Vec<SceneObject>,
+    physics_roles: BTreeMap<u64, ScenePhysicsRole>,
 }
 
 impl SceneDocument {
@@ -52,6 +65,7 @@ impl SceneDocument {
             format_version: SCENE_FORMAT_VERSION,
             next_local_id,
             objects,
+            physics_roles: BTreeMap::new(),
         };
         document.validate()?;
         Ok(document)
@@ -75,6 +89,36 @@ impl SceneDocument {
         &self.objects
     }
 
+    /// Returns explicit physics roles keyed by scene-local object ID.
+    #[must_use]
+    pub const fn physics_roles(&self) -> &BTreeMap<u64, ScenePhysicsRole> {
+        &self.physics_roles
+    }
+
+    /// Replaces the role table. An empty table keeps the legacy V1 encoding.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for repeated assignments or invalid scene data.
+    pub fn with_physics_roles(
+        mut self,
+        roles: impl IntoIterator<Item = (u64, ScenePhysicsRole)>,
+    ) -> Result<Self, SceneValidationError> {
+        self.physics_roles.clear();
+        for (id, role) in roles {
+            if self.physics_roles.insert(id, role).is_some() {
+                return Err(SceneValidationError::DuplicatePhysicsRole(id));
+            }
+        }
+        self.format_version = if self.physics_roles.is_empty() {
+            SCENE_FORMAT_VERSION
+        } else {
+            PHYSICS_FORMAT_VERSION
+        };
+        self.validate()?;
+        Ok(self)
+    }
+
     /// Validates the document, including edits made through reflected fields.
     ///
     /// Asset references are resolved by the scene loader.
@@ -83,7 +127,17 @@ impl SceneDocument {
     ///
     /// Returns the first unsupported version, invalid ID, or invalid transform.
     pub fn validate(&self) -> Result<(), SceneValidationError> {
-        require_current_version(self.format_version)?;
+        if !matches!(
+            self.format_version,
+            SCENE_FORMAT_VERSION | PHYSICS_FORMAT_VERSION
+        ) {
+            return Err(SceneValidationError::UnsupportedVersion(
+                self.format_version,
+            ));
+        }
+        if self.format_version == SCENE_FORMAT_VERSION && !self.physics_roles.is_empty() {
+            return Err(SceneValidationError::PhysicsRolesRequireV2);
+        }
         if self.next_local_id == 0 {
             return Err(SceneValidationError::ZeroNextId);
         }
@@ -105,23 +159,30 @@ impl SceneDocument {
                 }
             })?;
         }
+        for id in self.physics_roles.keys() {
+            if !ids.contains(id) {
+                return Err(SceneValidationError::OrphanPhysicsRole(*id));
+            }
+        }
         Ok(())
     }
-}
-
-pub(super) fn require_current_version(version: u32) -> Result<(), SceneValidationError> {
-    if version != SCENE_FORMAT_VERSION {
-        return Err(SceneValidationError::UnsupportedVersion(version));
-    }
-    Ok(())
 }
 
 /// An invalid version or value in a source scene document.
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 pub enum SceneValidationError {
     /// The declared version is unavailable in this build.
-    #[error("unsupported scene format version {0} (expected {SCENE_FORMAT_VERSION})")]
+    #[error("unsupported scene format version {0} (expected 1 or 2)")]
     UnsupportedVersion(u32),
+    /// The document contains roles but declares the legacy format.
+    #[error("physics roles require scene format version 2")]
+    PhysicsRolesRequireV2,
+    /// Multiple physics role assignments refer to one object.
+    #[error("duplicate physics role for scene object {0}")]
+    DuplicatePhysicsRole(u64),
+    /// A physics role refers to a missing object.
+    #[error("physics role refers to missing scene object {0}")]
+    OrphanPhysicsRole(u64),
     /// The allocation sequence must use nonzero IDs.
     #[error("next_local_id must be nonzero")]
     ZeroNextId,

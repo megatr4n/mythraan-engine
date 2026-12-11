@@ -2,7 +2,10 @@ use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{SceneDocument, SceneObject, SceneValidationError, document::require_current_version};
+use crate::{
+    SCENE_FORMAT_VERSION, SceneDocument, SceneObject, ScenePhysicsRole, SceneValidationError,
+    document::PHYSICS_FORMAT_VERSION,
+};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -10,6 +13,15 @@ struct SceneFile<Objects> {
     format_version: u32,
     next_local_id: u64,
     objects: Objects,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PhysicsSceneFile<Objects> {
+    format_version: u32,
+    next_local_id: u64,
+    objects: Objects,
+    physics_roles: Vec<(u64, ScenePhysicsRole)>,
 }
 
 #[derive(Deserialize)]
@@ -26,15 +38,22 @@ impl SceneDocument {
     ///
     /// Returns an error for malformed RON, an unsupported version, or invalid scene data.
     pub fn from_ron(bytes: &[u8]) -> Result<Self, SceneCodecError> {
-        let file: SceneFile<Vec<SceneObject>> = ron::de::from_bytes(bytes).or_else(|source| {
-            // A different version may have a different body. Recover only its declared version.
-            if let Ok(header) = ron::de::from_bytes::<SceneHeader>(bytes) {
-                require_current_version(header.format_version)?;
+        let parse = |source| SceneCodecError::Parse(Box::new(source));
+        let header: SceneHeader = ron::de::from_bytes(bytes).map_err(parse)?;
+        match header.format_version {
+            SCENE_FORMAT_VERSION => {
+                let file: SceneFile<Vec<SceneObject>> =
+                    ron::de::from_bytes(bytes).map_err(parse)?;
+                Ok(Self::new(file.next_local_id, file.objects)?)
             }
-            Err(SceneCodecError::Parse(Box::new(source)))
-        })?;
-        require_current_version(file.format_version)?;
-        Ok(Self::new(file.next_local_id, file.objects)?)
+            PHYSICS_FORMAT_VERSION => {
+                let file: PhysicsSceneFile<Vec<SceneObject>> =
+                    ron::de::from_bytes(bytes).map_err(parse)?;
+                Ok(Self::new(file.next_local_id, file.objects)?
+                    .with_physics_roles(file.physics_roles)?)
+            }
+            version => Err(SceneValidationError::UnsupportedVersion(version).into()),
+        }
     }
 
     /// Writes pretty-printed RON in document order with LF line endings.
@@ -44,12 +63,27 @@ impl SceneDocument {
     /// Returns an error if validation or serialization fails.
     pub fn to_ron(&self) -> Result<String, SceneCodecError> {
         self.validate()?;
-        let file = SceneFile {
-            format_version: self.format_version(),
-            next_local_id: self.next_local_id(),
-            objects: self.objects(),
+        let pretty = PrettyConfig::new().new_line("\n");
+        let mut text = if self.physics_roles().is_empty() {
+            let file = SceneFile {
+                format_version: SCENE_FORMAT_VERSION,
+                next_local_id: self.next_local_id(),
+                objects: self.objects(),
+            };
+            ron::ser::to_string_pretty(&file, pretty)?
+        } else {
+            let file = PhysicsSceneFile {
+                format_version: PHYSICS_FORMAT_VERSION,
+                next_local_id: self.next_local_id(),
+                objects: self.objects(),
+                physics_roles: self
+                    .physics_roles()
+                    .iter()
+                    .map(|(&id, &role)| (id, role))
+                    .collect(),
+            };
+            ron::ser::to_string_pretty(&file, pretty)?
         };
-        let mut text = ron::ser::to_string_pretty(&file, PrettyConfig::new().new_line("\n"))?;
         text.push('\n');
         Ok(text)
     }

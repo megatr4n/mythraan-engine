@@ -7,7 +7,8 @@ use mythraan_math::{
 };
 use mythraan_reflect::ReflectFields;
 use mythraan_scene::{
-    SceneCodecError, SceneDocument, SceneObject, SceneValidationError, TransformRecordError,
+    SceneCodecError, SceneDocument, SceneObject, ScenePhysicsRole, SceneValidationError,
+    TransformRecordError,
 };
 
 const STUDIO_V1: &str = include_str!("data/studio-v1.scene.ron");
@@ -142,9 +143,9 @@ fn reports_unsupported_versions_even_when_the_scene_body_changes() {
     let old = b"(format_version: 0, next_local_id: 1, objects: [])";
     let future = br#"(
         nodes: [(stable_key: "future", props: [Position(5.0, 8.0, 11.0)])],
-        format_version: 2,
+        format_version: 3,
     )"#;
-    for (bytes, expected) in [(old.as_slice(), 0), (future.as_slice(), 2)] {
+    for (bytes, expected) in [(old.as_slice(), 0), (future.as_slice(), 3)] {
         assert!(
             matches!(SceneDocument::from_ron(bytes), Err(SceneCodecError::Invalid(SceneValidationError::UnsupportedVersion(version))) if version == expected)
         );
@@ -168,4 +169,66 @@ fn reports_parse_errors_for_missing_version_unknown_fields_and_damaged_ron() {
             "{source}"
         );
     }
+}
+
+fn with_role_table(rows: &str) -> String {
+    let fields = format!("format_version: 2, physics_roles: [{rows}],");
+    STUDIO_V1.replacen("format_version: 1,", &fields, 1)
+}
+
+#[test]
+fn physics_scene_preserves_v1_objects_and_writes_roles_in_local_id_order() {
+    let fixture = with_role_table("(12, Lift), (3, Static)");
+    let decoded = SceneDocument::from_ron(fixture.as_bytes()).unwrap();
+    let v1 = SceneDocument::from_ron(STUDIO_V1.as_bytes()).unwrap();
+    assert_eq!(decoded.format_version(), 2);
+    assert_eq!(decoded.objects(), v1.objects());
+    assert_eq!(decoded.next_local_id(), v1.next_local_id());
+    assert_eq!(
+        decoded
+            .physics_roles()
+            .iter()
+            .map(|(&id, &role)| (id, role))
+            .collect::<Vec<_>>(),
+        [(3, ScenePhysicsRole::Static), (12, ScenePhysicsRole::Lift)]
+    );
+    let output = decoded.to_ron().unwrap();
+    assert!(output.find("(3, Static)").unwrap() < output.find("(12, Lift)").unwrap());
+    assert_eq!(SceneDocument::from_ron(output.as_bytes()).unwrap(), decoded);
+    assert_eq!(
+        decoded.with_physics_roles([]).unwrap().to_ron().unwrap(),
+        STUDIO_V1
+    );
+
+    let dynamic = SceneDocument::from_ron(with_role_table("(3, Dynamic)").as_bytes()).unwrap();
+    assert_eq!(
+        dynamic.physics_roles().get(&3),
+        Some(&ScenePhysicsRole::Dynamic)
+    );
+}
+
+#[test]
+fn physics_scene_rejects_duplicate_or_orphan_assignments_and_unknown_roles() {
+    for (rows, expected) in [
+        (
+            "(3, Dynamic), (3, Static)",
+            SceneValidationError::DuplicatePhysicsRole(3),
+        ),
+        ("(7, Dynamic)", SceneValidationError::OrphanPhysicsRole(7)),
+    ] {
+        let error = SceneDocument::from_ron(with_role_table(rows).as_bytes()).unwrap_err();
+        assert!(matches!(error, SceneCodecError::Invalid(actual) if actual == expected));
+    }
+    assert!(matches!(
+        SceneDocument::from_ron(with_role_table("(3, Off)").as_bytes()),
+        Err(SceneCodecError::Parse(_))
+    ));
+    assert!(matches!(
+        SceneDocument::from_ron(
+            with_role_table("(3, Dynamic)")
+                .replacen("format_version: 2", "format_version: 1", 1)
+                .as_bytes()
+        ),
+        Err(SceneCodecError::Parse(_))
+    ));
 }

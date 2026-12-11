@@ -158,7 +158,12 @@ fn registers_the_file_fields_and_rechecks_reflected_edits() {
     for (id, names) in [
         (
             TypeId::of::<SceneDocument>(),
-            &["format_version", "next_local_id", "objects"][..],
+            &[
+                "format_version",
+                "next_local_id",
+                "objects",
+                "physics_roles",
+            ][..],
         ),
         (
             TypeId::of::<SceneObject>(),
