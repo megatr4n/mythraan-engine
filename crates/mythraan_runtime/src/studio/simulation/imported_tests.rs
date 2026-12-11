@@ -402,3 +402,61 @@ fn physics_time(preview: &Simulation) -> Time {
         .get::<Time>()
         .unwrap()
 }
+
+#[test]
+fn repeated_manual_steps_match_continuous_solver_poses_through_contact() {
+    use crate::StudioPreviewControl::{Pause, Step};
+
+    let (mut manual_world, manual_platform, manual_cube, _) = platform_fixture();
+    let (mut running_world, running_platform, running_cube, _) = platform_fixture();
+    let mut manual = Simulation::default();
+    let mut running = Simulation::default();
+    manual
+        .start(
+            &manual_world,
+            [
+                (manual_cube, BoxMotion::Dynamic),
+                (manual_platform, BoxMotion::Static),
+            ],
+            false,
+        )
+        .unwrap();
+    running
+        .start(
+            &running_world,
+            [
+                (running_cube, BoxMotion::Dynamic),
+                (running_platform, BoxMotion::Static),
+            ],
+            false,
+        )
+        .unwrap();
+    manual
+        .control(&mut manual_world, Pause, Duration::ZERO)
+        .unwrap();
+    for tick in 1..=80 {
+        let delay = Duration::from_secs(3);
+        manual.advance(&mut manual_world, delay).unwrap();
+        manual.control(&mut manual_world, Step, delay).unwrap();
+        running
+            .advance(&mut running_world, Time::FIXED_STEP)
+            .unwrap();
+        assert_eq!(physics_time(&manual).fixed_ticks(), tick);
+        assert_eq!(physics_time(&running).fixed_ticks(), tick);
+        let solver = running
+            .0
+            .as_ref()
+            .unwrap()
+            .app
+            .world()
+            .resources()
+            .get::<FallingBoxes>()
+            .unwrap();
+        let expected = solver.pose(0, 1.0).unwrap();
+        assert_eq!(
+            manual_world.get::<Transform>(manual_cube),
+            Some(&expected),
+            "tick {tick}"
+        );
+    }
+}
