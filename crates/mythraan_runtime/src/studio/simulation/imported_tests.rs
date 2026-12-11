@@ -271,3 +271,134 @@ fn multipart_placements_with_one_asset_are_independent_obstacles() {
         }
     }
 }
+
+#[test]
+fn paused_drop_steps_through_imported_platform_contact_and_restores_v1() {
+    use crate::StudioPreviewControl::{Pause, Resume, Step};
+
+    let (mut world, platform, cube, authored) = platform_fixture();
+    let roles = [(cube, BoxMotion::Dynamic), (platform, BoxMotion::Static)];
+    let mut props = StudioProps::new(&mut world).unwrap();
+    let mut outliner = studio_outliner(&world);
+    let mut snapshot = |world: &mut World| {
+        let StudioSceneResponse::Snapshot(document) = props
+            .document_request(world, &mut outliner, StudioSceneRequest::Snapshot)
+            .unwrap()
+        else {
+            panic!("expected V1 snapshot")
+        };
+        document.to_ron().unwrap()
+    };
+    let before = snapshot(&mut world);
+    let mut preview = Simulation::default();
+    preview
+        .control(&mut world, Step, Duration::from_secs(12))
+        .unwrap();
+    assert!(!preview.active());
+
+    for stop_at_contact in [false, true] {
+        preview.start(&world, roles, false).unwrap();
+        assert!(!preview.paused());
+        assert_eq!(physics_time(&preview).fixed_ticks(), 0);
+        assert_eq!(world.get::<Transform>(cube), Some(&authored[1]));
+
+        preview.control(&mut world, Step, Duration::ZERO).unwrap();
+        assert_eq!(physics_time(&preview).fixed_ticks(), 0);
+        preview
+            .advance(&mut world, Duration::from_nanos(83_333_333))
+            .unwrap();
+        let colliders = preview.colliders(&world).unwrap();
+        let before_pause = physics_time(&preview);
+        let long_delay = Duration::from_secs(12);
+        preview.control(&mut world, Pause, long_delay).unwrap();
+        preview.advance(&mut world, long_delay).unwrap();
+        assert!(preview.paused());
+        assert_eq!(physics_time(&preview), before_pause);
+        assert_eq!(preview.colliders(&world).unwrap(), colliders);
+
+        preview.control(&mut world, Step, long_delay).unwrap();
+        assert!(preview.paused());
+        assert_eq!(physics_time(&preview).fixed_ticks(), 5);
+        let stepped = *world.get::<Transform>(cube).unwrap();
+        assert!(stepped.translation.y < colliders[0].shape.center.y);
+        assert_eq!(
+            preview.colliders(&world).unwrap()[0].shape.center,
+            stepped.translation
+        );
+        preview.control(&mut world, Resume, long_delay).unwrap();
+        assert!(!preview.paused());
+        assert_eq!(physics_time(&preview).fixed_ticks(), 5);
+        preview.advance(&mut world, Duration::ZERO).unwrap();
+        assert_eq!(world.get::<Transform>(cube), Some(&stepped));
+        preview
+            .advance(&mut world, Duration::from_nanos(1))
+            .unwrap();
+        assert_eq!(physics_time(&preview).fixed_ticks(), 6);
+        assert!(world.get::<Transform>(cube).unwrap().translation.y <= stepped.translation.y);
+        preview.control(&mut world, Pause, Duration::ZERO).unwrap();
+
+        if stop_at_contact {
+            for expected_tick in 7..=100 {
+                preview.control(&mut world, Step, long_delay).unwrap();
+                assert_eq!(physics_time(&preview).fixed_ticks(), expected_tick);
+            }
+            let bottom = world.get::<Transform>(cube).unwrap().translation.y - 0.5;
+            assert!((bottom - 1.10).abs() < 0.01, "{bottom}");
+        }
+        preview.stop(&mut world);
+        assert!(!preview.paused());
+        assert_eq!(
+            [platform, cube].map(|e| *world.get::<Transform>(e).unwrap()),
+            authored
+        );
+        assert_eq!(snapshot(&mut world), before);
+    }
+}
+
+#[test]
+fn paused_preview_rolls_back_when_an_imported_participant_is_removed() {
+    let (mut world, platform, cube, authored) = platform_fixture();
+    let mut preview = Simulation::default();
+    preview
+        .start(
+            &world,
+            [(cube, BoxMotion::Dynamic), (platform, BoxMotion::Static)],
+            false,
+        )
+        .unwrap();
+    // A prior published pose must be restored without needing a physics tick.
+    world.get_mut::<Transform>(cube).unwrap().translation.y = 2.0;
+    preview
+        .control(
+            &mut world,
+            crate::StudioPreviewControl::Pause,
+            Duration::ZERO,
+        )
+        .unwrap();
+    assert!(world.despawn(platform));
+    let replacement = world.spawn().unwrap();
+    assert_eq!(replacement.index(), platform.index());
+    world.insert(replacement, Transform::IDENTITY).unwrap();
+    assert!(matches!(
+        preview.advance(&mut world, Duration::ZERO),
+        Err(SimulationError::StaleTarget)
+    ));
+    assert!(!preview.active());
+    assert_eq!(world.get::<Transform>(cube), Some(&authored[1]));
+    assert_eq!(
+        world.get::<Transform>(replacement),
+        Some(&Transform::IDENTITY)
+    );
+}
+
+fn physics_time(preview: &Simulation) -> Time {
+    *preview
+        .0
+        .as_ref()
+        .unwrap()
+        .app
+        .world()
+        .resources()
+        .get::<Time>()
+        .unwrap()
+}

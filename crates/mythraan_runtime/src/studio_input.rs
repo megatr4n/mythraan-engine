@@ -146,6 +146,17 @@ pub enum StudioPreviewAction {
     Stop,
 }
 
+/// Controls an active Studio physics preview at a frame boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StudioPreviewControl {
+    /// Holds the current poses and discards elapsed time while paused.
+    Pause,
+    /// Restarts automatic ticks without catching up on paused time.
+    Resume,
+    /// Publishes one fixed tick while paused.
+    Step,
+}
+
 /// Starts a simulation with one kinematic lift and at least one dynamic participant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StudioLiftRequest {
@@ -241,9 +252,17 @@ pub trait StudioOverlay {
         None
     }
 
+    /// Takes a clock control for the active preview. Start and Stop take precedence.
+    fn take_preview_control(&mut self) -> Option<StudioPreviewControl> {
+        None
+    }
+
     /// Reports a transition into or out of the simulation preview.
     /// While active, overlays should keep authorship controls read-only.
     fn simulation_active(&mut self, _active: bool) {}
+
+    /// Reports whether the active preview is paused, including a reset on Stop.
+    fn simulation_paused(&mut self, _paused: bool) {}
 
     /// Reports a recoverable simulation failure.
     fn simulation_failed(&mut self, message: &str) {

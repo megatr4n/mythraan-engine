@@ -25,9 +25,9 @@ pub use studio_target::StudioTarget;
 pub use studio_input::{
     PixelRect, StudioBenchmark, StudioBodyMotion, StudioCursor, StudioEvent, StudioFrame,
     StudioInput, StudioKey, StudioLiftRequest, StudioModifiers, StudioOptions, StudioOverlay,
-    StudioPreviewAction, StudioProp, StudioSimulationAction, StudioSimulationRequest, StudioView,
-    UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio, run_studio_layout_preview,
-    run_studio_with_options,
+    StudioPreviewAction, StudioPreviewControl, StudioProp, StudioSimulationAction,
+    StudioSimulationRequest, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio,
+    run_studio_layout_preview, run_studio_with_options,
 };
 
 #[cfg(target_os = "macos")]

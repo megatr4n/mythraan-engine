@@ -9,7 +9,8 @@ use mythraan_physics::{
 use thiserror::Error;
 
 use crate::{
-    StudioCollider, StudioColliderRole, StudioSimulationUnavailable, StudioTarget,
+    StudioCollider, StudioColliderRole, StudioPreviewControl, StudioSimulationUnavailable,
+    StudioTarget,
     studio_edit::{StudioId, StudioName},
     studio_simulation::box_pose,
     validate_studio_collider,
@@ -145,24 +146,65 @@ struct Session {
     samples: Vec<(usize, Transform)>,
     app: App,
     lift_index: Option<usize>,
+    paused: bool,
+    displayed_step: Option<u64>,
 }
 
 impl Session {
-    fn advance(&mut self, world: &mut World, elapsed: Duration) -> Result<(), SimulationError> {
+    fn update(
+        &mut self,
+        world: &mut World,
+        control: Option<StudioPreviewControl>,
+        elapsed: Duration,
+    ) -> Result<(), SimulationError> {
+        if self.authored.iter().any(|pose| !pose.is_live(world)) {
+            return Err(SimulationError::StaleTarget);
+        }
+        match control {
+            Some(StudioPreviewControl::Pause) => {
+                self.paused = true;
+                return Ok(());
+            }
+            Some(StudioPreviewControl::Resume) if self.paused => {
+                self.paused = false;
+                return Ok(());
+            }
+            Some(StudioPreviewControl::Step) if self.paused => {
+                self.app.step_fixed()?;
+                self.displayed_step = Some(self.time()?.fixed_ticks());
+                return self.publish(world, 1.0);
+            }
+            _ if self.paused => return Ok(()),
+            _ => {}
+        }
         self.app.update(elapsed)?;
-        let resources = self.app.world().resources();
-        let time = resources
+        let time = self.time()?;
+        // The current solver pose is already visible after a manual step.
+        if self.displayed_step == Some(time.fixed_ticks()) {
+            return Ok(());
+        }
+        self.displayed_step = None;
+        self.publish(world, time.interpolation_alpha() as f32)
+    }
+
+    fn time(&self) -> Result<Time, SimulationError> {
+        self.app
+            .world()
+            .resources()
             .get::<Time>()
-            .ok_or(SimulationError::MissingState)?;
-        let bodies = resources
+            .copied()
+            .ok_or(SimulationError::MissingState)
+    }
+
+    fn publish(&mut self, world: &mut World, alpha: f32) -> Result<(), SimulationError> {
+        let bodies = self
+            .app
+            .world()
+            .resources()
             .get::<FallingBoxes>()
             .ok_or(SimulationError::MissingState)?;
-        let alpha = time.interpolation_alpha() as f32;
         self.samples.clear();
         for (index, authored) in self.authored.iter().enumerate() {
-            if !authored.is_live(world) {
-                return Err(SimulationError::StaleTarget);
-            }
             if authored.motion == BoxMotion::Dynamic || self.lift_index == Some(index) {
                 self.samples.push((index, bodies.pose(index, alpha)?));
             }
@@ -183,6 +225,10 @@ pub(super) struct Simulation(Option<Session>);
 impl Simulation {
     pub(super) fn active(&self) -> bool {
         self.0.is_some()
+    }
+
+    pub(super) fn paused(&self) -> bool {
+        self.0.as_ref().is_some_and(|session| session.paused)
     }
 
     pub(super) fn colliders(&self, world: &World) -> Option<Vec<StudioCollider>> {
@@ -293,6 +339,8 @@ impl Simulation {
             samples,
             app,
             lift_index,
+            paused: false,
+            displayed_step: None,
         });
         Ok(())
     }
@@ -312,8 +360,26 @@ impl Simulation {
         world: &mut World,
         elapsed: Duration,
     ) -> Result<(), SimulationError> {
+        self.update(world, None, elapsed)
+    }
+
+    pub(super) fn control(
+        &mut self,
+        world: &mut World,
+        control: StudioPreviewControl,
+        elapsed: Duration,
+    ) -> Result<(), SimulationError> {
+        self.update(world, Some(control), elapsed)
+    }
+
+    fn update(
+        &mut self,
+        world: &mut World,
+        control: Option<StudioPreviewControl>,
+        elapsed: Duration,
+    ) -> Result<(), SimulationError> {
         if let Some(session) = &mut self.0
-            && let Err(error) = session.advance(world, elapsed)
+            && let Err(error) = session.update(world, control, elapsed)
         {
             self.stop(world);
             return Err(error);
