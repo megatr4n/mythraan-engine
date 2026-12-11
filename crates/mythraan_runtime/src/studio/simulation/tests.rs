@@ -650,3 +650,55 @@ fn lift_restores_both_movers_if_physics_state_is_lost() {
     assert!(!preview.active());
     assert_eq!(ids.map(|id| *world.get::<Transform>(id).unwrap()), authored);
 }
+
+#[test]
+fn manual_lift_step_moves_both_bodies_at_the_same_tick_as_the_automatic_schedule() {
+    use crate::StudioPreviewControl::{Pause, Step};
+
+    let sample = |step_manually| {
+        let (mut world, [lift, cube, _], _) = lift_fixture();
+        let mut preview = Simulation::default();
+        preview
+            .start_lift(
+                &world,
+                [(lift, BoxMotion::Static), (cube, BoxMotion::Dynamic)],
+                lift,
+                false,
+            )
+            .unwrap();
+        for _ in 0..180 {
+            preview.advance(&mut world, Time::FIXED_STEP).unwrap();
+        }
+        let previous = [lift, cube].map(|e| world.get::<Transform>(e).unwrap().translation.y);
+        let bodies = if step_manually {
+            preview.control(&mut world, Pause, Duration::ZERO).unwrap();
+            preview.control(&mut world, Step, Duration::ZERO).unwrap();
+            [lift, cube].map(|e| *world.get::<Transform>(e).unwrap())
+        } else {
+            preview.advance(&mut world, Time::FIXED_STEP).unwrap();
+            let session = preview.0.as_ref().unwrap();
+            let solver = session
+                .app
+                .world()
+                .resources()
+                .get::<FallingBoxes>()
+                .unwrap();
+            [solver.pose(0, 1.0).unwrap(), solver.pose(1, 1.0).unwrap()]
+        };
+        let ticks = preview
+            .0
+            .as_ref()
+            .unwrap()
+            .app
+            .world()
+            .resources()
+            .get::<Time>()
+            .unwrap()
+            .fixed_ticks();
+        assert_eq!(ticks, 181);
+        assert!(bodies[0].translation.y > previous[0]);
+        assert!(bodies[1].translation.y > previous[1]);
+        bodies
+    };
+    assert_eq!(sample(true), sample(false));
+}
