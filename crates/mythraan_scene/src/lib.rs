@@ -5,6 +5,7 @@
 mod codec;
 mod document;
 mod file;
+mod physics_surface;
 mod transform;
 
 pub use codec::SceneCodecError;
@@ -12,6 +13,7 @@ pub use document::{
     SCENE_FORMAT_VERSION, SceneDocument, SceneObject, ScenePhysicsRole, SceneValidationError,
 };
 pub use file::SceneFileError;
+pub use physics_surface::ScenePhysicsSurface;
 pub use transform::{LocalTransformRecord, TransformRecordError};
 
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
@@ -25,5 +27,6 @@ pub fn register_scene_types(registry: &mut TypeRegistry) -> Result<(), RegisterT
     registry.register::<SceneDocument>()?;
     registry.register::<SceneObject>()?;
     registry.register::<ScenePhysicsRole>()?;
+    registry.register::<ScenePhysicsSurface>()?;
     registry.register::<LocalTransformRecord>()
 }

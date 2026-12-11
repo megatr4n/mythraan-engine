@@ -6,11 +6,12 @@ use mythraan_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{LocalTransformRecord, TransformRecordError};
+use crate::{LocalTransformRecord, ScenePhysicsSurface, TransformRecordError};
 
-/// Source scene format version for documents without explicit physics roles.
+/// Source scene format version for documents without authored physics data.
 pub const SCENE_FORMAT_VERSION: u32 = 1;
 pub(super) const PHYSICS_FORMAT_VERSION: u32 = 2;
+pub(super) const SURFACE_FORMAT_VERSION: u32 = 3;
 
 /// An authored assignment for the Studio physics preview.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Reflect, Deserialize, Serialize)]
@@ -46,6 +47,7 @@ pub struct SceneDocument {
     next_local_id: u64,
     objects: Vec<SceneObject>,
     physics_roles: BTreeMap<u64, ScenePhysicsRole>,
+    physics_surfaces: BTreeMap<u64, ScenePhysicsSurface>,
 }
 
 impl SceneDocument {
@@ -66,6 +68,7 @@ impl SceneDocument {
             next_local_id,
             objects,
             physics_roles: BTreeMap::new(),
+            physics_surfaces: BTreeMap::new(),
         };
         document.validate()?;
         Ok(document)
@@ -95,7 +98,7 @@ impl SceneDocument {
         &self.physics_roles
     }
 
-    /// Replaces the role table. An empty table keeps the legacy V1 encoding.
+    /// Replaces the role table and selects the format required by the authored data.
     ///
     /// # Errors
     ///
@@ -110,13 +113,52 @@ impl SceneDocument {
                 return Err(SceneValidationError::DuplicatePhysicsRole(id));
             }
         }
-        self.format_version = if self.physics_roles.is_empty() {
+        self.format_version = self.required_version();
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// Returns non-default coefficients keyed by scene-local object ID.
+    #[must_use]
+    pub const fn physics_surfaces(&self) -> &BTreeMap<u64, ScenePhysicsSurface> {
+        &self.physics_surfaces
+    }
+
+    /// Replaces the surface table. Default coefficients are omitted on save.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for duplicate IDs, absent objects, or invalid coefficients.
+    pub fn with_physics_surfaces(
+        mut self,
+        surfaces: impl IntoIterator<Item = (u64, ScenePhysicsSurface)>,
+    ) -> Result<Self, SceneValidationError> {
+        self.physics_surfaces.clear();
+        for (id, surface) in surfaces {
+            if self.physics_surfaces.insert(id, surface).is_some() {
+                return Err(SceneValidationError::DuplicatePhysicsSurface(id));
+            }
+        }
+        self.format_version = self.required_version();
+        self.validate()?;
+        self.physics_surfaces
+            .retain(|_, surface| *surface != ScenePhysicsSurface::default());
+        self.format_version = self.required_version();
+        Ok(self)
+    }
+
+    pub(super) fn required_version(&self) -> u32 {
+        if self
+            .physics_surfaces
+            .values()
+            .any(|surface| *surface != ScenePhysicsSurface::default())
+        {
+            SURFACE_FORMAT_VERSION
+        } else if self.physics_roles.is_empty() {
             SCENE_FORMAT_VERSION
         } else {
             PHYSICS_FORMAT_VERSION
-        };
-        self.validate()?;
-        Ok(self)
+        }
     }
 
     /// Validates the document, including edits made through reflected fields.
@@ -129,7 +171,7 @@ impl SceneDocument {
     pub fn validate(&self) -> Result<(), SceneValidationError> {
         if !matches!(
             self.format_version,
-            SCENE_FORMAT_VERSION | PHYSICS_FORMAT_VERSION
+            SCENE_FORMAT_VERSION | PHYSICS_FORMAT_VERSION | SURFACE_FORMAT_VERSION
         ) {
             return Err(SceneValidationError::UnsupportedVersion(
                 self.format_version,
@@ -164,6 +206,17 @@ impl SceneDocument {
                 return Err(SceneValidationError::OrphanPhysicsRole(*id));
             }
         }
+        for (&id, &surface) in &self.physics_surfaces {
+            if !ids.contains(&id) {
+                return Err(SceneValidationError::OrphanPhysicsSurface(id));
+            }
+            if let Some(field) = surface.invalid_field() {
+                return Err(SceneValidationError::InvalidPhysicsSurface { id, field });
+            }
+        }
+        if self.format_version < self.required_version() {
+            return Err(SceneValidationError::PhysicsSurfacesRequireV3);
+        }
         Ok(())
     }
 }
@@ -172,7 +225,7 @@ impl SceneDocument {
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 pub enum SceneValidationError {
     /// The declared version is unavailable in this build.
-    #[error("unsupported scene format version {0} (expected 1 or 2)")]
+    #[error("unsupported scene format version {0} (expected 1, 2, or 3)")]
     UnsupportedVersion(u32),
     /// The document contains roles but declares the legacy format.
     #[error("physics roles require scene format version 2")]
@@ -183,6 +236,23 @@ pub enum SceneValidationError {
     /// A physics role refers to a missing object.
     #[error("physics role refers to missing scene object {0}")]
     OrphanPhysicsRole(u64),
+    /// The document contains non-default coefficients and declares a legacy format.
+    #[error("physics surfaces require scene format version 3")]
+    PhysicsSurfacesRequireV3,
+    /// Multiple coefficient records refer to one object.
+    #[error("duplicate physics surface for scene object {0}")]
+    DuplicatePhysicsSurface(u64),
+    /// A coefficient record refers to a missing object.
+    #[error("physics surface refers to missing scene object {0}")]
+    OrphanPhysicsSurface(u64),
+    /// An authored coefficient is outside the accepted range.
+    #[error("invalid {field} for scene object {id}: expected a finite value from 0 to 1")]
+    InvalidPhysicsSurface {
+        /// The authored placement identifier.
+        id: u64,
+        /// The invalid coefficient.
+        field: &'static str,
+    },
     /// The allocation sequence must use nonzero IDs.
     #[error("next_local_id must be nonzero")]
     ZeroNextId,

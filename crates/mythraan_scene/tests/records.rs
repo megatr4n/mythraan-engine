@@ -163,6 +163,7 @@ fn registers_the_file_fields_and_rechecks_reflected_edits() {
                 "next_local_id",
                 "objects",
                 "physics_roles",
+                "physics_surfaces",
             ][..],
         ),
         (
