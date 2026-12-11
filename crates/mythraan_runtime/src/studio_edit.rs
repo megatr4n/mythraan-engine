@@ -4,7 +4,9 @@ use mythraan_core::asset_id::AssetId;
 use mythraan_ecs::{CommandBuffer, Entity, World};
 use mythraan_math::{aabb::Aabb, transform::Transform};
 use mythraan_render::scene::{MaterialRef, MeshRef};
-use mythraan_scene::{LocalTransformRecord, ScenePhysicsRole, ScenePhysicsSurface};
+use mythraan_scene::{
+    LocalTransformRecord, ScenePhysicsMass, ScenePhysicsRole, ScenePhysicsSurface,
+};
 
 use crate::StudioTarget;
 
@@ -70,6 +72,7 @@ struct PropState {
     transform: Transform,
     role: Option<ScenePhysicsRole>,
     surface: Option<ScenePhysicsSurface>,
+    mass: Option<ScenePhysicsMass>,
     geometry: PropGeometry,
 }
 
@@ -163,6 +166,7 @@ impl PropState {
             transform: *world.get::<Transform>(entity)?,
             role: world.get::<ScenePhysicsRole>(entity).copied(),
             surface: world.get::<ScenePhysicsSurface>(entity).copied(),
+            mass: world.get::<ScenePhysicsMass>(entity).copied(),
             geometry,
         })
     }
@@ -171,6 +175,7 @@ impl PropState {
         world.get::<Transform>(entity) == Some(&self.transform)
             && world.get::<ScenePhysicsRole>(entity).copied() == self.role
             && world.get::<ScenePhysicsSurface>(entity).copied() == self.surface
+            && world.get::<ScenePhysicsMass>(entity).copied() == self.mass
             && world.get::<StudioName>(entity).map(|name| name.0.as_str())
                 == Some(self.name.as_str())
             && world.parent(entity).is_none()
@@ -239,6 +244,9 @@ impl PropState {
         }
         if let Some(surface) = self.surface {
             commands.insert(&prop, surface);
+        }
+        if let Some(mass) = self.mass {
+            commands.insert(&prop, mass);
         }
         match &self.geometry {
             PropGeometry::Single(mesh, material, imported) => {
@@ -311,6 +319,7 @@ pub(crate) fn spawn_textured_model(
         transform,
         role: None,
         surface: None,
+        mass: None,
         geometry: PropGeometry::Model(asset),
     }
     .spawn(world)
@@ -334,6 +343,7 @@ pub(crate) fn spawn_imported_prop(
         transform: Transform::IDENTITY,
         role: None,
         surface: None,
+        mass: None,
         geometry: PropGeometry::Single(mesh, material, Some(imported)),
     }
     .spawn(world)
@@ -476,6 +486,26 @@ mod tests {
         assert_eq!(world.get::<ScenePhysicsSurface>(restored), Some(&surface));
         assert!(deletion.remove(&mut world));
         assert!(world.is_alive(unrelated));
+    }
+
+    #[test]
+    fn physics_mass_follows_delete_undo_to_the_new_generation() {
+        let (mut world, entity, _) = fixture();
+        identify_scene(&mut world);
+        let mass = ScenePhysicsMass::new(2.0).unwrap();
+        world.insert(entity, mass).unwrap();
+        let mut deletion = StudioPropSnapshot::capture(&world, entity).unwrap();
+        let target = deletion.target().clone();
+        assert!(deletion.remove(&mut world));
+        let unrelated = world.spawn().unwrap();
+        assert_eq!(unrelated.index(), entity.index());
+        let restored = deletion.restore(&mut world).unwrap();
+        assert_ne!(restored, entity);
+        assert_eq!(target.resolve(&world), Some(restored));
+        assert_eq!(world.get::<ScenePhysicsMass>(restored), Some(&mass));
+        assert!(deletion.remove(&mut world));
+        assert!(world.is_alive(unrelated));
+        assert!(world.get::<ScenePhysicsMass>(unrelated).is_none());
     }
 
     #[test]
@@ -634,6 +664,7 @@ mod tests {
             transform: Transform::IDENTITY,
             role: None,
             surface: None,
+            mass: None,
             geometry: PropGeometry::Model(model.clone()),
         };
         let a = make(18).spawn(&mut world).unwrap();
