@@ -35,6 +35,23 @@ fn walks_along_the_wall_and_stops_at_a_second_contact() {
 }
 
 #[test]
+fn nearly_parallel_steps_do_not_accumulate_penetration() {
+    let wall = [cuboid(0.0, 0.0, 0.10, 4.0, 0.0)];
+    let contact = move_box(DVec2::NEG_X, DVec2::X, &wall);
+    let step = DVec2::new(5e-10, 0.05);
+    let mut position = contact;
+    for _ in 0..4 {
+        position = move_box(position, step, &wall);
+    }
+    assert!(can_stand(position, &wall), "{position:?}");
+    assert!(position.abs_diff_eq(contact + DVec2::Y * 0.20, 1e-12));
+    assert_eq!(
+        move_box(position, DVec2::NEG_X, &wall),
+        position + DVec2::NEG_X
+    );
+}
+
+#[test]
 fn follows_a_rotated_crate_and_fits_a_clear_narrow_passage() {
     let crate_box = cuboid(0.0, 0.0, 2.0, 0.30, 45_f32.to_radians());
     let from = DVec2::new(0.7, 0.7);

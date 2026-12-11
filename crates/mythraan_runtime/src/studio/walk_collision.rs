@@ -6,7 +6,7 @@ mod tests;
 const HALF_WIDTH: f64 = 0.30;
 const PLAYER_HEIGHT: f64 = 1.80;
 const SKIN: f64 = 0.001;
-const EPSILON: f64 = 1e-9;
+const CONTACT_EPSILON: f64 = 1e-9;
 const MAX_CONTACTS: usize = 4;
 
 #[derive(Clone, Copy)]
@@ -58,7 +58,7 @@ impl Obstacle {
         let relative = position - self.center;
         self.axes
             .iter()
-            .all(|&(axis, extent)| relative.dot(axis).abs() < extent - EPSILON)
+            .all(|&(axis, extent)| relative.dot(axis).abs() < extent - CONTACT_EPSILON)
     }
 
     fn sweep(&self, position: DVec2, delta: DVec2) -> Option<Contact> {
@@ -66,27 +66,42 @@ impl Obstacle {
         let mut entry = f64::NEG_INFINITY;
         let mut exit = f64::INFINITY;
         let mut normal = DVec2::ZERO;
+        // Ignore roundoff from projecting a slide onto its tangent.
+        let parallel_epsilon = 4.0 * f64::EPSILON * delta.abs().max_element();
         // All four projected intervals must overlap at the same time.
         for (axis, extent) in self.axes {
             let origin = offset.dot(axis);
-            let speed = delta.dot(axis);
-            if speed.abs() <= EPSILON {
-                if origin.abs() >= extent - EPSILON {
+            let motion = delta.dot(axis);
+            let speed = motion.abs();
+            if speed <= parallel_epsilon {
+                if origin.abs() >= extent - CONTACT_EPSILON {
                     return None;
                 }
                 continue;
             }
-            let direction = speed.signum();
-            let near = (-extent * direction - origin) / speed;
-            let far = (extent * direction - origin) / speed;
+            let direction = motion.signum();
+            let approach = -extent - origin * direction;
+            let departure = extent - origin * direction;
+            if departure <= CONTACT_EPSILON {
+                return None;
+            }
+            // Measure contact tolerance in metres before dividing by the projected speed.
+            let near = if (-CONTACT_EPSILON..=0.0).contains(&approach) {
+                0.0
+            } else {
+                approach / speed
+            };
+            let far = departure / speed;
             if near > entry {
                 entry = near;
                 normal = -axis * direction;
             }
             exit = exit.min(far);
         }
-        let time = entry.max(0.0);
-        (entry >= -EPSILON && time <= 1.0 && exit > time).then_some(Contact { time, normal })
+        ((0.0..=1.0).contains(&entry) && exit > entry).then_some(Contact {
+            time: entry,
+            normal,
+        })
     }
 }
 
