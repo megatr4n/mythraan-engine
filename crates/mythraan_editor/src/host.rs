@@ -763,13 +763,16 @@ mod tests {
         assert!(host.panels.history.undo(&mut world).unwrap());
         assert_eq!(world.get::<Transform>(entity), Some(&authored));
         host.simulation_active(true);
-        for shift in [false, true] {
+        for (frame, (paused, shift)) in
+            (0..).zip([(false, false), (false, true), (true, false), (true, true)])
+        {
+            host.simulation_paused(paused);
             host.frame(
                 StudioInput {
                     extent: [960, 540],
                     scale: 1.0,
                     focused: true,
-                    time: f64::from(u8::from(shift)),
+                    time: f64::from(frame),
                     fps: None,
                     events: &[
                         StudioEvent::Modifiers(StudioModifiers {
@@ -790,7 +793,10 @@ mod tests {
             assert!(host.panels.history.can_redo());
             assert!(!host.panels.history.is_dirty());
         }
+        host.panels.preview_control = Some(StudioPreviewControl::Step);
         host.simulation_active(false);
+        assert!(!host.panels.paused);
+        assert_eq!(host.take_preview_control(), None);
         assert!(host.panels.history.redo(&mut world).unwrap());
         assert_eq!(world.get::<Transform>(entity), Some(&later));
     }
