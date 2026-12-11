@@ -1,7 +1,7 @@
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
-use mythraan_runtime::{StudioPropSnapshot, StudioTarget};
-use mythraan_scene::LocalTransformRecord;
+use mythraan_runtime::{StudioPropSnapshot, StudioTarget, studio_imported_bounds};
+use mythraan_scene::{LocalTransformRecord, ScenePhysicsRole};
 
 use super::TransformEdit;
 
@@ -17,6 +17,11 @@ enum Edit {
         before: Transform,
         after: Transform,
     },
+    PhysicsRole {
+        target: StudioTarget,
+        before: Option<ScenePhysicsRole>,
+        after: Option<ScenePhysicsRole>,
+    },
     Presence {
         prop: StudioPropSnapshot,
         present_on_apply: bool,
@@ -26,7 +31,7 @@ enum Edit {
 impl SceneEdit {
     pub(crate) fn target(&self) -> &StudioTarget {
         match &self.0 {
-            Edit::Transform { target, .. } => target,
+            Edit::Transform { target, .. } | Edit::PhysicsRole { target, .. } => target,
             Edit::Presence { prop, .. } => prop.target(),
         }
     }
@@ -46,6 +51,31 @@ impl SceneEdit {
         Transform::try_from(LocalTransformRecord::from(before)).ok()?;
         Transform::try_from(LocalTransformRecord::from(after)).ok()?;
         Some(Self(Edit::Transform {
+            target,
+            before,
+            after,
+        }))
+    }
+
+    /// Captures an authored physics assignment, or clears it with `None`.
+    ///
+    /// Returns none for stale targets, unsupported roles, or unchanged assignments.
+    #[must_use]
+    pub fn physics_role(
+        world: &World,
+        entity: Entity,
+        after: Option<ScenePhysicsRole>,
+    ) -> Option<Self> {
+        let target = StudioTarget::capture(world, entity)?;
+        flat_entity(&target, world)?;
+        let before = world.get::<ScenePhysicsRole>(entity).copied();
+        if before == after
+            || (after.is_some_and(|role| role != ScenePhysicsRole::Static)
+                && studio_imported_bounds(world, entity).is_some())
+        {
+            return None;
+        }
+        Some(Self(Edit::PhysicsRole {
             target,
             before,
             after,
@@ -80,6 +110,8 @@ impl SceneEdit {
                 flat_entity(target, world).and_then(|entity| world.get::<Transform>(entity))
                     == Some(after)
             }
+            Edit::PhysicsRole { target, after, .. } => flat_entity(target, world)
+                .is_some_and(|entity| world.get::<ScenePhysicsRole>(entity).copied() == *after),
             Edit::Presence {
                 prop,
                 present_on_apply: true,
@@ -123,6 +155,28 @@ impl SceneEdit {
                 }
                 .apply(world)
             }
+            Edit::PhysicsRole {
+                target,
+                before,
+                after,
+            } => {
+                let Some(entity) = flat_entity(target, world) else {
+                    return false;
+                };
+                let (expected, value) = if forward {
+                    (*before, *after)
+                } else {
+                    (*after, *before)
+                };
+                if world.get::<ScenePhysicsRole>(entity).copied() != expected {
+                    return false;
+                }
+                if let Some(role) = value {
+                    world.insert(entity, role).is_ok()
+                } else {
+                    world.remove::<ScenePhysicsRole>(entity).is_some()
+                }
+            }
             Edit::Presence {
                 prop,
                 present_on_apply,
@@ -145,6 +199,57 @@ mod tests {
         STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, studio_world_from_document,
     };
     use mythraan_scene::{SceneDocument, SceneObject};
+
+    #[test]
+    fn role_edits_follow_saved_history_and_preserve_roles_after_delete_undo() {
+        use crate::SceneHistory;
+        use mythraan_scene::ScenePhysicsRole::{Dynamic, Static};
+
+        let document = SceneDocument::new(
+            13,
+            vec![SceneObject {
+                id: 12,
+                name: "Cube".into(),
+                transform: Transform::IDENTITY.into(),
+                mesh: STUDIO_CUBE_MESH_ID,
+                material: STUDIO_NEUTRAL_MATERIAL_ID,
+            }],
+        )
+        .unwrap();
+        let (mut world, _) = studio_world_from_document(&document).unwrap();
+        let entity = mythraan_runtime::studio_outliner(&world)[0].0;
+        let target = StudioTarget::capture(&world, entity).unwrap();
+        let mut history = SceneHistory::default();
+        let role = SceneEdit::physics_role(&world, entity, Some(Dynamic)).unwrap();
+        history.execute(&mut world, role).unwrap();
+        assert!(history.is_dirty());
+        history.mark_saved();
+        assert!(SceneEdit::physics_role(&world, entity, Some(Dynamic)).is_none());
+        let role = SceneEdit::physics_role(&world, entity, Some(Static)).unwrap();
+        history.execute(&mut world, role).unwrap();
+        assert!(history.is_dirty());
+        assert!(history.undo(&mut world).unwrap());
+        assert!(!history.is_dirty());
+        assert_eq!(world.get(entity), Some(&Dynamic));
+        assert!(history.redo(&mut world).unwrap());
+        assert_eq!(world.get(entity), Some(&Static));
+
+        let deletion = SceneEdit::delete(&world, entity).unwrap();
+        history.execute(&mut world, deletion).unwrap();
+        assert!(history.undo(&mut world).unwrap());
+        let replacement = target.resolve(&world).unwrap();
+        assert_ne!(replacement, entity);
+        assert!(SceneEdit::physics_role(&world, entity, None).is_none());
+        assert_eq!(world.get(replacement), Some(&Static));
+        let clear = SceneEdit::physics_role(&world, replacement, None).unwrap();
+        history.execute(&mut world, clear).unwrap();
+        assert_eq!(
+            world.get::<mythraan_scene::ScenePhysicsRole>(replacement),
+            None
+        );
+        assert!(history.undo(&mut world).unwrap());
+        assert_eq!(world.get(replacement), Some(&Static));
+    }
 
     #[test]
     fn history_command_checks_expected_transform_before_changing_it() {
