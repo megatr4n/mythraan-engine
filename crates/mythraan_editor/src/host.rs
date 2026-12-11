@@ -6,9 +6,9 @@ use mythraan_ecs::{Entity, World};
 use mythraan_reflect::RegisterTypeError;
 use mythraan_runtime::{
     DeleteStudioProp, PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey,
-    StudioModifiers, StudioOptions, StudioOverlay, StudioPreviewAction, StudioSceneError,
-    StudioSceneRequest, StudioSceneResponse, StudioView, UiFrame, UiMesh, UiTextureUpdate,
-    UiVertex, run_studio_with_options,
+    StudioLiftRequest, StudioModifiers, StudioOptions, StudioOverlay, StudioPreviewAction,
+    StudioSceneError, StudioSceneRequest, StudioSceneResponse, StudioView, UiFrame, UiMesh,
+    UiTextureUpdate, UiVertex, run_studio_with_options,
 };
 
 use crate::{
@@ -141,6 +141,10 @@ impl StudioOverlay for Host {
 
     fn take_preview_action(&mut self) -> Option<StudioPreviewAction> {
         self.panels.simulation_request.take()
+    }
+
+    fn take_lift_request(&mut self) -> Option<StudioLiftRequest> {
+        self.panels.lift_request.take()
     }
 
     fn simulation_active(&mut self, active: bool) {

@@ -9,8 +9,8 @@ use mythraan_math::{
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
 use mythraan_runtime::{
-    PixelRect, StudioBodyMotion, StudioEvent, StudioKey, StudioPreviewAction, StudioProp,
-    StudioSimulationUnavailable, StudioView, studio_outliner, validate_studio_body,
+    PixelRect, StudioBodyMotion, StudioEvent, StudioKey, StudioLiftRequest, StudioPreviewAction,
+    StudioProp, StudioSimulationUnavailable, StudioView, studio_outliner, validate_studio_body,
     validate_studio_simulation,
 };
 
@@ -54,6 +54,13 @@ pub(crate) struct ViewportInput<'a> {
     pub events: &'a [StudioEvent],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SimulationRole {
+    Dynamic,
+    Static,
+    Lift,
+}
+
 /// Scene panels, object selection, and transform inspector.
 pub(crate) struct EditorPanels {
     context: egui::Context,
@@ -66,7 +73,8 @@ pub(crate) struct EditorPanels {
     pub(crate) files: SceneFiles,
     pub(crate) simulating: bool,
     pub(crate) simulation_request: Option<StudioPreviewAction>,
-    simulation_roles: Vec<(Entity, StudioBodyMotion)>,
+    pub(crate) lift_request: Option<StudioLiftRequest>,
+    simulation_roles: Vec<(Entity, SimulationRole)>,
     object_filter: String,
     gizmo: gizmo::Gizmo,
     inspector_draft: Option<inspector::Draft>,
@@ -89,6 +97,7 @@ impl EditorPanels {
             files: SceneFiles::default(),
             simulating: false,
             simulation_request: None,
+            lift_request: None,
             simulation_roles: Vec::new(),
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
@@ -104,6 +113,7 @@ impl EditorPanels {
     pub(crate) fn scene_replaced(&mut self) {
         self.simulation_roles.clear();
         self.simulation_request = None;
+        self.lift_request = None;
         self.selected = None;
         self.history = SceneHistory::default();
         self.history_action = None;
@@ -129,12 +139,51 @@ impl EditorPanels {
         self.viewport_focused = false;
         self.simulating = false;
         self.simulation_request = None;
+        self.lift_request = None;
         self.simulation_roles.clear();
     }
 
     /// Borrows the retained context for tessellation and focus queries.
     pub const fn context(&self) -> &egui::Context {
         &self.context
+    }
+
+    fn queue_simulation(&mut self) {
+        if self.simulating {
+            self.simulation_request = Some(StudioPreviewAction::Stop);
+            return;
+        }
+        if self.simulation_roles.is_empty() {
+            let participants = self
+                .selected
+                .into_iter()
+                .map(|entity| (entity, StudioBodyMotion::Dynamic));
+            self.simulation_request = Some(StudioPreviewAction::Start(participants.collect()));
+            return;
+        }
+        let platform = self
+            .simulation_roles
+            .iter()
+            .find_map(|&(entity, role)| (role == SimulationRole::Lift).then_some(entity));
+        let participants = self
+            .simulation_roles
+            .iter()
+            .map(|&(entity, role)| {
+                let motion = match role {
+                    SimulationRole::Dynamic => StudioBodyMotion::Dynamic,
+                    SimulationRole::Static | SimulationRole::Lift => StudioBodyMotion::Static,
+                };
+                (entity, motion)
+            })
+            .collect();
+        if let Some(platform) = platform {
+            self.lift_request = Some(StudioLiftRequest {
+                participants,
+                platform,
+            });
+        } else {
+            self.simulation_request = Some(StudioPreviewAction::Start(participants));
+        }
     }
 
     /// Shows panels and applies any validated edit before the caller collects the scene.
@@ -216,6 +265,7 @@ impl EditorPanels {
         let mut viewport = Rect::NOTHING;
         let mut toggle_grid = false;
         let mut add_prop = None;
+        let mut simulation_clicked = false;
         let mut pending = None;
         if presented.is_none() {
             self.gizmo.cancel(world);
@@ -308,10 +358,21 @@ impl EditorPanels {
                         let dynamic = self
                             .simulation_roles
                             .iter()
-                            .filter(|(_, role)| *role == StudioBodyMotion::Dynamic)
+                            .filter(|(_, role)| *role == SimulationRole::Dynamic)
                             .count();
-                        let fixed = self.simulation_roles.len() - dynamic;
-                        let static_only = fixed > 0 && dynamic == 0;
+                        let lifts = self
+                            .simulation_roles
+                            .iter()
+                            .filter(|(_, role)| *role == SimulationRole::Lift)
+                            .count();
+                        let fixed = self.simulation_roles.len() - dynamic - lifts;
+                        let group_problem = if lifts > 1 {
+                            Some("Choose only one Lift")
+                        } else if !self.simulation_roles.is_empty() && dynamic == 0 {
+                            Some("Add a Dynamic prop")
+                        } else {
+                            None
+                        };
                         let (label, available) = if self.simulating {
                             ("Stop Simulation", Ok(()))
                         } else if self.simulation_roles.is_empty() {
@@ -329,40 +390,29 @@ impl EditorPanels {
                         if ui
                             .add_enabled(
                                 self.simulating
-                                    || (can_replay && !static_only && available.is_ok()),
+                                    || (can_replay && group_problem.is_none() && available.is_ok()),
                                 Button::new(label),
                             )
                             .on_disabled_hover_ui(|ui| {
                                 if !can_replay {
                                     ui.label("Finish the current edit before starting simulation.");
-                                } else if static_only {
-                                    ui.label(
-                                        "Choose at least one Dynamic prop to start simulation.",
-                                    );
+                                } else if let Some(problem) = group_problem {
+                                    ui.label(problem);
                                 } else if let Err(reason) = available {
                                     ui.label(reason.to_string());
                                 }
                             })
                             .clicked()
                         {
-                            self.simulation_request = Some(if self.simulating {
-                                StudioPreviewAction::Stop
-                            } else if self.simulation_roles.is_empty() {
-                                StudioPreviewAction::Start(
-                                    self.selected
-                                        .into_iter()
-                                        .map(|entity| (entity, StudioBodyMotion::Dynamic))
-                                        .collect(),
-                                )
-                            } else {
-                                StudioPreviewAction::Start(self.simulation_roles.clone())
-                            });
+                            simulation_clicked = true;
                         }
-                        if !self.simulation_roles.is_empty() {
+                        if lifts > 0 {
+                            ui.label(format!("{dynamic} dynamic · {fixed} static · {lifts} lift"));
+                        } else if !self.simulation_roles.is_empty() {
                             ui.label(format!("{dynamic} dynamic · {fixed} static"));
                         }
-                        if static_only {
-                            ui.label(RichText::new("Add a Dynamic prop").small().color(MUTED));
+                        if let Some(problem) = group_problem {
+                            ui.label(RichText::new(problem).small().color(MUTED));
                         }
                     });
                 });
@@ -464,6 +514,9 @@ impl EditorPanels {
                 self.gizmo.paint(ui, viewport, view, world, self.selected);
             }
         });
+        if simulation_clicked {
+            self.queue_simulation();
+        }
         if editing && !cancel_inspector && !replayed {
             inspector::update(&mut self.inspector_draft, world, &mut self.history, pending);
         }
@@ -583,7 +636,7 @@ fn show_outliner(
     objects: &[(Entity, String)],
     filter: &mut String,
     selection: &mut Option<Entity>,
-    simulation_roles: &mut Vec<(Entity, StudioBodyMotion)>,
+    simulation_roles: &mut Vec<(Entity, SimulationRole)>,
 ) {
     let width = ui.available_width();
     ui.add_sized(
@@ -640,8 +693,9 @@ fn show_outliner(
                                 .width(68.0)
                                 .selected_text(match role {
                                     None => "Off",
-                                    Some(StudioBodyMotion::Dynamic) => "Dynamic",
-                                    Some(StudioBodyMotion::Static) => "Static",
+                                    Some(SimulationRole::Dynamic) => "Dynamic",
+                                    Some(SimulationRole::Static) => "Static",
+                                    Some(SimulationRole::Lift) => "Lift",
                                 })
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(&mut role, None, "Off");
@@ -650,7 +704,7 @@ fn show_outliner(
                                         |ui| {
                                             ui.selectable_value(
                                                 &mut role,
-                                                Some(StudioBodyMotion::Dynamic),
+                                                Some(SimulationRole::Dynamic),
                                                 "Dynamic",
                                             );
                                         },
@@ -658,8 +712,13 @@ fn show_outliner(
                                     ui.add_enabled_ui(static_available, |ui| {
                                         ui.selectable_value(
                                             &mut role,
-                                            Some(StudioBodyMotion::Static),
+                                            Some(SimulationRole::Static),
                                             "Static",
+                                        );
+                                        ui.selectable_value(
+                                            &mut role,
+                                            Some(SimulationRole::Lift),
+                                            "Lift",
                                         );
                                     });
                                 });
@@ -1178,6 +1237,67 @@ mod tests {
             )]))
         );
         assert!(!editor.history.is_dirty());
+
+        choose(&mut editor, &mut world, base_role, "Lift");
+        click(&mut editor, &mut world, start);
+        let blocked = show(&mut editor, &mut world, vec![]);
+        assert!(find_text(&blocked.shapes, |text, _| text == "Add a Dynamic prop").is_some());
+        blocked.drop_without_applying_deltas();
+        assert!(editor.lift_request.is_none());
+        assert!(editor.simulation_request.is_none());
+
+        choose(&mut editor, &mut world, upper_role, "Lift");
+        click(&mut editor, &mut world, start);
+        let blocked = show(&mut editor, &mut world, vec![]);
+        assert!(find_text(&blocked.shapes, |text, _| text == "Choose only one Lift").is_some());
+        blocked.drop_without_applying_deltas();
+        assert!(editor.lift_request.is_none());
+        assert!(editor.simulation_request.is_none());
+
+        choose(&mut editor, &mut world, upper_role, "Dynamic");
+        let configured = show(&mut editor, &mut world, vec![]);
+        assert!(
+            find_text(&configured.shapes, |text, _| text
+                == "1 dynamic · 0 static · 1 lift")
+            .is_some()
+        );
+        configured.drop_without_applying_deltas();
+        let request = StudioLiftRequest {
+            platform: base,
+            participants: vec![
+                (base, StudioBodyMotion::Static),
+                (upper, StudioBodyMotion::Dynamic),
+            ],
+        };
+        click(&mut editor, &mut world, start);
+        assert_eq!(editor.lift_request.take(), Some(request.clone()));
+        assert!(editor.simulation_request.is_none());
+
+        editor.simulating = true;
+        let running = show(&mut editor, &mut world, vec![]);
+        let stop = find_text(&running.shapes, |text, _| text == "Stop Simulation").unwrap();
+        running.drop_without_applying_deltas();
+        click(&mut editor, &mut world, stop);
+        assert_eq!(
+            editor.simulation_request.take(),
+            Some(StudioPreviewAction::Stop)
+        );
+        editor.simulating = false;
+        click(&mut editor, &mut world, start);
+        assert_eq!(editor.lift_request.take(), Some(request));
+        assert!(!editor.history.is_dirty());
+
+        editor.scene_replaced();
+        editor.select(upper);
+        click(&mut editor, &mut world, start);
+        assert_eq!(
+            editor.simulation_request.take(),
+            Some(StudioPreviewAction::Start(vec![(
+                upper,
+                StudioBodyMotion::Dynamic
+            )]))
+        );
+        assert!(editor.lift_request.is_none());
     }
 
     #[test]
