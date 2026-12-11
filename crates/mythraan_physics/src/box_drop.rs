@@ -20,6 +20,27 @@ pub enum BoxStartError {
 /// A dynamic box with authored dimensions and orientation above the floor at Y = 0.
 pub struct FallingBox(DropSimulation);
 
+pub(crate) fn validate_geometry(transform: Transform) -> Result<f64, BoxStartError> {
+    let half = transform.scale * 0.5;
+    if !half.is_finite()
+        || half.min_element() <= 0.0
+        || !transform.translation.is_finite()
+        || !transform.rotation.is_normalized()
+    {
+        return Err(BoxStartError::InvalidPose);
+    }
+
+    let rotation = DMat3::from_quat(transform.rotation.as_dquat().normalize());
+    let projected = rotation.x_axis.abs() * f64::from(half.x)
+        + rotation.y_axis.abs() * f64::from(half.y)
+        + rotation.z_axis.abs() * f64::from(half.z);
+    let center = transform.translation.as_dvec3();
+    if (center.abs() + projected).max_element() > f64::from(f32::MAX) {
+        return Err(BoxStartError::InvalidPose);
+    }
+    Ok(projected.y)
+}
+
 impl FallingBox {
     /// Checks whether a centered unit box transformed by this pose can start above the floor.
     ///
@@ -27,14 +48,8 @@ impl FallingBox {
     ///
     /// Returns the reason an invalid transform or an initial floor overlap prevents startup.
     pub fn validate(transform: Transform) -> Result<(), BoxStartError> {
+        let projected_y = validate_geometry(transform)?;
         let half = transform.scale * 0.5;
-        if half.min_element() <= 0.0
-            || !half.is_finite()
-            || !transform.translation.is_finite()
-            || !transform.rotation.is_normalized()
-        {
-            return Err(BoxStartError::InvalidPose);
-        }
 
         // Check the unit-density mass and principal moments in the solver's precision.
         let mass = half.x * half.y * half.z * 8.0;
@@ -44,19 +59,11 @@ impl FallingBox {
             return Err(BoxStartError::InvalidPose);
         }
 
-        let rotation = DMat3::from_quat(transform.rotation.as_dquat().normalize());
-        let projected = rotation.x_axis.abs() * f64::from(half.x)
-            + rotation.y_axis.abs() * f64::from(half.y)
-            + rotation.z_axis.abs() * f64::from(half.z);
-        let center = transform.translation.as_dvec3();
-        if (center.abs() + projected).max_element() > f64::from(f32::MAX) {
-            return Err(BoxStartError::InvalidPose);
-        }
-
         // The authored coordinates and the solver pose use f32 even though the projection
         // uses f64. Allow rounding at contact, scaled to the magnitude of the two operands.
-        let contact_slack = 4.0 * f64::from(f32::EPSILON) * center.y.abs().max(projected.y);
-        if center.y - projected.y < -contact_slack {
+        let center_y = f64::from(transform.translation.y);
+        let contact_slack = 4.0 * f64::from(f32::EPSILON) * center_y.abs().max(projected_y);
+        if center_y - projected_y < -contact_slack {
             return Err(BoxStartError::BelowFloor);
         }
         Ok(())

@@ -22,7 +22,7 @@ mod group_tests;
 
 pub use box_drop::{BoxStartError, FallingBox};
 pub use fixed::PhysicsPlugin;
-pub use group_drop::{BoxGroupError, FallingBoxes};
+pub use group_drop::{BoxGroupError, BoxMotion, BoxPreviewError, FallingBoxes};
 
 #[cfg(test)]
 mod tests;
@@ -87,7 +87,7 @@ impl FallingCube {
 
 struct DropSimulation {
     world: PhysicsWorld,
-    bodies: Vec<DropBody>,
+    bodies: Vec<Option<DropBody>>,
     failed: bool,
 }
 
@@ -99,10 +99,10 @@ struct DropBody {
 
 impl DropSimulation {
     fn new(transform: Transform) -> Self {
-        Self::with_boxes(&[transform])
+        Self::with_bodies([(transform, BoxMotion::Dynamic)])
     }
 
-    fn with_boxes(transforms: &[Transform]) -> Self {
+    fn with_bodies(inputs: impl IntoIterator<Item = (Transform, BoxMotion)>) -> Self {
         let mut world = PhysicsWorld {
             gravity: Vec3::NEG_Y * 9.81,
             integration_parameters: IntegrationParameters {
@@ -112,20 +112,22 @@ impl DropSimulation {
             ..PhysicsWorld::default()
         };
         world.insert_collider(ColliderBuilder::new(SharedShape::halfspace(Vec3::Y)), None);
-        let bodies = transforms
-            .iter()
-            .map(|&transform| {
+        let bodies = inputs
+            .into_iter()
+            .map(|(transform, motion)| {
                 let half = transform.scale * 0.5;
-                let (handle, _) = world.insert(
-                    RigidBodyBuilder::dynamic()
-                        .pose(Pose::from_parts(transform.translation, transform.rotation)),
-                    ColliderBuilder::cuboid(half.x, half.y, half.z).restitution(0.0),
-                );
-                DropBody {
+                let pose = Pose::from_parts(transform.translation, transform.rotation);
+                let collider = ColliderBuilder::cuboid(half.x, half.y, half.z).restitution(0.0);
+                if motion == BoxMotion::Static {
+                    world.insert_collider(collider.position(pose), None);
+                    return None;
+                }
+                let (handle, _) = world.insert(RigidBodyBuilder::dynamic().pose(pose), collider);
+                Some(DropBody {
                     handle,
                     previous: transform,
                     current: transform,
-                }
+                })
             })
             .collect();
         Self {
@@ -141,7 +143,7 @@ impl DropSimulation {
         }
         self.world.step();
         self.failed = !self.world.quarantine().is_empty();
-        for body in &mut self.bodies {
+        for body in self.bodies.iter_mut().flatten() {
             let Some(simulated) = self.world.bodies.get(body.handle) else {
                 self.failed = true;
                 break;
@@ -162,7 +164,11 @@ impl DropSimulation {
         if self.failed || !alpha.is_finite() {
             return Err(FallError::InvalidPose);
         }
-        let body = self.bodies.get(index).ok_or(FallError::InvalidPose)?;
+        let body = self
+            .bodies
+            .get(index)
+            .and_then(Option::as_ref)
+            .ok_or(FallError::InvalidPose)?;
         let current = body.current;
         let previous = body.previous;
         if alpha >= 1.0 || previous == current {

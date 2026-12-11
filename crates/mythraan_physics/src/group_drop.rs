@@ -4,7 +4,11 @@ use mythraan_math::{
 };
 use thiserror::Error;
 
-use crate::{BoxStartError, DropSimulation, FallError, FallingBox};
+use crate::{BoxStartError, DropSimulation, FallError, FallingBox, box_drop::validate_geometry};
+
+#[cfg(test)]
+#[path = "fixed_tests.rs"]
+mod fixed_tests;
 
 /// Why a group of boxes could not begin simulation.
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
@@ -30,7 +34,41 @@ pub enum BoxGroupError {
     },
 }
 
-/// Dynamic cuboids in one fixed-step physics world with a static floor at Y = 0.
+/// How an authored cuboid participates in a physics preview.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoxMotion {
+    /// Moves under gravity and responds to contacts.
+    Dynamic,
+    /// Serves as a fixed obstacle at its authored transform.
+    Static,
+}
+
+impl BoxMotion {
+    /// Checks whether a transform is valid for this role.
+    ///
+    /// # Errors
+    ///
+    /// Returns the geometry error or, for a dynamic prop, a floor or mass error.
+    pub fn validate(self, transform: Transform) -> Result<(), BoxStartError> {
+        match self {
+            Self::Dynamic => FallingBox::validate(transform),
+            Self::Static => validate_geometry(transform).map(|_| ()),
+        }
+    }
+}
+
+/// Why a mixed group of boxes could not start.
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+pub enum BoxPreviewError {
+    /// Every preview needs at least one moving participant.
+    #[error("Choose at least one Dynamic prop to start simulation.")]
+    NoDynamicBody,
+    /// One of the group's transforms or pairs was rejected.
+    #[error(transparent)]
+    Group(#[from] BoxGroupError),
+}
+
+/// Dynamic cuboids and optional fixed obstacles in one world with a static floor at Y = 0.
 pub struct FallingBoxes(DropSimulation);
 
 impl FallingBoxes {
@@ -40,26 +78,25 @@ impl FallingBoxes {
     ///
     /// Returns a [BoxGroupError] for an empty group, invalid pose, or initial overlap.
     pub fn new(transforms: &[Transform]) -> Result<Self, BoxGroupError> {
-        if transforms.is_empty() {
-            return Err(BoxGroupError::Empty);
-        }
-        let boxes: Vec<_> = transforms
+        let inputs = transforms.iter().map(|&pose| (pose, BoxMotion::Dynamic));
+        validate_group(inputs.clone())?;
+        Ok(Self(DropSimulation::with_bodies(inputs)))
+    }
+
+    /// Starts one world with dynamic bodies and fixed colliders in input order.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [BoxPreviewError] for an invalid group or a group without a dynamic body.
+    pub fn with_bodies(bodies: &[(Transform, BoxMotion)]) -> Result<Self, BoxPreviewError> {
+        if !bodies
             .iter()
-            .enumerate()
-            .map(|(index, &transform)| {
-                FallingBox::validate(transform)
-                    .map_err(|source| BoxGroupError::InvalidBox { index, source })?;
-                Ok(OrientedBox::new(transform))
-            })
-            .collect::<Result<_, _>>()?;
-        for (second, right) in boxes.iter().enumerate() {
-            for (first, left) in boxes.iter().take(second).enumerate() {
-                if left.penetrates(right) {
-                    return Err(BoxGroupError::Overlap { first, second });
-                }
-            }
+            .any(|(_, motion)| *motion == BoxMotion::Dynamic)
+        {
+            return Err(BoxPreviewError::NoDynamicBody);
         }
-        Ok(Self(DropSimulation::with_boxes(transforms)))
+        validate_group(bodies.iter().copied())?;
+        Ok(Self(DropSimulation::with_bodies(bodies.iter().copied())))
     }
 
     /// Advances every body by one 60 Hz tick in the same physics world.
@@ -67,14 +104,41 @@ impl FallingBoxes {
         self.0.step();
     }
 
-    /// Samples the body at the given input index between the last two ticks.
+    /// Samples the dynamic body at the given input index between the last two ticks.
     ///
     /// # Errors
     ///
-    /// Returns [FallError::InvalidPose] for an invalid index or blend, or if the solver failed.
+    /// Returns [FallError::InvalidPose] for a fixed or invalid index, an invalid blend, or solver failure.
     pub fn pose(&self, index: usize, alpha: f32) -> Result<Transform, FallError> {
         self.0.pose(index, alpha)
     }
+}
+
+fn validate_group(
+    inputs: impl Iterator<Item = (Transform, BoxMotion)>,
+) -> Result<(), BoxGroupError> {
+    let boxes: Vec<_> = inputs
+        .enumerate()
+        .map(|(index, (transform, motion))| {
+            motion
+                .validate(transform)
+                .map_err(|source| BoxGroupError::InvalidBox { index, source })?;
+            Ok((OrientedBox::new(transform), motion))
+        })
+        .collect::<Result<_, _>>()?;
+    if boxes.is_empty() {
+        return Err(BoxGroupError::Empty);
+    }
+    for (second, (right, right_motion)) in boxes.iter().enumerate() {
+        for (first, (left, left_motion)) in boxes.iter().take(second).enumerate() {
+            if (*left_motion == BoxMotion::Dynamic || *right_motion == BoxMotion::Dynamic)
+                && left.penetrates(right)
+            {
+                return Err(BoxGroupError::Overlap { first, second });
+            }
+        }
+    }
+    Ok(())
 }
 
 struct OrientedBox {
