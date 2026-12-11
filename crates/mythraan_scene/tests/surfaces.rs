@@ -4,6 +4,24 @@ use mythraan_scene::{SceneCodecError, SceneDocument};
 
 const V1: &str = include_str!("data/studio-v1.scene.ron");
 
+#[test]
+fn canonical_v3_scene_bytes_stay_stable() {
+    let fixture = V1
+        .replacen("format_version: 1,", "format_version: 3,", 1)
+        .strip_suffix(")\n")
+        .unwrap()
+        .to_owned()
+        + concat!(
+            "    physics_roles: [\n        (3, Dynamic),\n    ],\n",
+            "    physics_surfaces: [\n",
+            "        (3, (\n            friction: 0.8,\n",
+            "            restitution: 0.6,\n        )),\n",
+            "    ],\n)\n",
+        );
+    let document = SceneDocument::from_ron(fixture.as_bytes()).unwrap();
+    assert_eq!(document.to_ron().unwrap(), fixture);
+}
+
 fn v3(roles: &str, surfaces: &str) -> String {
     let header =
         format!("format_version: 3, physics_roles: [{roles}], physics_surfaces: [{surfaces}],");
