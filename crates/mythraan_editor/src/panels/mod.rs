@@ -9,7 +9,7 @@ use mythraan_math::{
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
 use mythraan_runtime::{
-    PixelRect, StudioEvent, StudioKey, StudioProp, StudioSimulationRequest,
+    PixelRect, StudioEvent, StudioKey, StudioProp, StudioSimulationAction,
     StudioSimulationUnavailable, StudioView, studio_outliner, validate_studio_simulation,
 };
 
@@ -64,7 +64,8 @@ pub(crate) struct EditorPanels {
     pub(crate) outliner_refresh: bool,
     pub(crate) files: SceneFiles,
     pub(crate) simulating: bool,
-    pub(crate) simulation_request: Option<StudioSimulationRequest>,
+    pub(crate) simulation_request: Option<StudioSimulationAction>,
+    simulation_marks: Vec<Entity>,
     object_filter: String,
     gizmo: gizmo::Gizmo,
     inspector_draft: Option<inspector::Draft>,
@@ -87,6 +88,7 @@ impl EditorPanels {
             files: SceneFiles::default(),
             simulating: false,
             simulation_request: None,
+            simulation_marks: Vec::new(),
             object_filter: String::new(),
             gizmo: gizmo::Gizmo::default(),
             inspector_draft: None,
@@ -99,6 +101,8 @@ impl EditorPanels {
     }
 
     pub(crate) fn scene_replaced(&mut self) {
+        self.simulation_marks.clear();
+        self.simulation_request = None;
         self.selected = None;
         self.history = SceneHistory::default();
         self.history_action = None;
@@ -124,6 +128,7 @@ impl EditorPanels {
         self.viewport_focused = false;
         self.simulating = false;
         self.simulation_request = None;
+        self.simulation_marks.clear();
     }
 
     /// Borrows the retained context for tessellation and focus queries.
@@ -141,6 +146,10 @@ impl EditorPanels {
         presented: Option<ViewportInput<'_>>,
     ) -> PanelFrame {
         let editing = !self.simulating;
+        if editing {
+            self.simulation_marks
+                .retain(|&entity| world.is_alive(entity));
+        }
         let cancel_inspector = !input.focused
             || input.events.iter().any(|event| {
                 matches!(
@@ -295,36 +304,44 @@ impl EditorPanels {
                         ui.separator();
                         ui.add_enabled_ui(editing, |ui| self.gizmo.tools(ui, world));
                         ui.separator();
-                        let (label, request, reason) = if self.simulating {
-                            ("Stop Simulation", Some(StudioSimulationRequest::Stop), None)
-                        } else {
+                        let (label, available) = if self.simulating {
+                            ("Stop Simulation", Ok(()))
+                        } else if self.simulation_marks.is_empty() {
                             let selected = self
                                 .selected
                                 .ok_or(StudioSimulationUnavailable::UnsupportedSelection);
-                            let start = selected.and_then(|entity| {
-                                validate_studio_simulation(world, entity).map(|()| entity)
-                            });
                             (
                                 "Start Simulation",
-                                start
-                                    .ok()
-                                    .filter(|_| can_replay)
-                                    .map(StudioSimulationRequest::Start),
-                                start.err(),
+                                selected
+                                    .and_then(|entity| validate_studio_simulation(world, entity)),
                             )
+                        } else {
+                            ("Start Simulation", Ok(()))
                         };
                         if ui
-                            .add_enabled(request.is_some(), Button::new(label))
+                            .add_enabled(
+                                self.simulating || (can_replay && available.is_ok()),
+                                Button::new(label),
+                            )
                             .on_disabled_hover_ui(|ui| {
                                 if !can_replay {
                                     ui.label("Finish the current edit before starting simulation.");
-                                } else if let Some(reason) = reason {
+                                } else if let Err(reason) = available {
                                     ui.label(reason.to_string());
                                 }
                             })
                             .clicked()
                         {
-                            self.simulation_request = request;
+                            self.simulation_request = Some(if self.simulating {
+                                StudioSimulationAction::Stop
+                            } else if self.simulation_marks.is_empty() {
+                                StudioSimulationAction::Start(self.selected.into_iter().collect())
+                            } else {
+                                StudioSimulationAction::Start(self.simulation_marks.clone())
+                            });
+                        }
+                        if !self.simulation_marks.is_empty() {
+                            ui.label(format!("{} marked", self.simulation_marks.len()));
                         }
                     });
                 });
@@ -343,9 +360,11 @@ impl EditorPanels {
                                 ui.add_enabled_ui(editing, |ui| {
                                     show_outliner(
                                         ui,
+                                        world,
                                         objects,
                                         &mut self.object_filter,
                                         &mut self.selected,
+                                        &mut self.simulation_marks,
                                     );
                                 });
                             });
@@ -539,9 +558,11 @@ fn panel_heading(ui: &mut egui::Ui, label: &'static str) {
 
 fn show_outliner(
     ui: &mut egui::Ui,
+    world: &World,
     objects: &[(Entity, String)],
     filter: &mut String,
     selection: &mut Option<Entity>,
+    simulation_marks: &mut Vec<Entity>,
 ) {
     let width = ui.available_width();
     ui.add_sized(
@@ -556,7 +577,16 @@ fn show_outliner(
         .inner_margin(Margin::symmetric(7, 3))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new("Name").small().color(MUTED));
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 17.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.label(RichText::new("Simulate").small().color(MUTED));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(RichText::new("Name").small().color(MUTED));
+                    });
+                },
+            );
         });
     let filter = filter.trim().as_bytes();
     ScrollArea::vertical().show(ui, |ui| {
@@ -573,12 +603,35 @@ fn show_outliner(
             }
             has_match = true;
             let selected = *selection == Some(*entity);
-            let row = ui
-                .push_id(*entity, |ui| object_row(ui, label, selected))
-                .inner;
-            if row.clicked() {
-                *selection = Some(*entity);
-            }
+            ui.push_id(*entity, |ui| {
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 23.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        let mut marked = simulation_marks.contains(entity);
+                        let enabled = marked || validate_studio_simulation(world, *entity).is_ok();
+                        let checkbox = ui
+                            .add_enabled_ui(enabled, |ui| {
+                                ui.add_sized(
+                                    [24.0, 23.0],
+                                    egui::Checkbox::without_text(&mut marked),
+                                )
+                            })
+                            .inner
+                            .on_hover_text("Include in simulation");
+                        if checkbox.changed() {
+                            if marked {
+                                simulation_marks.push(*entity);
+                            } else {
+                                simulation_marks.retain(|marked| marked != entity);
+                            }
+                        }
+                        if object_row(ui, label, selected).clicked() {
+                            *selection = Some(*entity);
+                        }
+                    },
+                );
+            });
         }
         if !has_match {
             let message = if objects.is_empty() {
@@ -857,9 +910,9 @@ mod tests {
             (
                 false,
                 "Start Simulation",
-                StudioSimulationRequest::Start(wall),
+                StudioSimulationAction::Start(vec![wall]),
             ),
-            (true, "Stop Simulation", StudioSimulationRequest::Stop),
+            (true, "Stop Simulation", StudioSimulationAction::Stop),
         ] {
             editor.simulating = running;
             let output = editor
@@ -936,6 +989,123 @@ mod tests {
                 .drop_without_applying_deltas();
         }
         assert_eq!(editor.simulation_request.take(), None);
+    }
+
+    #[test]
+    fn outliner_starts_the_marked_group_independently_of_selection() {
+        use mythraan_math::glam::Vec3;
+        use mythraan_runtime::{
+            STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, studio_world_from_document,
+        };
+        use mythraan_scene::{SceneDocument, SceneObject};
+
+        let objects = ["Base Box", "Upper Box", "Observer"];
+        let authored = SceneDocument::new(
+            4,
+            objects
+                .iter()
+                .enumerate()
+                .map(|(index, name)| SceneObject {
+                    id: index as u64 + 1,
+                    name: (*name).into(),
+                    transform: Transform {
+                        translation: Vec3::new(index as f32 * 2.0, 1.0, 0.0),
+                        ..Transform::IDENTITY
+                    }
+                    .into(),
+                    mesh: STUDIO_CUBE_MESH_ID,
+                    material: STUDIO_NEUTRAL_MATERIAL_ID,
+                })
+                .collect(),
+        )
+        .unwrap();
+        let (mut world, _) = studio_world_from_document(&authored).unwrap();
+        let objects = studio_outliner(&world);
+        let (base, upper, observer) = (objects[0].0, objects[1].0, objects[2].0);
+        let mut editor = EditorPanels::new().unwrap();
+        editor.select(observer);
+
+        let show = |editor: &mut EditorPanels, world: &mut World, events| {
+            editor
+                .show(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    world,
+                    &objects,
+                    None,
+                    None,
+                )
+                .output
+        };
+        let click = |editor: &mut EditorPanels, world: &mut World, position| {
+            for pressed in [true, false] {
+                show(
+                    editor,
+                    world,
+                    vec![
+                        egui::Event::PointerMoved(position),
+                        egui::Event::PointerButton {
+                            pos: position,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                )
+                .drop_without_applying_deltas();
+            }
+        };
+        let initial = show(&mut editor, &mut world, vec![]);
+        let find = |output: &egui::FullOutput, label| {
+            find_text(&output.shapes, |text, _| text == label).unwrap()
+        };
+        let mark = |label| pos2(1423.0, find(&initial, label).y);
+        let base_mark = mark("Base Box");
+        let upper_mark = mark("Upper Box");
+        initial.drop_without_applying_deltas();
+        click(&mut editor, &mut world, upper_mark);
+        click(&mut editor, &mut world, base_mark);
+        assert_eq!(editor.selected, Some(observer));
+        assert!(!editor.history.is_dirty());
+
+        let marked = show(&mut editor, &mut world, vec![]);
+        let start = find(&marked, "Start Simulation");
+        assert!(find_text(&marked.shapes, |text, _| text == "2 marked").is_some());
+        marked.drop_without_applying_deltas();
+        click(&mut editor, &mut world, start);
+        assert_eq!(
+            editor.simulation_request.take(),
+            Some(StudioSimulationAction::Start(vec![upper, base]))
+        );
+
+        editor.simulating = true;
+        click(&mut editor, &mut world, base_mark);
+        let running = show(&mut editor, &mut world, vec![]);
+        let stop = find(&running, "Stop Simulation");
+        running.drop_without_applying_deltas();
+        click(&mut editor, &mut world, stop);
+        assert_eq!(
+            editor.simulation_request.take(),
+            Some(StudioSimulationAction::Stop)
+        );
+        editor.simulating = false;
+        click(&mut editor, &mut world, start);
+        assert_eq!(
+            editor.simulation_request.take(),
+            Some(StudioSimulationAction::Start(vec![upper, base]))
+        );
+
+        editor.scene_replaced();
+        editor.select(observer);
+        click(&mut editor, &mut world, start);
+        assert_eq!(
+            editor.simulation_request.take(),
+            Some(StudioSimulationAction::Start(vec![observer]))
+        );
+        assert!(!editor.history.is_dirty());
     }
 
     #[test]

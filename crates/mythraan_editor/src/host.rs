@@ -7,7 +7,7 @@ use mythraan_reflect::RegisterTypeError;
 use mythraan_runtime::{
     DeleteStudioProp, PixelRect, StudioCursor, StudioEvent, StudioFrame, StudioInput, StudioKey,
     StudioModifiers, StudioOptions, StudioOverlay, StudioSceneError, StudioSceneRequest,
-    StudioSceneResponse, StudioSimulationRequest, StudioView, UiFrame, UiMesh, UiTextureUpdate,
+    StudioSceneResponse, StudioSimulationAction, StudioView, UiFrame, UiMesh, UiTextureUpdate,
     UiVertex, run_studio_with_options,
 };
 
@@ -139,7 +139,7 @@ impl StudioOverlay for Host {
         self.panels.files.close
     }
 
-    fn take_simulation_request(&mut self) -> Option<StudioSimulationRequest> {
+    fn take_simulation_action(&mut self) -> Option<StudioSimulationAction> {
         self.panels.simulation_request.take()
     }
 
