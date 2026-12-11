@@ -126,7 +126,7 @@ pub(super) fn outline(
     })
 }
 
-fn clip(mut edge: [Vec4; 2]) -> Option<[Vec4; 2]> {
+pub(super) fn clip(mut edge: [Vec4; 2]) -> Option<[Vec4; 2]> {
     if edge.iter().any(|point| !point.is_finite()) {
         return None;
     }

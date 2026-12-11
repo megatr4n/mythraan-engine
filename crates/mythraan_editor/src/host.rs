@@ -3,12 +3,13 @@ use std::{error::Error, io, path::Path, sync::Arc};
 use mythraan_app::{App, Plugin};
 use mythraan_core::vfs::DirVfs;
 use mythraan_ecs::{Entity, World};
+use mythraan_math::transform::Transform;
 use mythraan_reflect::RegisterTypeError;
 use mythraan_runtime::{
     DeleteStudioProp, PixelRect, StudioCollider, StudioCursor, StudioEvent, StudioFrame,
     StudioInput, StudioKey, StudioLiftRequest, StudioModifiers, StudioOptions, StudioOverlay,
     StudioPreviewAction, StudioPreviewControl, StudioSceneError, StudioSceneRequest,
-    StudioSceneResponse, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex,
+    StudioSceneResponse, StudioSphere, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex,
     run_studio_sphere_demo, run_studio_with_options,
 };
 
@@ -144,7 +145,14 @@ impl StudioOverlay for Host {
         let extent = std::array::from_fn(|axis| {
             view.viewport.origin[axis].saturating_add(view.viewport.size[axis])
         });
-        let shapes = collider_overlay::shapes(view, colliders, scale);
+        let mut shapes = collider_overlay::shapes(view, colliders, scale);
+        for (_, (_, pose, role)) in
+            world.query::<(&StudioSphere, &Transform, &mythraan_scene::ScenePhysicsRole)>()
+        {
+            if *role == mythraan_scene::ScenePhysicsRole::Dynamic {
+                shapes.extend(collider_overlay::sphere_shapes(view, *pose, scale));
+            }
+        }
         // Paint behind ordinary UI, including menus that overlap the viewport.
         ui.meshes
             .splice(..0, paint_meshes(context, shapes, scale, extent));

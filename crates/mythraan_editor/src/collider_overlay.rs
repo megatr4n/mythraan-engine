@@ -1,11 +1,12 @@
 use egui::{Color32, Rect, Shape, Stroke, epaint::ClippedShape, pos2};
 use mythraan_math::{
     aabb::Aabb,
-    glam::{Mat4, Vec2},
+    glam::{Mat4, Quat, Vec2, Vec3},
+    transform::Transform,
 };
-use mythraan_runtime::{StudioCollider, StudioColliderRole, StudioView};
+use mythraan_runtime::{StudioCollider, StudioColliderRole, StudioSphere, StudioView};
 
-use crate::picking::outline;
+use crate::picking::{clip, outline};
 
 fn color(role: StudioColliderRole) -> Color32 {
     match role {
@@ -42,6 +43,38 @@ pub(super) fn shapes(
         .collect()
 }
 
+pub(super) fn sphere_shapes(
+    view: StudioView,
+    pose: Transform,
+    scale: f32,
+) -> impl Iterator<Item = ClippedShape> {
+    const SEGMENTS: u16 = 32;
+    let to_points = move |point: Vec2| pos2(point.x / scale, point.y / scale);
+    let origin = Vec2::from_array(view.viewport.origin.map(|v| v as f32));
+    let size = Vec2::from_array(view.viewport.size.map(|v| v as f32));
+    let clip_rect = Rect::from_min_max(to_points(origin), to_points(origin + size));
+    let project = view.projection * view.camera.view();
+    let rim = view.camera.orientation();
+    let guide = pose.rotation * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    [rim, guide].into_iter().flat_map(move |rotation| {
+        let world_to_clip = project * Mat4::from_rotation_translation(rotation, pose.translation);
+        let point = move |index| {
+            let theta = f32::from(index) * std::f32::consts::TAU / f32::from(SEGMENTS);
+            let (y, x) = theta.sin_cos();
+            world_to_clip * (StudioSphere::RADIUS * Vec3::new(x, y, 0.0)).extend(1.0)
+        };
+        (0..SEGMENTS).filter_map(move |index| {
+            let edge = clip([point(index), point(index + 1)])?;
+            let points = edge
+                .map(|p| to_points(origin + (Vec2::new(p.x, -p.y) / p.w + Vec2::ONE) * 0.5 * size));
+            Some(ClippedShape::new(
+                clip_rect,
+                Shape::line_segment(points, Stroke::new(2.0, color(StudioColliderRole::Dynamic))),
+            ))
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -55,6 +88,35 @@ mod tests {
         studio_world_from_document,
     };
     use mythraan_scene::{SceneDocument, SceneObject};
+
+    #[test]
+    fn ball_guide_uses_the_solved_pose_and_viewport_clip() {
+        let view = StudioView {
+            camera: Camera::looking_at(Vec3::ZERO, Vec3::NEG_Z, 3.0).unwrap(),
+            projection: reversed_perspective(1.0, 2.0, 0.1).unwrap(),
+            viewport: PixelRect {
+                origin: [90, 30],
+                size: [400, 200],
+            },
+        };
+        let start = Transform {
+            translation: Vec3::NEG_Z * 4.0,
+            ..Transform::IDENTITY
+        };
+        let rolled = Transform {
+            rotation: Quat::from_rotation_z(0.9),
+            ..start
+        };
+        let first: Vec<_> = sphere_shapes(view, start, 2.0).collect();
+        let second: Vec<_> = sphere_shapes(view, rolled, 2.0).collect();
+        assert_eq!(first.len(), 64);
+        assert_eq!(first[0].shape, second[0].shape);
+        assert_ne!(first[32].shape, second[32].shape);
+        assert_eq!(
+            second[0].clip_rect,
+            Rect::from_min_max(pos2(45.0, 15.0), pos2(245.0, 115.0))
+        );
+    }
 
     #[test]
     fn collider_lines_use_current_view_and_fractional_pixel_scale() {
