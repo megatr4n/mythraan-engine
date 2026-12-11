@@ -22,6 +22,10 @@ mod lift_tests;
 #[path = "mass_tests.rs"]
 mod mass_tests;
 
+#[cfg(test)]
+#[path = "sphere_tests.rs"]
+mod sphere_tests;
+
 /// Why a group of boxes could not begin simulation.
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum BoxGroupError {
