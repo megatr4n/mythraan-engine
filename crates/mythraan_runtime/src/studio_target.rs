@@ -46,7 +46,7 @@ impl StudioTarget {
         matches.next().is_none().then_some(entity)
     }
 
-    fn belongs_to(&self, world: &World) -> bool {
+    pub(crate) fn belongs_to(&self, world: &World) -> bool {
         world
             .resources()
             .get::<SceneIdentity>()

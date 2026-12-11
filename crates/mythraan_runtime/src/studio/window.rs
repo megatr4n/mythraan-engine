@@ -25,7 +25,7 @@ use winit::{
 
 use crate::{
     STUDIO_CUBE_MESH_ID, StudioInput, StudioOptions, StudioOverlay, StudioSceneRequest,
-    StudioSceneResponse, StudioView,
+    StudioSceneResponse, StudioSimulationRequest, StudioView,
     studio_edit::sync_model_parts,
     studio_outliner,
     window::timing::{SceneTrace, Timing},
@@ -35,6 +35,7 @@ use super::{
     events::{Events, Fps, WalkShortcut, cursor},
     props::StudioProps,
     scene::Mode,
+    simulation::Simulation,
     walk_collision::Obstacle,
     walk_controller::{WalkMode, colliders},
 };
@@ -193,7 +194,38 @@ struct EditorWindow {
     model_updates: Vec<(Entity, Transform)>,
     walk_enabled: bool,
     walking: Option<WalkMode>,
+    simulation: Simulation,
     colliders: Vec<Obstacle>,
+}
+
+impl EditorWindow {
+    fn simulate(
+        &mut self,
+        world: &mut World,
+        overlay: &mut dyn StudioOverlay,
+        request: Option<StudioSimulationRequest>,
+        elapsed: Duration,
+    ) {
+        let was_active = self.simulation.active();
+        let result = match request {
+            Some(StudioSimulationRequest::Start(entity)) => {
+                self.simulation.start(world, entity, self.walking.is_some())
+            }
+            Some(StudioSimulationRequest::Stop) => {
+                self.simulation.stop(world);
+                Ok(())
+            }
+            None => self.simulation.advance(world, elapsed),
+        };
+        let active = self.simulation.active();
+        if was_active != active {
+            self.presented = None;
+            overlay.simulation_active(active);
+        }
+        if let Err(error) = result {
+            overlay.simulation_failed(&error.to_string());
+        }
+    }
 }
 
 async fn prepare_scene(
@@ -347,6 +379,7 @@ impl Active {
                 model_updates: Vec::new(),
                 walk_enabled: studio,
                 walking: None,
+                simulation: Simulation::default(),
                 colliders: Vec::new(),
             })
         } else {
@@ -396,7 +429,11 @@ impl Active {
         }
         let outcome = if let (Some(editor), Some(overlay)) = (&mut self.editor, overlay) {
             let size = self.window.inner_size();
-            if let Some(request) = overlay.take_scene_request() {
+            let simulation = overlay
+                .take_simulation_request()
+                .filter(|_| self.benchmark.is_none());
+            let allow_edits = !editor.simulation.active() && simulation.is_none();
+            if allow_edits && let Some(request) = overlay.take_scene_request() {
                 let result = if let StudioSceneRequest::Replace(document) = &request
                     && let Some(mount) = overlay
                         .scene_project()
@@ -451,7 +488,7 @@ impl Active {
                     overlay.scene_request_finished(result);
                 }
             }
-            if let Some((mount, path)) = overlay.take_glb_import() {
+            if allow_edits && let Some((mount, path)) = overlay.take_glb_import() {
                 let result = editor
                     .props
                     .import_glb(&mut self.world, &mount, &path, |mesh| {
@@ -463,7 +500,7 @@ impl Active {
                 overlay.glb_import_finished(&mut self.world, result);
                 editor.objects = studio_outliner(&self.world);
             }
-            if let Some((mount, path)) = overlay.take_textured_import() {
+            if allow_edits && let Some((mount, path)) = overlay.take_textured_import() {
                 let result =
                     editor
                         .props
@@ -480,6 +517,7 @@ impl Active {
                 editor.objects = studio_outliner(&self.world);
             }
             self.world.advance_change_tick()?;
+            editor.simulate(&mut self.world, overlay.as_mut(), simulation, elapsed);
             editor
                 .objects
                 .retain(|(entity, _)| self.world.is_alive(*entity));
@@ -516,7 +554,10 @@ impl Active {
                 self.grid_visible = !self.grid_visible;
                 self.scene.toggle_editor_grid();
             }
-            if let Some(prop) = frame.add_prop.filter(|_| self.benchmark.is_none()) {
+            if let Some(prop) = frame
+                .add_prop
+                .filter(|_| self.benchmark.is_none() && !editor.simulation.active())
+            {
                 match editor.props.add(&mut self.world, prop) {
                     Ok(object) => {
                         overlay.prop_placed(&self.world, object.0);
@@ -603,7 +644,11 @@ impl Active {
     }
 
     fn apply_walk_shortcut(&mut self, key: KeyCode, pressed: bool, repeat: bool) -> bool {
-        let Some(editor) = self.editor.as_mut().filter(|editor| editor.walk_enabled) else {
+        let Some(editor) = self
+            .editor
+            .as_mut()
+            .filter(|editor| editor.walk_enabled && !editor.simulation.active())
+        else {
             return false;
         };
         let Some(request) =
@@ -727,6 +772,7 @@ impl ApplicationHandler for App {
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.active = None;
         if let Some(overlay) = &mut self.overlay {
+            overlay.simulation_active(false);
             overlay.replace_surface();
         }
     }
@@ -782,6 +828,16 @@ impl ApplicationHandler for App {
         active.route_editor_event(&event);
         let result = match event {
             WindowEvent::CloseRequested => {
+                if let (Some(editor), Some(overlay)) = (&mut active.editor, &mut self.overlay)
+                    && editor.simulation.active()
+                {
+                    editor.simulate(
+                        &mut active.world,
+                        overlay.as_mut(),
+                        Some(StudioSimulationRequest::Stop),
+                        Duration::ZERO,
+                    );
+                }
                 if let Some(overlay) = &mut self.overlay
                     && !overlay.close_requested()
                 {

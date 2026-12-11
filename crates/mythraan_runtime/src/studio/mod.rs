@@ -2,6 +2,7 @@ mod events;
 mod glb_preview;
 mod props;
 mod scene;
+mod simulation;
 mod walk_collision;
 mod walk_controller;
 mod window;

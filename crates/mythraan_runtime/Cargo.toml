@@ -12,6 +12,7 @@ workspace = true
 shader-hot-reload = ["mythraan_render/shader-hot-reload"]
 
 [dependencies]
+mythraan_app.workspace = true
 mythraan_core.workspace = true
 mythraan_ecs.workspace = true
 mythraan_math.workspace = true

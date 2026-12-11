@@ -1477,6 +1477,7 @@ dependencies = [
 name = "mythraan_runtime"
 version = "0.1.0"
 dependencies = [
+ "mythraan_app",
  "mythraan_assets",
  "mythraan_core",
  "mythraan_ecs",
