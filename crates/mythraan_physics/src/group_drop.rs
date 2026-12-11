@@ -402,7 +402,7 @@ impl Bounds {
                 let offset = *center - boxed.center;
                 let local = DVec3::from_array(boxed.axes.map(|axis| offset.dot(axis)));
                 let distance = (local.abs() - boxed.half).max(DVec3::ZERO).length();
-                let slack = 4.0 * f64::from(f32::EPSILON) * radius.max(boxed.half.max_element());
+                let slack = 4.0 * f64::from(f32::EPSILON) * radius;
                 distance < radius - slack
             }
             (Self::Sphere(left, left_radius), Self::Sphere(right, right_radius)) => {

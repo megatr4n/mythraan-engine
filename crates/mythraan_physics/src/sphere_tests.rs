@@ -83,6 +83,31 @@ fn sphere_pose_and_oriented_box_contact_use_the_actual_radius() {
 }
 
 #[test]
+fn a_long_ramp_still_rejects_sphere_penetration() {
+    use crate::{BoxGroupError, BoxPreviewError, PreviewShape};
+
+    let mut ramp = ramp();
+    ramp.scale.z = 1.0e8;
+    let ball = Transform {
+        translation: ramp.translation + ramp.rotation * Vec3::new(0.0, 0.575, 0.0),
+        ..Transform::IDENTITY
+    };
+    assert!(matches!(
+        FallingBoxes::with_shapes(
+            &[
+                body(ramp, BoxMotion::Static, PreviewShape::Cuboid),
+                body(ball, BoxMotion::Dynamic, PreviewShape::Sphere(0.5)),
+            ],
+            None
+        ),
+        Err(BoxPreviewError::Group(BoxGroupError::Overlap {
+            first: 0,
+            second: 1
+        }))
+    ));
+}
+
+#[test]
 fn ball_rolls_on_the_ramp_and_transfers_momentum_to_the_cube() {
     use crate::PreviewShape;
 
