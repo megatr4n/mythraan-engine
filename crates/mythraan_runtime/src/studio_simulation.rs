@@ -1,6 +1,6 @@
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
-use mythraan_physics::{BoxStartError, FallingBox};
+use mythraan_physics::{BoxMotion, BoxStartError};
 use mythraan_render::scene::{MaterialRef, MeshRef};
 use thiserror::Error;
 
@@ -47,12 +47,26 @@ pub fn validate_studio_simulation(
     world: &World,
     entity: Entity,
 ) -> Result<(), StudioSimulationUnavailable> {
-    box_pose(world, entity).map(|_| ())
+    validate_studio_body(world, entity, BoxMotion::Dynamic)
+}
+
+/// Checks whether a live Studio prop can start with the requested physics role.
+///
+/// # Errors
+///
+/// Returns a reason when the prop or its transform is unsuitable for the role.
+pub fn validate_studio_body(
+    world: &World,
+    entity: Entity,
+    motion: BoxMotion,
+) -> Result<(), StudioSimulationUnavailable> {
+    box_pose(world, entity, motion).map(|_| ())
 }
 
 pub(crate) fn box_pose(
     world: &World,
     entity: Entity,
+    motion: BoxMotion,
 ) -> Result<Transform, StudioSimulationUnavailable> {
     let pose = *world
         .get::<Transform>(entity)
@@ -67,6 +81,6 @@ pub(crate) fn box_pose(
     {
         return Err(StudioSimulationUnavailable::UnsupportedSelection);
     }
-    FallingBox::validate(pose)?;
+    motion.validate(pose)?;
     Ok(pose)
 }

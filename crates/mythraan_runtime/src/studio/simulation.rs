@@ -3,7 +3,9 @@ use std::time::Duration;
 use mythraan_app::{App, AppError, Time};
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
-use mythraan_physics::{BoxGroupError, FallError, FallingBoxes, PhysicsPlugin};
+use mythraan_physics::{
+    BoxGroupError, BoxMotion, BoxPreviewError, FallError, FallingBoxes, PhysicsPlugin,
+};
 use thiserror::Error;
 
 use crate::{
@@ -26,8 +28,10 @@ pub(super) enum SimulationError {
     },
     #[error("{first} and {second} already overlap. Separate them before starting simulation.")]
     Overlap { first: String, second: String },
+    #[error("{0} has conflicting simulation roles.")]
+    MixedRoles(String),
     #[error(transparent)]
-    Group(#[from] BoxGroupError),
+    Group(#[from] BoxPreviewError),
     #[error("The simulated object is no longer in the active scene.")]
     StaleTarget,
     #[error("The simulation lost its body state or clock.")]
@@ -42,16 +46,20 @@ struct AuthoredPose {
     entity: Entity,
     target: StudioTarget,
     transform: Transform,
+    motion: BoxMotion,
 }
 
 impl AuthoredPose {
-    fn capture(world: &World, entity: Entity) -> Result<Self, SimulationError> {
+    fn capture(world: &World, entity: Entity, motion: BoxMotion) -> Result<Self, SimulationError> {
         Ok(Self {
             entity,
+            motion,
             target: StudioTarget::capture(world, entity).ok_or(SimulationError::StaleTarget)?,
-            transform: box_pose(world, entity).map_err(|reason| SimulationError::Selection {
-                prop: prop_name(world, entity).to_owned(),
-                reason,
+            transform: box_pose(world, entity, motion).map_err(|reason| {
+                SimulationError::Selection {
+                    prop: prop_name(world, entity).to_owned(),
+                    reason,
+                }
             })?,
         })
     }
@@ -84,19 +92,32 @@ fn prop_name(world: &World, entity: Entity) -> &str {
         .map_or("Prop", |name| name.0.as_str())
 }
 
-fn capture_group(world: &World, entities: &[Entity]) -> Result<Vec<AuthoredPose>, SimulationError> {
+fn capture_group(
+    world: &World,
+    entities: impl IntoIterator<Item = (Entity, BoxMotion)>,
+) -> Result<Vec<AuthoredPose>, SimulationError> {
     let mut authored: Vec<_> = entities
-        .iter()
-        .map(|&entity| AuthoredPose::capture(world, entity))
+        .into_iter()
+        .map(|(entity, motion)| AuthoredPose::capture(world, entity, motion))
         .collect::<Result<_, _>>()?;
     authored.sort_unstable_by_key(|pose| world.get::<StudioId>(pose.entity).map(|id| id.local));
+    for pair in authored.windows(2) {
+        if let [first, second] = pair
+            && first.entity == second.entity
+            && first.motion != second.motion
+        {
+            return Err(SimulationError::MixedRoles(
+                prop_name(world, first.entity).to_owned(),
+            ));
+        }
+    }
     authored.dedup_by_key(|pose| pose.entity);
     Ok(authored)
 }
 
 struct Session {
     authored: Vec<AuthoredPose>,
-    samples: Vec<Transform>,
+    samples: Vec<(usize, Transform)>,
     app: App,
 }
 
@@ -116,10 +137,15 @@ impl Session {
             if !authored.is_live(world) {
                 return Err(SimulationError::StaleTarget);
             }
-            self.samples.push(bodies.pose(index, alpha)?);
+            if authored.motion == BoxMotion::Dynamic {
+                self.samples.push((index, bodies.pose(index, alpha)?));
+            }
         }
-        for (authored, &sample) in self.authored.iter().zip(&self.samples) {
-            authored.apply(world, sample)?;
+        for &(index, sample) in &self.samples {
+            self.authored
+                .get(index)
+                .ok_or(SimulationError::MissingState)?
+                .apply(world, sample)?;
         }
         Ok(())
     }
@@ -136,7 +162,7 @@ impl Simulation {
     pub(super) fn start(
         &mut self,
         world: &World,
-        entities: &[Entity],
+        entities: impl IntoIterator<Item = (Entity, BoxMotion)>,
         walking: bool,
     ) -> Result<(), SimulationError> {
         if walking {
@@ -146,18 +172,23 @@ impl Simulation {
             return Ok(());
         }
         let authored = capture_group(world, entities)?;
-        let transforms: Vec<_> = authored.iter().map(|pose| pose.transform).collect();
-        let bodies = FallingBoxes::new(&transforms).map_err(|error| {
+        let inputs: Vec<_> = authored
+            .iter()
+            .map(|pose| (pose.transform, pose.motion))
+            .collect();
+        let bodies = FallingBoxes::with_bodies(&inputs).map_err(|error| {
             let name = |index| {
                 authored
                     .get(index)
                     .map(|pose: &AuthoredPose| prop_name(world, pose.entity))
             };
             match error {
-                BoxGroupError::Overlap { first, second } => SimulationError::Overlap {
-                    first: name(first).unwrap_or("Prop").to_owned(),
-                    second: name(second).unwrap_or("Prop").to_owned(),
-                },
+                BoxPreviewError::Group(BoxGroupError::Overlap { first, second }) => {
+                    SimulationError::Overlap {
+                        first: name(first).unwrap_or("Prop").to_owned(),
+                        second: name(second).unwrap_or("Prop").to_owned(),
+                    }
+                }
                 _ => SimulationError::Group(error),
             }
         })?;
@@ -174,7 +205,11 @@ impl Simulation {
 
     pub(super) fn stop(&mut self, world: &mut World) {
         if let Some(session) = self.0.take() {
-            for authored in session.authored {
+            for authored in session
+                .authored
+                .into_iter()
+                .filter(|pose| pose.motion == BoxMotion::Dynamic)
+            {
                 authored.restore(world);
             }
         }

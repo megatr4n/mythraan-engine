@@ -208,10 +208,13 @@ impl EditorWindow {
     ) {
         let was_active = self.simulation.active();
         let result = match request {
-            Some(StudioSimulationAction::Start(entities)) => {
-                self.simulation
-                    .start(world, &entities, self.walking.is_some())
-            }
+            Some(StudioSimulationAction::Start(entities)) => self.simulation.start(
+                world,
+                entities
+                    .into_iter()
+                    .map(|entity| (entity, mythraan_physics::BoxMotion::Dynamic)),
+                self.walking.is_some(),
+            ),
             Some(StudioSimulationAction::Stop) => {
                 self.simulation.stop(world);
                 Ok(())

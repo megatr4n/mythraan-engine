@@ -10,6 +10,10 @@ use crate::{
 };
 use mythraan_scene::{SceneDocument, SceneObject};
 
+fn dynamic(entities: &[Entity]) -> impl Iterator<Item = (Entity, BoxMotion)> {
+    entities.iter().map(|&entity| (entity, BoxMotion::Dynamic))
+}
+
 fn stacked_cubes() -> (World, [Entity; 3], [Transform; 3]) {
     let poses = [
         Transform {
@@ -49,7 +53,7 @@ fn stacked_cubes() -> (World, [Entity; 3], [Transform; 3]) {
 #[test]
 fn group_captures_unique_targets_in_scene_id_order() {
     let (world, [base, upper, _], poses) = stacked_cubes();
-    let captured = capture_group(&world, &[upper, base, upper]).unwrap();
+    let captured = capture_group(&world, dynamic(&[upper, base, upper])).unwrap();
     assert_eq!(captured.len(), 2);
     assert_eq!(captured[0].entity, base);
     assert_eq!(captured[1].entity, upper);
@@ -60,7 +64,7 @@ fn group_captures_unique_targets_in_scene_id_order() {
 #[test]
 fn group_snapshots_never_restore_into_a_replacement_scene() {
     let (world, [base, upper, _], _) = stacked_cubes();
-    let captured = capture_group(&world, &[base, upper]).unwrap();
+    let captured = capture_group(&world, dynamic(&[base, upper])).unwrap();
     let (mut replacement, ids, _) = stacked_cubes();
     for entity in ids {
         *replacement.get_mut::<Transform>(entity).unwrap() = Transform::IDENTITY;
@@ -72,6 +76,105 @@ fn group_snapshots_never_restore_into_a_replacement_scene() {
         ids.map(|entity| *replacement.get::<Transform>(entity).unwrap()),
         [Transform::IDENTITY; 3]
     );
+}
+
+#[test]
+fn fixed_platform_sessions_restore_v1_and_report_a_named_overlap() {
+    use mythraan_physics::BoxMotion::{Dynamic, Static};
+
+    let (mut world, ids @ [base, upper, _], mut authored) = stacked_cubes();
+    authored[0].translation.y = 1.0;
+    authored[0].scale = Vec3::new(2.6, 0.2, 2.0);
+    *world.get_mut::<Transform>(base).unwrap() = authored[0];
+    let mut props = StudioProps::new(&mut world).unwrap();
+    let mut outliner = studio_outliner(&world);
+    let mut snapshot = |world: &mut World| {
+        let StudioSceneResponse::Snapshot(document) = props
+            .document_request(world, &mut outliner, StudioSceneRequest::Snapshot)
+            .unwrap()
+        else {
+            panic!("expected a V1 snapshot");
+        };
+        document.to_ron().unwrap()
+    };
+    let original = snapshot(&mut world);
+    let mut preview = Simulation::default();
+    let mut early = None;
+    for ticks in [18, 240, 18] {
+        preview
+            .start(&world, [(upper, Dynamic), (base, Static)], false)
+            .unwrap();
+        for _ in 0..ticks {
+            preview.advance(&mut world, Time::FIXED_STEP).unwrap();
+        }
+        let falling = *world.get::<Transform>(upper).unwrap();
+        if ticks == 18 {
+            assert!(falling.translation.y < authored[1].translation.y - 0.15);
+            assert_eq!(*early.get_or_insert(falling), falling);
+        } else {
+            assert!((falling.translation.y - 1.6).abs() < 0.01);
+        }
+        assert_eq!(world.get::<Transform>(base), Some(&authored[0]));
+        preview.stop(&mut world);
+        assert_eq!(ids.map(|id| *world.get::<Transform>(id).unwrap()), authored);
+        assert_eq!(snapshot(&mut world), original);
+    }
+
+    world.get_mut::<Transform>(upper).unwrap().translation.y = 1.45;
+    let overlap = snapshot(&mut world);
+    let error = preview
+        .start(&world, [(upper, Dynamic), (base, Static)], false)
+        .unwrap_err();
+    assert!(
+        matches!(&error, SimulationError::Overlap { first, second }
+            if (first == "Base" && second == "Upper") || (first == "Upper" && second == "Base")),
+        "{error}"
+    );
+    assert!(!preview.active());
+    assert_eq!(snapshot(&mut world), overlap);
+}
+
+#[test]
+fn removing_a_fixed_target_rolls_back_the_dynamic_preview() {
+    use mythraan_physics::BoxMotion::{Dynamic, Static};
+
+    let (mut world, [base, upper, observer], poses) = stacked_cubes();
+    let mut preview = Simulation::default();
+    preview
+        .start(&world, [(upper, Dynamic), (base, Static)], false)
+        .unwrap();
+    preview
+        .advance(&mut world, Duration::from_millis(100))
+        .unwrap();
+    assert_ne!(world.get::<Transform>(upper), Some(&poses[1]));
+    assert!(world.despawn(base));
+    let reused = world.spawn().unwrap();
+    assert_eq!(base.index(), reused.index());
+    world.insert(reused, Transform::IDENTITY).unwrap();
+    assert!(matches!(
+        preview.advance(&mut world, Time::FIXED_STEP),
+        Err(SimulationError::StaleTarget)
+    ));
+    assert!(!preview.active());
+    assert_eq!(world.get::<Transform>(reused), Some(&Transform::IDENTITY));
+    assert_eq!(world.get::<Transform>(upper), Some(&poses[1]));
+    assert_eq!(world.get::<Transform>(observer), Some(&poses[2]));
+}
+
+#[test]
+fn mixed_roles_for_the_same_target_are_rejected() {
+    use mythraan_physics::BoxMotion::{Dynamic, Static};
+
+    let (world, [base, ..], _) = stacked_cubes();
+    for roles in [[Dynamic, Static], [Static, Dynamic]] {
+        let mut preview = Simulation::default();
+        let error = preview
+            .start(&world, roles.map(|role| (base, role)), false)
+            .unwrap_err();
+        assert!(error.to_string().contains("Base"));
+        assert!(error.to_string().contains("conflicting simulation roles"));
+        assert!(!preview.active());
+    }
 }
 
 #[test]
@@ -96,7 +199,7 @@ fn group_stop_replays_and_restores_all_authored_poses_and_v1_bytes() {
         ([base, upper], 240),
         ([base, upper], 18),
     ] {
-        simulation.start(&world, &members, false).unwrap();
+        simulation.start(&world, dynamic(&members), false).unwrap();
         for _ in 0..ticks {
             simulation.advance(&mut world, Time::FIXED_STEP).unwrap();
         }
@@ -115,13 +218,17 @@ fn group_stop_replays_and_restores_all_authored_poses_and_v1_bytes() {
 
     world.get_mut::<Transform>(upper).unwrap().translation.y = 1.25;
     let overlap = snapshot(&mut world);
-    let error = simulation.start(&world, &[base, upper], false).unwrap_err();
+    let error = simulation
+        .start(&world, dynamic(&[base, upper]), false)
+        .unwrap_err();
     assert!(error.to_string().contains("Base") && error.to_string().contains("Upper"));
     assert!(!simulation.active());
     assert_eq!(snapshot(&mut world), overlap);
     world.get_mut::<Transform>(upper).unwrap().translation.y = 0.25;
     let invalid = snapshot(&mut world);
-    let error = simulation.start(&world, &[base, upper], false).unwrap_err();
+    let error = simulation
+        .start(&world, dynamic(&[base, upper]), false)
+        .unwrap_err();
     assert!(error.to_string().contains("Upper") && error.to_string().contains("floor"));
     assert!(!simulation.active());
     assert_eq!(snapshot(&mut world), invalid);
@@ -131,7 +238,9 @@ fn group_stop_replays_and_restores_all_authored_poses_and_v1_bytes() {
 fn stale_group_participant_rolls_back_only_the_live_originals() {
     let (mut world, [base, upper, observer], poses) = stacked_cubes();
     let mut simulation = Simulation::default();
-    simulation.start(&world, &[base, upper], false).unwrap();
+    simulation
+        .start(&world, dynamic(&[base, upper]), false)
+        .unwrap();
     simulation
         .advance(&mut world, Duration::from_millis(100))
         .unwrap();
@@ -152,7 +261,7 @@ fn authored_pose_round_trips_without_altering_other_entities() {
     let (mut world, entity, original) = raised_cube();
     let other = world.spawn().unwrap();
     world.insert(other, Transform::IDENTITY).unwrap();
-    let saved = AuthoredPose::capture(&world, entity).unwrap();
+    let saved = AuthoredPose::capture(&world, entity, BoxMotion::Dynamic).unwrap();
     let temporary = Transform {
         translation: original.translation - Vec3::Y,
         ..original
@@ -167,7 +276,7 @@ fn authored_pose_round_trips_without_altering_other_entities() {
 #[test]
 fn authored_pose_never_writes_to_reused_slots_or_another_scene() {
     let (mut world, entity, original) = raised_cube();
-    let saved = AuthoredPose::capture(&world, entity).unwrap();
+    let saved = AuthoredPose::capture(&world, entity, BoxMotion::Dynamic).unwrap();
     assert!(world.despawn(entity));
     let reused = world.spawn().unwrap();
     assert_eq!(entity.index(), reused.index());
@@ -194,7 +303,7 @@ fn authored_pose_never_writes_to_reused_slots_or_another_scene() {
 fn authored_pose_restores_each_tilt_and_nonuniform_scale() {
     for transform in tilted_props() {
         let (mut world, entity, original) = raised_prop(transform);
-        let saved = AuthoredPose::capture(&world, entity).unwrap();
+        let saved = AuthoredPose::capture(&world, entity, BoxMotion::Dynamic).unwrap();
         saved.apply(&mut world, Transform::IDENTITY).unwrap();
         saved.restore(&mut world);
         assert_eq!(world.get::<Transform>(entity), Some(&original));
@@ -220,7 +329,7 @@ fn tilted_prop_sessions_restore_the_authored_document_on_each_stop() {
         let mut simulation = Simulation::default();
         let mut early_pose = None;
         for ticks in [18, 240, 18] {
-            simulation.start(&world, &[entity], false).unwrap();
+            simulation.start(&world, dynamic(&[entity]), false).unwrap();
             for _ in 0..ticks {
                 simulation.advance(&mut world, Time::FIXED_STEP).unwrap();
             }
@@ -240,7 +349,7 @@ fn tilted_prop_sessions_restore_the_authored_document_on_each_stop() {
         world.get_mut::<Transform>(entity).unwrap().translation.y = 0.0;
         let invalid = snapshot(&mut world);
         assert!(matches!(
-            simulation.start(&world, &[entity], false),
+            simulation.start(&world, dynamic(&[entity]), false),
             Err(SimulationError::Selection {
                 reason: StudioSimulationUnavailable::BelowFloor,
                 ..
@@ -267,12 +376,12 @@ fn studio_simulation_stops_in_midair_and_at_rest_and_restarts_cleanly() {
     };
     let before = snapshot(&mut world);
     let mut simulation = Simulation::default();
-    assert!(simulation.start(&world, &[entity], true).is_err());
+    assert!(simulation.start(&world, dynamic(&[entity]), true).is_err());
     assert!(!simulation.active());
 
     let mut descent = None;
     for frames in [18, 180, 18] {
-        simulation.start(&world, &[entity], false).unwrap();
+        simulation.start(&world, dynamic(&[entity]), false).unwrap();
         assert_eq!(world.get::<Transform>(entity), Some(&original));
         for _ in 0..frames {
             simulation.advance(&mut world, Time::FIXED_STEP).unwrap();
@@ -295,7 +404,9 @@ fn studio_simulation_stops_in_midair_and_at_rest_and_restarts_cleanly() {
 fn studio_simulation_failure_rolls_back_the_preview() {
     let (mut world, ids @ [base, upper, _], poses) = stacked_cubes();
     let mut simulation = Simulation::default();
-    simulation.start(&world, &[base, upper], false).unwrap();
+    simulation
+        .start(&world, dynamic(&[base, upper]), false)
+        .unwrap();
     simulation
         .advance(&mut world, Duration::from_millis(100))
         .unwrap();
