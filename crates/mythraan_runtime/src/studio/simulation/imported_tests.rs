@@ -120,3 +120,61 @@ fn imported_placement_cannot_enter_dynamic_or_lift_roles() {
     assert!(!preview.active());
     assert!(StudioCollider::authored(&world, platform, StudioColliderRole::Lift).is_none());
 }
+
+#[test]
+fn overlapping_import_rejects_start_without_changing_either_pose() {
+    let (mut world, platform, cube, authored) = platform_fixture();
+    world.get_mut::<Transform>(cube).unwrap().translation.y = 1.45;
+    let penetrated = *world.get::<Transform>(cube).unwrap();
+    let mut preview = Simulation::default();
+    let error = preview
+        .start(
+            &world,
+            [(platform, BoxMotion::Static), (cube, BoxMotion::Dynamic)],
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&error, SimulationError::Overlap { first, second }
+        if (first == "Imported Platform" && second == "Cube")
+            || (first == "Cube" && second == "Imported Platform")),
+        "{error}"
+    );
+    assert!(!preview.active());
+    assert_eq!(world.get::<Transform>(platform), Some(&authored[0]));
+    assert_eq!(world.get::<Transform>(cube), Some(&penetrated));
+}
+
+#[test]
+fn removed_import_drops_the_collider_and_restores_the_live_cube() {
+    let (mut world, platform, cube, authored) = platform_fixture();
+    let mut preview = Simulation::default();
+    preview
+        .start(
+            &world,
+            [(platform, BoxMotion::Static), (cube, BoxMotion::Dynamic)],
+            false,
+        )
+        .unwrap();
+    preview
+        .advance(&mut world, Duration::from_millis(100))
+        .unwrap();
+    assert_ne!(world.get::<Transform>(cube), Some(&authored[1]));
+    assert!(world.despawn(platform));
+    let replacement = world.spawn().unwrap();
+    assert_eq!(replacement.index(), platform.index());
+    world.insert(replacement, Transform::IDENTITY).unwrap();
+    let colliders = preview.colliders(&world).unwrap();
+    assert_eq!(colliders.len(), 1);
+    assert_eq!(colliders[0].entity, cube);
+    assert!(matches!(
+        preview.advance(&mut world, Time::FIXED_STEP),
+        Err(SimulationError::StaleTarget)
+    ));
+    assert!(!preview.active());
+    assert_eq!(world.get::<Transform>(cube), Some(&authored[1]));
+    assert_eq!(
+        world.get::<Transform>(replacement),
+        Some(&Transform::IDENTITY)
+    );
+}
