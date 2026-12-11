@@ -7,6 +7,7 @@ mod studio_edit;
 mod studio_input;
 mod studio_scene;
 mod studio_simulation;
+mod studio_sphere_mesh;
 mod studio_target;
 
 pub use mythraan_physics::{Friction, PreviewMass, PreviewSurface, Restitution};
@@ -14,8 +15,8 @@ pub use studio_edit::{
     DeleteStudioProp, StudioPropSnapshot, studio_imported_bounds, studio_outliner,
 };
 pub use studio_scene::{
-    STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioSceneError, StudioSceneRequest,
-    StudioSceneResponse, studio_world_from_document,
+    STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, STUDIO_SPHERE_MESH_ID, StudioSceneError,
+    StudioSceneRequest, StudioSceneResponse, studio_world_from_document,
 };
 pub use studio_simulation::{
     StudioCollider, StudioColliderRole, StudioSimulationUnavailable, StudioSphere,

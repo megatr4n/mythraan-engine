@@ -12,7 +12,8 @@ use crate::{
 
 #[test]
 fn walks_against_current_props_after_move_scale_delete_undo_and_reopen() {
-    let (mut resources, mesh, material) = studio_catalog([192; 3]);
+    let (mut resources, assets) = studio_catalog([192; 3]);
+    let (mesh, material) = (assets.cube, assets.material);
     let other_mesh = resources.insert_mesh(mythraan_render::scene::Mesh::unit_cube());
     let mut world = World::new();
     let mut insert = |position, rotation, imported: bool| {

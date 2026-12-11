@@ -25,7 +25,7 @@ use crate::{
         ImportedStudioMesh, ModelAsset, StudioId, StudioName, spawn_imported_prop,
         spawn_textured_model,
     },
-    studio_scene::ImportedMeshes,
+    studio_scene::{ImportedMeshes, StudioAssets},
     studio_target::identify_scene,
 };
 
@@ -39,8 +39,7 @@ mod document;
 mod tests;
 
 pub(super) struct StudioProps {
-    mesh: MeshRef,
-    material: MaterialRef,
+    assets: StudioAssets,
     next: [u64; 3],
     placed: u64,
     next_id: u64,
@@ -79,11 +78,11 @@ impl StudioProps {
     }
 
     pub(super) fn new(world: &mut World) -> Result<Self, Box<dyn Error>> {
-        let (mesh, material) = world
-            .query::<(&MeshRef, &MaterialRef)>()
-            .find(|(entity, _)| world.get::<crate::StudioSphere>(*entity).is_none())
-            .map(|(_, (mesh, material))| (mesh.clone(), material.clone()))
-            .ok_or_else(|| io::Error::other("missing studio prop template"))?;
+        let assets = world
+            .resources()
+            .get::<StudioAssets>()
+            .cloned()
+            .ok_or_else(|| io::Error::other("missing studio prop catalog"))?;
         let mut entities: Vec<_> = world
             .query::<&StudioName>()
             .map(|(entity, _)| entity)
@@ -102,8 +101,7 @@ impl StudioProps {
         }
         identify_scene(world);
         Ok(Self {
-            mesh,
-            material,
+            assets,
             next: [1; 3],
             placed: 0,
             next_id,
@@ -141,7 +139,7 @@ impl StudioProps {
             3.3 + 2.2 * (self.placed / 4) as f32,
         );
         let name = format!("{label} {suffix}");
-        let entity = block(world, &self.mesh, &self.material, base, size)?;
+        let entity = block(world, &self.assets.cube, &self.assets.material, base, size)?;
         // The next unused ID exceeds the number of objects in any loaded document.
         let id = StudioId {
             local: self.next_id,
@@ -192,7 +190,7 @@ impl StudioProps {
             format!("{name} {}", self.next_id),
             self.next_id,
             reference,
-            self.material.clone(),
+            self.assets.material.clone(),
             ImportedStudioMesh { id, bounds },
         )
         .ok_or_else(|| io::Error::other("could not place the imported GLB"))?;

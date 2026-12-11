@@ -70,20 +70,21 @@ impl Daylight {
 }
 
 fn studio(srgb: [u8; 3]) -> Result<(World, SceneResources), Box<dyn Error>> {
-    let (resources, mesh, neutral) = studio_catalog(srgb);
+    let (resources, assets) = studio_catalog(srgb);
+    let (mesh, neutral) = (&assets.cube, &assets.material);
     let mut world = World::new();
     for (name, x, z, size) in [
         ("Platform", -2.7, 1.8, Vec3::new(1.90, 0.24, 1.22)),
         ("Pillar", -1.7, -2.1, Vec3::new(0.65, 2.05, 0.65)),
         ("Wall", 1.75, -1.45, Vec3::new(1.86, 1.17, 0.44)),
     ] {
-        let entity = block(&mut world, &mesh, &neutral, Vec3::new(x, 0.0, z), size)?;
+        let entity = block(&mut world, mesh, neutral, Vec3::new(x, 0.0, z), size)?;
         world.insert(entity, StudioName(name.to_owned()))?;
     }
     let crate_entity = block(
         &mut world,
-        &mesh,
-        &neutral,
+        mesh,
+        neutral,
         Vec3::new(1.75, 0.0, 1.45),
         Vec3::new(0.94, 0.82, 0.92),
     )?;
@@ -92,6 +93,7 @@ fn studio(srgb: [u8; 3]) -> Result<(World, SceneResources), Box<dyn Error>> {
         .get_mut::<Transform>(crate_entity)
         .ok_or_else(|| io::Error::other("missing studio crate transform"))?
         .rotation = Quat::from_rotation_y((-24.0_f32).to_radians());
+    world.resources_mut().insert(assets);
     world.propagate_transforms()?;
     Ok((world, resources))
 }

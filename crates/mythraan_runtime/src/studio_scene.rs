@@ -2,19 +2,28 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use mythraan_core::asset_id::AssetId;
 use mythraan_ecs::{EntityAllocError, World, WorldInsertError};
-use mythraan_math::{aabb::Aabb, color::Color, transform::Transform};
+use mythraan_math::{aabb::Aabb, color::Color, glam::Vec3, transform::Transform};
 use mythraan_render::scene::{Material, MaterialRef, Mesh, MeshRef, SceneResources};
 use mythraan_scene::{SceneDocument, ScenePhysicsRole, SceneValidationError};
 use thiserror::Error;
 
 use crate::{
+    StudioSphere,
     studio_edit::{ImportedStudioMesh, ModelAsset, StudioId, StudioName, spawn_textured_model},
     studio_target::identify_scene,
 };
 
+#[cfg(test)]
+mod sphere_tests;
+
 /// Asset identifier for the built-in studio cube, including its scaled prop templates.
 pub const STUDIO_CUBE_MESH_ID: AssetId = AssetId::from_bytes([
     0xb5, 0x05, 0x10, 0xd1, 0x63, 0x11, 0x4d, 0x63, 0xb9, 0xe4, 0x06, 0x08, 0xca, 0x7e, 0x91, 0xf3,
+]);
+
+/// Asset identifier for the built-in sphere mesh and its fixed-radius collider.
+pub const STUDIO_SPHERE_MESH_ID: AssetId = AssetId::from_bytes([
+    0x76, 0xd4, 0x8b, 0x84, 0x3a, 0xb8, 0x49, 0xd9, 0x98, 0x19, 0x49, 0x35, 0x6e, 0x82, 0xe1, 0xaf,
 ]);
 
 /// Asset identifier for the built-in studio neutral material.
@@ -102,6 +111,13 @@ pub(crate) const EDITOR_STUDIO_SRGB: [u8; 3] = [0x9a; 3];
 
 pub(crate) type ImportedMeshes = BTreeMap<AssetId, (MeshRef, Aabb)>;
 
+#[derive(Clone)]
+pub(crate) struct StudioAssets {
+    pub(crate) cube: MeshRef,
+    pub(crate) sphere: MeshRef,
+    pub(crate) material: MaterialRef,
+}
+
 /// Builds the authored studio scene and its CPU asset catalog without opening a window.
 ///
 /// Keep the returned catalog alive while using the world. Its handles belong to
@@ -114,16 +130,24 @@ pub(crate) type ImportedMeshes = BTreeMap<AssetId, (MeshRef, Aabb)>;
 pub fn studio_world_from_document(
     document: &SceneDocument,
 ) -> Result<(World, SceneResources), StudioSceneError> {
-    let (resources, mesh, material) = studio_catalog(EDITOR_STUDIO_SRGB);
-    let world = build_studio_world(document, &mesh, &material, &ImportedMeshes::new())?;
+    let (resources, assets) = studio_catalog(EDITOR_STUDIO_SRGB);
+    let world = build_studio_world(document, &assets, &ImportedMeshes::new())?;
     Ok((world, resources))
 }
 
-pub(crate) fn studio_catalog(srgb: [u8; 3]) -> (SceneResources, MeshRef, MaterialRef) {
+pub(crate) fn studio_catalog(srgb: [u8; 3]) -> (SceneResources, StudioAssets) {
     let mut resources = SceneResources::default();
-    let mesh = resources.insert_mesh(Mesh::unit_cube());
+    let cube = resources.insert_mesh(Mesh::unit_cube());
+    let sphere = resources.insert_mesh(crate::studio_sphere_mesh::ball_mesh());
     let material = resources.insert_material(studio_material(srgb));
-    (resources, mesh, material)
+    (
+        resources,
+        StudioAssets {
+            cube,
+            sphere,
+            material,
+        },
+    )
 }
 
 pub(crate) fn studio_material(srgb: [u8; 3]) -> Material {
@@ -135,17 +159,15 @@ pub(crate) fn studio_material(srgb: [u8; 3]) -> Material {
 
 pub(crate) fn build_studio_world(
     document: &SceneDocument,
-    mesh: &MeshRef,
-    material: &MaterialRef,
+    assets: &StudioAssets,
     imported: &ImportedMeshes,
 ) -> Result<World, StudioSceneError> {
-    build_studio_world_with_models(document, mesh, material, imported, &BTreeMap::new())
+    build_studio_world_with_models(document, assets, imported, &BTreeMap::new())
 }
 
 pub(crate) fn build_studio_world_with_models(
     document: &SceneDocument,
-    mesh: &MeshRef,
-    material: &MaterialRef,
+    assets: &StudioAssets,
     imported: &ImportedMeshes,
     models: &BTreeMap<AssetId, Arc<ModelAsset>>,
 ) -> Result<World, StudioSceneError> {
@@ -155,13 +177,15 @@ pub(crate) fn build_studio_world_with_models(
         let role = document.physics_roles().get(&object.id).copied();
         let surface = document.physics_surfaces().get(&object.id).copied();
         let mass = document.physics_masses().get(&object.id).copied();
-        if surface.is_some() && object.mesh != STUDIO_CUBE_MESH_ID {
+        let sphere = object.mesh == STUDIO_SPHERE_MESH_ID;
+        if !sphere && surface.is_some() && object.mesh != STUDIO_CUBE_MESH_ID {
             return Err(StudioSceneError::ImportedPhysicsSurface(object.id));
         }
-        if mass.is_some() && object.mesh != STUDIO_CUBE_MESH_ID {
+        if !sphere && mass.is_some() && object.mesh != STUDIO_CUBE_MESH_ID {
             return Err(StudioSceneError::ImportedPhysicsMass(object.id));
         }
-        if let Some(role) = role
+        if !sphere
+            && let Some(role) = role
             && role != ScenePhysicsRole::Static
             && object.mesh != STUDIO_CUBE_MESH_ID
         {
@@ -182,11 +206,14 @@ pub(crate) fn build_studio_world_with_models(
                 source,
             }
         })?;
+        if sphere {
+            validate_sphere_settings(object.id, transform.scale, role, mass.is_some())?;
+        }
         let id = StudioId {
             local: object.id,
             order: order as u64,
         };
-        let entity = if let Some(asset) = models.get(&object.mesh) {
+        let entity = if !sphere && let Some(asset) = models.get(&object.mesh) {
             spawn_textured_model(
                 &mut world,
                 object.name.clone(),
@@ -197,8 +224,11 @@ pub(crate) fn build_studio_world_with_models(
             .ok_or(StudioSceneError::ModelPlacement(object.id))?
         } else {
             let entity = world.spawn()?;
-            let mesh = if object.mesh == STUDIO_CUBE_MESH_ID {
-                mesh
+            let mesh = if sphere {
+                world.insert(entity, StudioSphere)?;
+                &assets.sphere
+            } else if object.mesh == STUDIO_CUBE_MESH_ID {
+                &assets.cube
             } else {
                 let (mesh, bounds) =
                     imported
@@ -220,7 +250,7 @@ pub(crate) fn build_studio_world_with_models(
             world.insert(entity, StudioName(object.name.clone()))?;
             world.insert(entity, transform)?;
             world.insert(entity, mesh.clone())?;
-            world.insert(entity, material.clone())?;
+            world.insert(entity, assets.material.clone())?;
             entity
         };
         if let Some(role) = role {
@@ -233,9 +263,31 @@ pub(crate) fn build_studio_world_with_models(
             world.insert(entity, mass)?;
         }
     }
+    world.resources_mut().insert(assets.clone());
     world.propagate_transforms()?;
     identify_scene(&mut world);
     Ok(world)
+}
+
+pub(crate) fn validate_sphere_settings(
+    id: u64,
+    scale: Vec3,
+    role: Option<ScenePhysicsRole>,
+    has_mass: bool,
+) -> Result<(), StudioSceneError> {
+    let required = if scale != Vec3::ONE {
+        "unit sphere scale"
+    } else if role.is_some_and(|role| role != ScenePhysicsRole::Dynamic) {
+        "a supported sphere role (Dynamic or Off)"
+    } else if has_mass {
+        "automatic sphere mass"
+    } else {
+        return Ok(());
+    };
+    Err(StudioSceneError::MissingComponent {
+        id,
+        component: required,
+    })
 }
 
 #[cfg(test)]
@@ -248,7 +300,7 @@ mod tests {
     #[test]
     fn restores_grouped_models_in_document_order_with_separate_transforms() {
         use mythraan_math::glam::Vec3;
-        let (mut resources, mesh, material) = studio_catalog(EDITOR_STUDIO_SRGB);
+        let (mut resources, assets) = studio_catalog(EDITOR_STUDIO_SRGB);
         let second_mesh = resources.insert_mesh(Mesh::unit_cube());
         let id = AssetId::from_bytes([42; 16]);
         let asset = Arc::new(ModelAsset {
@@ -259,8 +311,8 @@ mod tests {
                 max: Vec3::splat(0.5),
             },
             parts: vec![
-                (mesh.clone(), material.clone()),
-                (second_mesh, material.clone()),
+                (assets.cube.clone(), assets.material.clone()),
+                (second_mesh, assets.material.clone()),
             ],
         });
         let authored = [
@@ -285,8 +337,7 @@ mod tests {
         let document = SceneDocument::new(10, objects).unwrap();
         let world = build_studio_world_with_models(
             &document,
-            &mesh,
-            &material,
+            &assets,
             &ImportedMeshes::new(),
             &BTreeMap::from([(id, asset)]),
         )
@@ -310,7 +361,7 @@ mod tests {
 
     #[test]
     fn imported_reference_restores_mesh_bounds_and_authored_identity() {
-        let (mut resources, cube, material) = studio_catalog(EDITOR_STUDIO_SRGB);
+        let (mut resources, assets) = studio_catalog(EDITOR_STUDIO_SRGB);
         let asset = AssetId::from_bytes([7; 16]);
         let mesh = Mesh::unit_cube();
         let bounds = mesh.bounds;
@@ -327,7 +378,7 @@ mod tests {
             }],
         )
         .unwrap();
-        let world = build_studio_world(&document, &cube, &material, &imported).unwrap();
+        let world = build_studio_world(&document, &assets, &imported).unwrap();
         let (entity, metadata) = world.query::<&ImportedStudioMesh>().next().unwrap();
         assert_eq!(metadata.id, asset);
         assert_eq!(metadata.bounds, bounds);
@@ -341,7 +392,7 @@ mod tests {
 
     #[test]
     fn physics_roles_belong_to_imported_placements_and_reject_ineligible_roles() {
-        let (mut resources, cube, material) = studio_catalog(EDITOR_STUDIO_SRGB);
+        let (mut resources, assets) = studio_catalog(EDITOR_STUDIO_SRGB);
         let asset_id = AssetId::from_bytes([42; 16]);
         let asset = Arc::new(ModelAsset {
             #[cfg(target_os = "macos")]
@@ -351,8 +402,11 @@ mod tests {
                 max: mythraan_math::glam::Vec3::splat(0.5),
             },
             parts: vec![
-                (cube.clone(), material.clone()),
-                (resources.insert_mesh(Mesh::unit_cube()), material.clone()),
+                (assets.cube.clone(), assets.material.clone()),
+                (
+                    resources.insert_mesh(Mesh::unit_cube()),
+                    assets.material.clone(),
+                ),
             ],
         });
         let objects = [7, 2].map(|id| SceneObject {
@@ -368,13 +422,7 @@ mod tests {
                 .unwrap()
                 .with_physics_roles([(2, role)])
                 .unwrap();
-            build_studio_world_with_models(
-                &document,
-                &cube,
-                &material,
-                &ImportedMeshes::new(),
-                &models,
-            )
+            build_studio_world_with_models(&document, &assets, &ImportedMeshes::new(), &models)
         };
         let world = build(ScenePhysicsRole::Static).unwrap();
         let (entity, role) = world.query::<&ScenePhysicsRole>().next().unwrap();

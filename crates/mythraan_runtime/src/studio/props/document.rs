@@ -57,7 +57,7 @@ impl StudioProps {
             .filter(|id| ![STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID].contains(id))
             .collect();
         let mut imported = ImportedMeshes::new();
-        let (mut resources, mesh, material) = studio_catalog(EDITOR_STUDIO_SRGB);
+        let (mut resources, assets) = studio_catalog(EDITOR_STUDIO_SRGB);
         let mut models = Vec::new();
         for (id, path) in locate_model_assets(mount, &wanted)? {
             if std::path::Path::new(&path)
@@ -98,8 +98,7 @@ impl StudioProps {
             imported.insert(id, (resources.insert_mesh(packed), bounds));
         }
         let props = Self {
-            mesh,
-            material,
+            assets,
             imported,
             textured: BTreeMap::new(),
             textured_project: None,
@@ -119,13 +118,8 @@ impl StudioProps {
         &mut self,
         document: &SceneDocument,
     ) -> Result<World, StudioSceneError> {
-        let world = build_studio_world_with_models(
-            document,
-            &self.mesh,
-            &self.material,
-            &self.imported,
-            &self.textured,
-        )?;
+        let world =
+            build_studio_world_with_models(document, &self.assets, &self.imported, &self.textured)?;
         self.textured_placements = document
             .objects()
             .iter()
@@ -143,12 +137,8 @@ impl StudioProps {
         match request {
             StudioSceneRequest::Snapshot => self.snapshot(world).map(StudioSceneResponse::Snapshot),
             StudioSceneRequest::Replace(document) => {
-                let candidate = build_studio_world(
-                    &document,
-                    &self.mesh,
-                    &self.material,
-                    &ImportedMeshes::new(),
-                )?;
+                let candidate =
+                    build_studio_world(&document, &self.assets, &ImportedMeshes::new())?;
                 let objects = studio_outliner(&candidate);
                 let next_names = next_names(document.objects());
                 *world = candidate;
