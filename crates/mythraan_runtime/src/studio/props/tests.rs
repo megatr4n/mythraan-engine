@@ -320,12 +320,24 @@ impl Drop for Project {
 
 #[test]
 fn a_reserved_id_in_an_import_sidecar_cannot_shadow_the_builtin_sphere() {
+    assert_reserved_mesh(crate::STUDIO_SPHERE_MESH_ID, |world, entity| {
+        world.get::<crate::StudioSphere>(entity).is_some()
+    });
+}
+
+#[test]
+fn a_reserved_id_in_an_import_sidecar_cannot_shadow_the_builtin_capsule() {
+    assert_reserved_mesh(crate::STUDIO_CAPSULE_MESH_ID, |world, entity| {
+        world.get::<crate::StudioCapsule>(entity).is_some()
+    });
+}
+
+fn assert_reserved_mesh(id: AssetId, has_marker: impl FnOnce(&World, Entity) -> bool) {
     use mythraan_assets::{AssetImport, AssetMetadata};
     use mythraan_scene::SceneObject;
 
     let project = Project::new();
     let mount = DirVfs::new(&project.0).unwrap();
-    let id = crate::STUDIO_SPHERE_MESH_ID;
     let sidecar = AssetMetadata::new(id, AssetImport::StaticGlb)
         .unwrap()
         .to_ron()
@@ -335,7 +347,7 @@ fn a_reserved_id_in_an_import_sidecar_cannot_shadow_the_builtin_sphere() {
         2,
         vec![SceneObject {
             id: 1,
-            name: "Sphere".into(),
+            name: "Builtin".into(),
             transform: Transform::IDENTITY.into(),
             mesh: id,
             material: STUDIO_NEUTRAL_MATERIAL_ID,
@@ -344,9 +356,9 @@ fn a_reserved_id_in_an_import_sidecar_cannot_shadow_the_builtin_sphere() {
     .unwrap();
     let mut catalog = StudioProps::load_project_document(&mount, &doc).unwrap();
     let mut world = catalog.props.restore_document(&doc).unwrap();
-    let ball = studio_outliner(&world)[0].0;
-    assert!(world.get::<crate::StudioSphere>(ball).is_some());
-    assert!(world.get::<ImportedStudioMesh>(ball).is_none());
+    let object = studio_outliner(&world)[0].0;
+    assert!(has_marker(&world, object));
+    assert!(world.get::<ImportedStudioMesh>(object).is_none());
     let error = catalog
         .props
         .import_glb(&mut world, &mount, MODEL, |_| {
