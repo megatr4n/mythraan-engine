@@ -20,12 +20,12 @@ use mythraan_render::{
 };
 
 use crate::{
-    STUDIO_NEUTRAL_MATERIAL_ID, StudioProp,
+    STUDIO_NEUTRAL_MATERIAL_ID, StudioCapsule, StudioProp,
     studio_edit::{
         ImportedStudioMesh, ModelAsset, StudioId, StudioName, spawn_imported_prop,
         spawn_textured_model,
     },
-    studio_scene::{ImportedMeshes, StudioAssets, is_studio_mesh},
+    studio_scene::{ImportedMeshes, RoundedProp, StudioAssets, is_studio_mesh},
     studio_target::identify_scene,
 };
 
@@ -36,6 +36,8 @@ use super::{
 
 use mythraan_scene::ScenePhysicsRole;
 
+#[cfg(test)]
+mod capsule_authoring_tests;
 mod document;
 #[cfg(test)]
 mod sphere_authoring_tests;
@@ -44,7 +46,7 @@ mod tests;
 
 pub(super) struct StudioProps {
     assets: StudioAssets,
-    next: [u64; 4],
+    next: [u64; 5],
     placed: u64,
     next_id: u64,
     imported: ImportedMeshes,
@@ -106,7 +108,7 @@ impl StudioProps {
         identify_scene(world);
         Ok(Self {
             assets,
-            next: [1; 4],
+            next: [1; 5],
             placed: 0,
             next_id,
             imported: ImportedMeshes::new(),
@@ -126,12 +128,29 @@ impl StudioProps {
             StudioProp::Wall => ("Wall", 1, Vec3::new(1.8, 1.4, 0.3)),
             StudioProp::Pillar => ("Pillar", 2, Vec3::new(0.55, 2.1, 0.55)),
         };
-        self.place(world, label, kind, size, false)
+        self.place(world, label, kind, size, None)
     }
 
     pub(super) fn add_sphere(
         &mut self,
         world: &mut World,
+    ) -> Result<(Entity, String), Box<dyn Error>> {
+        self.add_rounded(world, "Sphere", 3, RoundedProp::Sphere)
+    }
+
+    pub(super) fn add_capsule(
+        &mut self,
+        world: &mut World,
+    ) -> Result<(Entity, String), Box<dyn Error>> {
+        self.add_rounded(world, "Capsule", 4, RoundedProp::Capsule)
+    }
+
+    fn add_rounded(
+        &mut self,
+        world: &mut World,
+        label: &str,
+        kind: usize,
+        prop: RoundedProp,
     ) -> Result<(Entity, String), Box<dyn Error>> {
         if world
             .resources()
@@ -140,7 +159,7 @@ impl StudioProps {
         {
             return Err(io::Error::other("the physics demo uses a fixed fixture").into());
         }
-        self.place(world, "Sphere", 3, Vec3::ONE, true)
+        self.place(world, label, kind, Vec3::ONE, Some(prop))
     }
 
     fn place(
@@ -149,7 +168,7 @@ impl StudioProps {
         label: &str,
         kind: usize,
         size: Vec3,
-        sphere: bool,
+        rounded: Option<RoundedProp>,
     ) -> Result<(Entity, String), Box<dyn Error>> {
         let suffix = self.next[kind];
         let next = suffix
@@ -163,18 +182,19 @@ impl StudioProps {
             .next_id
             .checked_add(1)
             .ok_or_else(|| io::Error::other("studio object identifiers exhausted"))?;
+        let lift = if matches!(rounded, Some(RoundedProp::Capsule)) {
+            StudioCapsule::HALF_SEGMENT + StudioCapsule::RADIUS - 0.5
+        } else {
+            0.0
+        };
         let base = Vec3::new(
             -3.3 + 2.2 * (self.placed % 4) as f32,
-            0.0,
+            lift,
             3.3 + 2.2 * (self.placed / 4) as f32,
         );
         let name = format!("{label} {suffix}");
 
-        let mesh = if sphere {
-            &self.assets.sphere
-        } else {
-            &self.assets.cube
-        };
+        let mesh = rounded.map_or(&self.assets.cube, |prop| prop.mesh(&self.assets));
         let entity = block(world, mesh, &self.assets.material, base, size)?;
         // The next unused ID exceeds the number of objects in any loaded document.
         let id = StudioId {
@@ -184,8 +204,8 @@ impl StudioProps {
         let insert = (|| {
             world.insert(entity, StudioName(name.clone()))?;
             world.insert(entity, id)?;
-            if sphere {
-                world.insert(entity, crate::StudioSphere)?;
+            if let Some(prop) = rounded {
+                prop.insert_marker(world, entity)?;
                 world.insert(entity, ScenePhysicsRole::Dynamic)?;
             }
             Ok::<_, mythraan_ecs::WorldInsertError>(())

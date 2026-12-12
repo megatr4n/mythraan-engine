@@ -606,9 +606,12 @@ impl Active {
                 self.scene.toggle_editor_grid();
             }
             let add_sphere = overlay.take_add_sphere();
+            let add_capsule = overlay.take_add_capsule();
             if self.benchmark.is_none()
                 && !editor.simulation.active()
-                && let Some(placement) = if add_sphere {
+                && let Some(placement) = if add_capsule {
+                    Some(editor.props.add_capsule(&mut self.world))
+                } else if add_sphere {
                     Some(editor.props.add_sphere(&mut self.world))
                 } else {
                     frame

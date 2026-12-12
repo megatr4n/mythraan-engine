@@ -234,8 +234,8 @@ impl StudioProps {
     }
 }
 
-fn next_names(objects: &[SceneObject]) -> [u64; 4] {
-    ["Cube ", "Wall ", "Pillar ", "Sphere "].map(|prefix| {
+fn next_names(objects: &[SceneObject]) -> [u64; 5] {
+    ["Cube ", "Wall ", "Pillar ", "Sphere ", "Capsule "].map(|prefix| {
         objects
             .iter()
             .filter_map(|object| object.name.strip_prefix(prefix)?.parse::<u64>().ok())
