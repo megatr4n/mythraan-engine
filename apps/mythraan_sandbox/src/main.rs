@@ -9,25 +9,35 @@ use mythraan_editor::{EditorPlugin, StudioBenchmark, StudioOptions};
 
 #[derive(Default)]
 struct Launch {
-    sphere_demo: bool,
+    demo: Option<PhysicsDemo>,
     directory: Option<PathBuf>,
     scene: Option<String>,
     options: StudioOptions,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PhysicsDemo {
+    Sphere,
+    Capsule,
+}
+
 fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Launch> {
     let mut launch = Launch::default();
     let mut args = args.into_iter().peekable();
-    if args
-        .peek()
-        .is_some_and(|flag| flag == "--physics-sphere-demo")
-    {
-        if args.nth(1).is_some() {
-            return Err(io::Error::other(
-                "--physics-sphere-demo takes no other options",
-            ));
+    let demo = match args.peek().and_then(|flag| flag.to_str()) {
+        Some("--physics-sphere-demo") => Some(PhysicsDemo::Sphere),
+        Some("--physics-capsule-demo") => Some(PhysicsDemo::Capsule),
+        _ => None,
+    };
+    if let Some(demo) = demo {
+        let flag = args.next().unwrap_or_default();
+        if args.next().is_some() {
+            return Err(io::Error::other(format!(
+                "{} takes no other options",
+                flag.to_string_lossy()
+            )));
         }
-        launch.sphere_demo = true;
+        launch.demo = Some(demo);
         return Ok(launch);
     }
     let mut hdr = None;
@@ -181,8 +191,10 @@ fn main() -> ExitCode {
 fn run_editor(launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new();
     app.add_plugin(EditorPlugin);
-    if launch.sphere_demo {
-        return mythraan_editor::run_sphere_demo(&mut app);
+    match launch.demo {
+        Some(PhysicsDemo::Sphere) => return mythraan_editor::run_sphere_demo(&mut app),
+        Some(PhysicsDemo::Capsule) => return mythraan_editor::run_capsule_demo(&mut app),
+        None => {}
     }
     let directory = match launch.directory {
         Some(path) => path,
@@ -196,17 +208,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn capsule_demo_is_an_isolated_launch_mode() {
+        let parse_options = |args: &[&str]| parse(args.iter().map(OsString::from));
+        assert_eq!(
+            parse_options(&["--physics-capsule-demo"]).unwrap().demo,
+            Some(PhysicsDemo::Capsule)
+        );
+        assert!(parse_options(&["--physics-capsule-demo", "--scene-dir", "project"]).is_err());
+        assert!(parse_options(&["--physics-capsule-demo", "--physics-sphere-demo"]).is_err());
+        assert!(
+            parse_options(&["--open-scene", "studio.scene.ron", "--physics-capsule-demo"]).is_err()
+        );
+    }
+
+    #[test]
     fn sphere_demo_takes_no_project_arguments() {
         let parse_options = |args: &[&str]| parse(args.iter().map(OsString::from));
-        assert!(
-            parse_options(&["--physics-sphere-demo"])
-                .unwrap()
-                .sphere_demo
+        assert_eq!(
+            parse_options(&["--physics-sphere-demo"]).unwrap().demo,
+            Some(PhysicsDemo::Sphere)
         );
         assert!(
-            !parse_options(&["--open-scene", "studio.scene.ron"])
+            parse_options(&["--open-scene", "studio.scene.ron"])
                 .unwrap()
-                .sphere_demo
+                .demo
+                .is_none()
         );
         assert!(
             parse_options(&["--physics-sphere-demo", "--open-scene", "studio.scene.ron"]).is_err()
