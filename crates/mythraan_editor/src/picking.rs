@@ -5,7 +5,7 @@ use mythraan_math::{
     ray::Ray,
     transform::{GlobalTransform, Transform},
 };
-use mythraan_runtime::{StudioView, studio_imported_bounds};
+use mythraan_runtime::{StudioSphere, StudioView, studio_imported_bounds};
 
 const CUBE: Aabb = Aabb {
     min: Vec3::splat(-0.5),
@@ -59,7 +59,11 @@ pub(super) fn pick(
         .filter_map(|&(entity, _)| {
             world.get::<Transform>(entity)?;
             let model = *world.get::<GlobalTransform>(entity)?;
-            let distance = prop_hit(ray, model, bounds(world, entity))?;
+            let distance = if world.get::<StudioSphere>(entity).is_some() {
+                sphere_hit(local_ray(ray, model)?)
+            } else {
+                prop_hit(ray, model, bounds(world, entity))
+            }?;
             (distance < visible_until).then_some((distance, entity))
         })
         .min_by(|(a, first), (b, second)| {
@@ -70,12 +74,34 @@ pub(super) fn pick(
         .map(|(_, entity)| entity)
 }
 
-fn prop_hit(ray: Ray, model: GlobalTransform, bounds: Aabb) -> Option<f32> {
+fn local_ray(ray: Ray, model: GlobalTransform) -> Option<Ray> {
     let inverse = model.inverse()?.0;
-    let local = Ray {
+    Some(Ray {
         origin: inverse.transform_point3(ray.origin),
         direction: inverse.transform_vector3(ray.direction),
-    };
+    })
+}
+
+fn sphere_hit(ray: Ray) -> Option<f32> {
+    let origin = ray.origin.as_dvec3();
+    let direction = ray.direction.as_dvec3();
+    let speed_squared = direction.length_squared();
+    let closest_time = -origin.dot(direction) / speed_squared;
+    let closest = origin + direction * closest_time;
+    let half_span = ((f64::from(StudioSphere::RADIUS).powi(2) - closest.length_squared())
+        / speed_squared)
+        .sqrt();
+    let entry = closest_time - half_span;
+    let distance = if entry > 0.0 {
+        entry
+    } else {
+        closest_time + half_span
+    } as f32;
+    (distance.is_finite() && distance >= 0.0).then_some(distance)
+}
+
+fn prop_hit(ray: Ray, model: GlobalTransform, bounds: Aabb) -> Option<f32> {
+    let local = local_ray(ray, model)?;
     let entry = local.intersects_aabb(&bounds)?;
     if entry > 0.0 {
         return Some(entry);
@@ -182,6 +208,23 @@ mod tests {
             )
             .unwrap();
         entity
+    }
+
+    #[test]
+    fn sphere_picking_misses_the_empty_corners_of_its_mesh_bounds() {
+        let mut world = World::new();
+        let ball = prop(&mut world, Vec3::new(0.0, 1.0, -4.0), Vec3::ONE);
+        world.get_mut::<Transform>(ball).unwrap().rotation = Quat::IDENTITY;
+        world.propagate_transforms().unwrap();
+        let objects = [(ball, "Sphere 1".to_owned())];
+        let view = view(Vec3::Y, Vec3::Y + Vec3::NEG_Z);
+        let center = Vec2::new(301.0, 153.0);
+        let corner = view.projection * view.camera.view() * Vec4::new(0.44, 1.44, -3.5, 1.0);
+        let corner = center + Vec2::new(corner.x * 200.0, -corner.y * 100.0) / corner.w;
+        assert_eq!(pick(view, corner, &world, &objects), Some(ball));
+        world.insert(ball, StudioSphere).unwrap();
+        assert_eq!(pick(view, center, &world, &objects), Some(ball));
+        assert_eq!(pick(view, corner, &world, &objects), None);
     }
 
     #[test]
