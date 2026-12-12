@@ -23,6 +23,77 @@ fn body(
 }
 
 #[test]
+fn capsule_width_changes_the_outcome_at_the_same_gate() {
+    let ramp = Transform {
+        translation: Vec3::Y,
+        rotation: Quat::from_rotation_z(-38.0_f32.to_radians()),
+        scale: Vec3::new(3.0, 0.16, 1.75),
+    };
+    let posts = [-0.55, 0.55].map(|z| Transform {
+        translation: Vec3::new(0.55, 0.95, z),
+        scale: Vec3::new(0.24, 1.90, 0.30),
+        ..Transform::IDENTITY
+    });
+    let start = Transform {
+        translation: ramp.translation + ramp.rotation * Vec3::new(-1.0, 0.60, 0.0),
+        rotation: ramp.rotation * Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2),
+        ..Transform::IDENTITY
+    };
+    for (radius, should_clear) in [(0.25, true), (0.45, false)] {
+        let shape = PreviewGeometry::Capsule {
+            half_segment: 0.35,
+            radius,
+        };
+        let fixed = |pose| body(pose, BoxMotion::Static, PreviewGeometry::Cuboid);
+        let inputs = [
+            fixed(ramp),
+            fixed(posts[0]),
+            fixed(posts[1]),
+            body(start, BoxMotion::Dynamic, shape),
+        ];
+        let mut run = FallingBoxes::with_geometry(&inputs, None).unwrap();
+        let mut replay = FallingBoxes::with_geometry(&inputs, None).unwrap();
+        let capsule = run.0.world.bodies[run.0.bodies[3].as_ref().unwrap().handle].colliders()[0];
+        let post_handles = posts.map(|post| {
+            run.0
+                .world
+                .colliders
+                .iter()
+                .find(|(_, collider)| collider.translation() == post.translation)
+                .unwrap()
+                .0
+        });
+        let mut first_contact = None;
+        let mut cleared = None;
+        let steps = if cfg!(miri) { 160 } else { 180 };
+        for tick in 1..=steps {
+            run.step();
+            replay.step();
+            let pose = run.pose(3, 1.0).unwrap();
+            assert_eq!(pose, replay.pose(3, 1.0).unwrap());
+            if pose.translation.x > 0.67 {
+                cleared.get_or_insert(tick);
+            }
+            if post_handles.iter().any(|&post| {
+                run.0
+                    .world
+                    .contact_pair(capsule, post)
+                    .is_some_and(|pair| pair.total_impulse_magnitude() > 0.0)
+            }) {
+                first_contact.get_or_insert(tick);
+            }
+        }
+        assert_eq!(
+            cleared.is_some(),
+            should_clear,
+            "radius {radius}, passed {cleared:?}, contact {first_contact:?}, last pose {:?}",
+            run.pose(3, 1.0)
+        );
+        assert_eq!(first_contact.is_none(), should_clear);
+    }
+}
+
+#[test]
 fn capsule_queries_use_the_rotated_ramp_in_either_input_order() {
     let mut ramp = ramp();
     for width in [1.5, 1.0e8] {
