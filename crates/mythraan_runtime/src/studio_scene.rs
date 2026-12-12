@@ -8,11 +8,13 @@ use mythraan_scene::{SceneDocument, ScenePhysicsRole, SceneValidationError};
 use thiserror::Error;
 
 use crate::{
-    StudioSphere,
+    StudioCapsule, StudioSphere,
     studio_edit::{ImportedStudioMesh, ModelAsset, StudioId, StudioName, spawn_textured_model},
     studio_target::identify_scene,
 };
 
+#[cfg(test)]
+mod capsule_tests;
 #[cfg(test)]
 mod sphere_tests;
 
@@ -24,6 +26,11 @@ pub const STUDIO_CUBE_MESH_ID: AssetId = AssetId::from_bytes([
 /// Asset identifier for the built-in sphere mesh and its fixed-radius collider.
 pub const STUDIO_SPHERE_MESH_ID: AssetId = AssetId::from_bytes([
     0x76, 0xd4, 0x8b, 0x84, 0x3a, 0xb8, 0x49, 0xd9, 0x98, 0x19, 0x49, 0x35, 0x6e, 0x82, 0xe1, 0xaf,
+]);
+
+/// Asset identifier for the built-in capsule mesh and its fixed collider.
+pub const STUDIO_CAPSULE_MESH_ID: AssetId = AssetId::from_bytes([
+    0x1b, 0x74, 0x08, 0x28, 0xf7, 0x47, 0x4f, 0x08, 0xbf, 0x69, 0x13, 0xe4, 0x88, 0x4f, 0x51, 0x43,
 ]);
 
 /// Asset identifier for the built-in studio neutral material.
@@ -108,7 +115,7 @@ pub enum StudioSceneError {
 }
 
 pub(crate) fn is_studio_mesh(id: AssetId) -> bool {
-    id == STUDIO_CUBE_MESH_ID || id == STUDIO_SPHERE_MESH_ID
+    id == STUDIO_CUBE_MESH_ID || RoundedProp::from_asset(id).is_some()
 }
 
 pub(crate) const EDITOR_STUDIO_SRGB: [u8; 3] = [0x9a; 3];
@@ -119,6 +126,7 @@ pub(crate) type ImportedMeshes = BTreeMap<AssetId, (MeshRef, Aabb)>;
 pub(crate) struct StudioAssets {
     pub(crate) cube: MeshRef,
     pub(crate) sphere: MeshRef,
+    pub(crate) capsule: MeshRef,
     pub(crate) material: MaterialRef,
 }
 
@@ -143,12 +151,14 @@ pub(crate) fn studio_catalog(srgb: [u8; 3]) -> (SceneResources, StudioAssets) {
     let mut resources = SceneResources::default();
     let cube = resources.insert_mesh(Mesh::unit_cube());
     let sphere = resources.insert_mesh(crate::studio_sphere_mesh::ball_mesh());
+    let capsule = resources.insert_mesh(crate::studio_sphere_mesh::capsule_mesh());
     let material = resources.insert_material(studio_material(srgb));
     (
         resources,
         StudioAssets {
             cube,
             sphere,
+            capsule,
             material,
         },
     )
@@ -181,16 +191,17 @@ pub(crate) fn build_studio_world_with_models(
         let role = document.physics_roles().get(&object.id).copied();
         let surface = document.physics_surfaces().get(&object.id).copied();
         let mass = document.physics_masses().get(&object.id).copied();
-        let sphere = object.mesh == STUDIO_SPHERE_MESH_ID;
-        if surface.is_some() && !is_studio_mesh(object.mesh) {
+        let rounded = RoundedProp::from_asset(object.mesh);
+        let built_in = object.mesh == STUDIO_CUBE_MESH_ID || rounded.is_some();
+        if surface.is_some() && !built_in {
             return Err(StudioSceneError::ImportedPhysicsSurface(object.id));
         }
-        if mass.is_some() && !is_studio_mesh(object.mesh) {
+        if mass.is_some() && !built_in {
             return Err(StudioSceneError::ImportedPhysicsMass(object.id));
         }
         if let Some(role) = role
             && role != ScenePhysicsRole::Static
-            && !is_studio_mesh(object.mesh)
+            && !built_in
         {
             return Err(StudioSceneError::ImportedPhysicsRole {
                 id: object.id,
@@ -209,14 +220,14 @@ pub(crate) fn build_studio_world_with_models(
                 source,
             }
         })?;
-        if sphere {
-            validate_sphere_settings(object.id, transform.scale, role, mass.is_some())?;
+        if let Some(rounded) = rounded {
+            rounded.validate_settings(object.id, transform.scale, role, mass.is_some())?;
         }
         let id = StudioId {
             local: object.id,
             order: order as u64,
         };
-        let entity = if !sphere && let Some(asset) = models.get(&object.mesh) {
+        let entity = if !built_in && let Some(asset) = models.get(&object.mesh) {
             spawn_textured_model(
                 &mut world,
                 object.name.clone(),
@@ -227,9 +238,9 @@ pub(crate) fn build_studio_world_with_models(
             .ok_or(StudioSceneError::ModelPlacement(object.id))?
         } else {
             let entity = world.spawn()?;
-            let mesh = if sphere {
-                world.insert(entity, StudioSphere)?;
-                &assets.sphere
+            let mesh = if let Some(rounded) = rounded {
+                rounded.insert_marker(&mut world, entity)?;
+                rounded.mesh(assets)
             } else if object.mesh == STUDIO_CUBE_MESH_ID {
                 &assets.cube
             } else {
@@ -272,25 +283,79 @@ pub(crate) fn build_studio_world_with_models(
     Ok(world)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum RoundedProp {
+    Sphere,
+    Capsule,
+}
+
+impl RoundedProp {
+    fn from_asset(id: AssetId) -> Option<Self> {
+        match id {
+            STUDIO_SPHERE_MESH_ID => Some(Self::Sphere),
+            STUDIO_CAPSULE_MESH_ID => Some(Self::Capsule),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn mesh(self, assets: &StudioAssets) -> &MeshRef {
+        match self {
+            Self::Sphere => &assets.sphere,
+            Self::Capsule => &assets.capsule,
+        }
+    }
+
+    pub(crate) fn insert_marker(
+        self,
+        world: &mut World,
+        entity: mythraan_ecs::Entity,
+    ) -> Result<(), WorldInsertError> {
+        match self {
+            Self::Sphere => world.insert(entity, StudioSphere).map(drop),
+            Self::Capsule => world.insert(entity, StudioCapsule).map(drop),
+        }
+    }
+
+    pub(crate) fn validate_settings(
+        self,
+        id: u64,
+        scale: Vec3,
+        role: Option<ScenePhysicsRole>,
+        has_mass: bool,
+    ) -> Result<(), StudioSceneError> {
+        let [scale_field, role_field, mass_field] = match self {
+            Self::Sphere => [
+                "unit sphere scale",
+                "a supported sphere role (Dynamic or Off)",
+                "automatic sphere mass",
+            ],
+            Self::Capsule => [
+                "unit capsule scale",
+                "a supported capsule role (Dynamic or Off)",
+                "automatic capsule mass",
+            ],
+        };
+        let component = if scale != Vec3::ONE {
+            scale_field
+        } else if role.is_some_and(|role| role != ScenePhysicsRole::Dynamic) {
+            role_field
+        } else if has_mass {
+            mass_field
+        } else {
+            return Ok(());
+        };
+        Err(StudioSceneError::MissingComponent { id, component })
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn validate_sphere_settings(
     id: u64,
     scale: Vec3,
     role: Option<ScenePhysicsRole>,
     has_mass: bool,
 ) -> Result<(), StudioSceneError> {
-    let required = if scale != Vec3::ONE {
-        "unit sphere scale"
-    } else if role.is_some_and(|role| role != ScenePhysicsRole::Dynamic) {
-        "a supported sphere role (Dynamic or Off)"
-    } else if has_mass {
-        "automatic sphere mass"
-    } else {
-        return Ok(());
-    };
-    Err(StudioSceneError::MissingComponent {
-        id,
-        component: required,
-    })
+    RoundedProp::Sphere.validate_settings(id, scale, role, has_mass)
 }
 
 #[cfg(test)]

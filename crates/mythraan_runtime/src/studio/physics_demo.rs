@@ -33,7 +33,7 @@ pub(super) fn setup(demo: PhysicsDemo) -> Result<(World, SceneResources, Camera)
             "Capsule",
             0.556,
             ramp.rotation * Quat::from_rotation_x(1.4),
-            resources.insert_mesh(crate::studio_sphere_mesh::capsule_mesh()),
+            assets.capsule.clone(),
         ),
     };
     let start = Transform {

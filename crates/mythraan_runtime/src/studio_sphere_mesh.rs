@@ -1,7 +1,6 @@
 use mythraan_math::{aabb::Aabb, glam::Vec3};
 use mythraan_render::scene::Mesh;
 
-#[cfg(any(target_os = "macos", test))]
 use crate::StudioCapsule;
 use crate::StudioSphere;
 
@@ -9,7 +8,6 @@ pub(crate) fn ball_mesh() -> Mesh {
     rounded_mesh(StudioSphere::RADIUS, 0.0)
 }
 
-#[cfg(any(target_os = "macos", test))]
 pub(crate) fn capsule_mesh() -> Mesh {
     rounded_mesh(StudioCapsule::RADIUS, StudioCapsule::HALF_SEGMENT)
 }

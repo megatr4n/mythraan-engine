@@ -15,8 +15,8 @@ pub use studio_edit::{
     DeleteStudioProp, StudioPropSnapshot, studio_imported_bounds, studio_outliner,
 };
 pub use studio_scene::{
-    STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, STUDIO_SPHERE_MESH_ID, StudioSceneError,
-    StudioSceneRequest, StudioSceneResponse, studio_world_from_document,
+    STUDIO_CAPSULE_MESH_ID, STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, STUDIO_SPHERE_MESH_ID,
+    StudioSceneError, StudioSceneRequest, StudioSceneResponse, studio_world_from_document,
 };
 pub use studio_simulation::{
     StudioCapsule, StudioCollider, StudioColliderRole, StudioSimulationUnavailable, StudioSphere,
