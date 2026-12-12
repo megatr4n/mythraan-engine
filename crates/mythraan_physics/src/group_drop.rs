@@ -2,12 +2,15 @@ use mythraan_math::{
     glam::{DMat3, DVec3, Quat, Vec3},
     transform::Transform,
 };
-use rapier3d::prelude::{ColliderMassProps, Cuboid};
+use rapier3d::{
+    parry::query,
+    prelude::{ColliderMassProps, Cuboid, Pose},
+};
 use thiserror::Error;
 
 use crate::{
-    BoxStartError, DropSimulation, FallError, FallingBox, Friction, PreviewBody, PreviewMass,
-    PreviewShape, Restitution, box_drop::validate_geometry,
+    BoxStartError, DropSimulation, FallError, FallingBox, Friction, PreviewBody, PreviewGeometry,
+    PreviewGeometryBody, PreviewMass, Restitution, box_drop::validate_geometry,
 };
 
 #[cfg(test)]
@@ -25,6 +28,10 @@ mod mass_tests;
 #[cfg(test)]
 #[path = "sphere_tests.rs"]
 mod sphere_tests;
+
+#[cfg(test)]
+#[path = "capsule_tests.rs"]
+mod capsule_tests;
 
 /// Why a group of boxes could not begin simulation.
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
@@ -148,7 +155,7 @@ impl FallingBoxes {
                 pose,
                 BoxMotion::Dynamic,
                 PreviewBodySettings::default(),
-                PreviewShape::Cuboid,
+                PreviewGeometry::Cuboid,
             )
         });
         validate_group(inputs.clone())?;
@@ -271,6 +278,23 @@ impl FallingBoxes {
         bodies: &[PreviewBody],
         lift_index: Option<usize>,
     ) -> Result<Self, BoxPreviewError> {
+        Self::preview_shapes(
+            bodies
+                .iter()
+                .map(|&(pose, motion, settings, shape)| (pose, motion, settings, shape.into())),
+            lift_index,
+        )
+    }
+
+    /// Starts a preview with explicit geometry, including capsules, in input order.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid geometry, initial penetration, an invalid lift, or a group with no Dynamic body.
+    pub fn with_geometry(
+        bodies: &[PreviewGeometryBody],
+        lift_index: Option<usize>,
+    ) -> Result<Self, BoxPreviewError> {
         Self::preview_shapes(bodies.iter().copied(), lift_index)
     }
 
@@ -279,13 +303,14 @@ impl FallingBoxes {
         lift_index: Option<usize>,
     ) -> Result<Self, BoxPreviewError> {
         Self::preview_shapes(
-            bodies.map(|(pose, motion, settings)| (pose, motion, settings, PreviewShape::Cuboid)),
+            bodies
+                .map(|(pose, motion, settings)| (pose, motion, settings, PreviewGeometry::Cuboid)),
             lift_index,
         )
     }
 
     fn preview_shapes(
-        bodies: impl Iterator<Item = PreviewBody> + Clone,
+        bodies: impl Iterator<Item = PreviewGeometryBody> + Clone,
         lift_index: Option<usize>,
     ) -> Result<Self, BoxPreviewError> {
         if !bodies
@@ -300,7 +325,7 @@ impl FallingBoxes {
                 index,
                 source: BoxStartError::InvalidPose,
             };
-            let Some((transform, BoxMotion::Static, _, PreviewShape::Cuboid)) =
+            let Some((transform, BoxMotion::Static, _, PreviewGeometry::Cuboid)) =
                 bodies.clone().nth(index)
             else {
                 return Err(invalid.into());
@@ -331,7 +356,7 @@ impl FallingBoxes {
     }
 }
 
-fn validate_group(inputs: impl Iterator<Item = PreviewBody>) -> Result<(), BoxGroupError> {
+fn validate_group(inputs: impl Iterator<Item = PreviewGeometryBody>) -> Result<(), BoxGroupError> {
     let bodies: Vec<_> = inputs
         .enumerate()
         .map(|(index, (transform, motion, settings, shape))| {
@@ -340,7 +365,7 @@ fn validate_group(inputs: impl Iterator<Item = PreviewBody>) -> Result<(), BoxGr
                 .map_err(|source| BoxGroupError::InvalidBox { index, source })?;
             if motion == BoxMotion::Dynamic
                 && let Some(mass) = settings.mass
-                && (shape != PreviewShape::Cuboid
+                && (shape != PreviewGeometry::Cuboid
                     || !valid_explicit_mass(transform.scale * 0.5, mass))
             {
                 return Err(BoxGroupError::InvalidBox {
@@ -349,27 +374,100 @@ fn validate_group(inputs: impl Iterator<Item = PreviewBody>) -> Result<(), BoxGr
                 });
             }
             let bounds = match shape {
-                PreviewShape::Cuboid => Bounds::Cuboid(OrientedBox::new(transform)),
-                PreviewShape::Sphere(radius) => {
-                    Bounds::Sphere(transform.translation.as_dvec3(), f64::from(radius))
-                }
+                PreviewGeometry::Cuboid => Some(Bounds::Cuboid(OrientedBox::new(transform))),
+                PreviewGeometry::Sphere(radius) => Some(Bounds::Sphere(
+                    transform.translation.as_dvec3(),
+                    f64::from(radius),
+                )),
+                PreviewGeometry::Capsule { .. } => None,
             };
-            Ok((bounds, motion))
+            Ok((bounds, motion, transform, shape))
         })
         .collect::<Result<_, _>>()?;
     if bodies.is_empty() {
         return Err(BoxGroupError::Empty);
     }
-    for (second, (right, right_motion)) in bodies.iter().enumerate() {
-        for (first, (left, left_motion)) in bodies.iter().take(second).enumerate() {
-            if (*left_motion == BoxMotion::Dynamic || *right_motion == BoxMotion::Dynamic)
-                && left.penetrates(right)
-            {
+    for (second, (right, right_motion, right_pose, right_shape)) in bodies.iter().enumerate() {
+        for (first, (left, left_motion, left_pose, left_shape)) in
+            bodies.iter().take(second).enumerate()
+        {
+            if *left_motion != BoxMotion::Dynamic && *right_motion != BoxMotion::Dynamic {
+                continue;
+            }
+            let overlap = match (left, right) {
+                (Some(left), Some(right)) => left.penetrates(right),
+                _ => capsule_penetrates((*left_pose, *left_shape), (*right_pose, *right_shape)),
+            };
+            if overlap {
                 return Err(BoxGroupError::Overlap { first, second });
             }
         }
     }
     Ok(())
+}
+
+fn capsule_penetrates(
+    (left, left_shape): (Transform, PreviewGeometry),
+    (right, right_shape): (Transform, PreviewGeometry),
+) -> bool {
+    if left_shape == PreviewGeometry::Cuboid {
+        return capsule_crosses_box(right, right_shape, left);
+    }
+    if right_shape == PreviewGeometry::Cuboid {
+        return capsule_crosses_box(left, left_shape, right);
+    }
+    let radius = |shape| match shape {
+        PreviewGeometry::Capsule { radius, .. } => radius,
+        _ => f32::INFINITY,
+    };
+    let slack = 16.0 * f32::EPSILON * radius(left_shape).min(radius(right_shape));
+    let left_shape = left_shape.backend_shape(left.scale);
+    let right_shape = right_shape.backend_shape(right.scale);
+    query::contact(
+        &Pose::from_parts(left.translation, left.rotation),
+        left_shape.as_ref(),
+        &Pose::from_parts(right.translation, right.rotation),
+        right_shape.as_ref(),
+        0.0,
+    )
+    .map_or(true, |contact| {
+        contact.is_some_and(|contact| contact.dist < -slack)
+    })
+}
+
+fn capsule_crosses_box(capsule: Transform, geometry: PreviewGeometry, cuboid: Transform) -> bool {
+    let PreviewGeometry::Capsule {
+        half_segment,
+        radius,
+    } = geometry
+    else {
+        return true;
+    };
+    let inverse = cuboid.rotation.as_dquat().normalize().conjugate();
+    let center = inverse * (capsule.translation.as_dvec3() - cuboid.translation.as_dvec3());
+    let half = cuboid.scale.as_dvec3() * 0.5;
+    // Keep the capsule's entire neighborhood while bounding the support-map coordinates.
+    let limit = DVec3::splat(f64::from(half_segment) + 2.0 * f64::from(radius));
+    let min = (-half - center).max(-limit);
+    let max = (half - center).min(limit);
+    if !max.cmpgt(min).all() {
+        return false;
+    }
+    let cropped = Cuboid::new(((max - min) * 0.5).as_vec3());
+    let shape = geometry.backend_shape(Vec3::ONE);
+    query::contact(
+        &Pose::from_translation(((max + min) * 0.5).as_vec3()),
+        &cropped,
+        &Pose::from_parts(
+            Vec3::ZERO,
+            (inverse * capsule.rotation.as_dquat()).as_quat(),
+        ),
+        shape.as_ref(),
+        0.0,
+    )
+    .map_or(true, |contact| {
+        contact.is_some_and(|contact| contact.dist < -16.0 * f32::EPSILON * radius)
+    })
 }
 
 fn valid_explicit_mass(half: Vec3, mass: PreviewMass) -> bool {

@@ -35,6 +35,9 @@ pub use mass::PreviewMass;
 pub use preview_shape::{PreviewBody, PreviewGeometry, PreviewShape};
 pub use restitution::Restitution;
 
+/// A pose, motion, contact settings, and geometry for the fixed preview.
+pub type PreviewGeometryBody = (Transform, BoxMotion, PreviewBodySettings, PreviewGeometry);
+
 #[cfg(test)]
 mod tests;
 
@@ -96,6 +99,22 @@ impl FallingCube {
     }
 }
 
+impl PreviewGeometry {
+    fn backend_shape(self, scale: Vec3) -> SharedShape {
+        match self {
+            Self::Cuboid => {
+                let half = scale * 0.5;
+                SharedShape::cuboid(half.x, half.y, half.z)
+            }
+            Self::Sphere(radius) => SharedShape::ball(radius),
+            Self::Capsule {
+                half_segment,
+                radius,
+            } => SharedShape::capsule_y(half_segment, radius),
+        }
+    }
+}
+
 struct DropSimulation {
     world: PhysicsWorld,
     bodies: Vec<Option<DropBody>>,
@@ -130,14 +149,14 @@ impl DropSimulation {
                 transform,
                 BoxMotion::Dynamic,
                 PreviewBodySettings::default(),
-                PreviewShape::Cuboid,
+                PreviewGeometry::Cuboid,
             )],
             None,
         )
     }
 
     fn with_platform(
-        inputs: impl IntoIterator<Item = PreviewBody>,
+        inputs: impl IntoIterator<Item = PreviewGeometryBody>,
         lift_index: Option<usize>,
     ) -> Self {
         let mut world = PhysicsWorld {
@@ -164,13 +183,7 @@ impl DropSimulation {
                 } else {
                     PreviewBodySettings::default()
                 };
-                let builder = match shape {
-                    PreviewShape::Cuboid => {
-                        let half = transform.scale * 0.5;
-                        ColliderBuilder::cuboid(half.x, half.y, half.z)
-                    }
-                    PreviewShape::Sphere(radius) => ColliderBuilder::ball(radius),
-                };
+                let builder = ColliderBuilder::new(shape.backend_shape(transform.scale));
                 let mut collider = builder
                     .friction(settings.surface.friction.get())
                     .restitution(settings.surface.restitution.get())
