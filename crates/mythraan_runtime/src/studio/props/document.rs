@@ -159,11 +159,12 @@ impl StudioProps {
         let mut masses = Vec::new();
         for (entity, StudioId { local: id, .. }) in ordered {
             let sphere = world.get::<crate::StudioSphere>(entity).is_some();
-            if sphere
-                && world
-                    .resources()
-                    .get::<super::super::sphere_demo::SphereDemo>()
-                    .is_some()
+            if world.get::<crate::StudioCapsule>(entity).is_some()
+                || (sphere
+                    && world
+                        .resources()
+                        .get::<super::super::physics_demo::PhysicsDemo>()
+                        .is_some())
             {
                 return Err(StudioSceneError::MissingComponent {
                     id,

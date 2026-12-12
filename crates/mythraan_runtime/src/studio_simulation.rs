@@ -1,6 +1,6 @@
 use mythraan_ecs::{Entity, World};
 use mythraan_math::{aabb::Aabb, transform::Transform};
-use mythraan_physics::{BoxMotion, BoxStartError, PreviewCuboid, PreviewShape};
+use mythraan_physics::{BoxMotion, BoxStartError, PreviewCuboid, PreviewGeometry};
 use mythraan_render::scene::{MaterialRef, MeshRef};
 use thiserror::Error;
 
@@ -17,11 +17,26 @@ impl StudioSphere {
     pub const RADIUS: f32 = 0.5;
 }
 
-pub(crate) fn preview_shape(world: &World, entity: Entity) -> PreviewShape {
-    if world.get::<StudioSphere>(entity).is_some() {
-        PreviewShape::Sphere(StudioSphere::RADIUS)
+/// Marks the capsule in the opt-in Studio capsule fixture.
+pub struct StudioCapsule;
+
+impl StudioCapsule {
+    /// Capsule radius in metres.
+    pub const RADIUS: f32 = 0.30;
+    /// Distance from the capsule center to either cap center in metres.
+    pub const HALF_SEGMENT: f32 = 0.45;
+}
+
+pub(crate) fn preview_shape(world: &World, entity: Entity) -> PreviewGeometry {
+    if world.get::<StudioCapsule>(entity).is_some() {
+        PreviewGeometry::Capsule {
+            half_segment: StudioCapsule::HALF_SEGMENT,
+            radius: StudioCapsule::RADIUS,
+        }
+    } else if world.get::<StudioSphere>(entity).is_some() {
+        PreviewGeometry::Sphere(StudioSphere::RADIUS)
     } else {
-        PreviewShape::Cuboid
+        PreviewGeometry::Cuboid
     }
 }
 
@@ -60,7 +75,7 @@ impl StudioCollider {
     /// Describes an eligible prop at its authored pose before a simulation starts.
     #[must_use]
     pub fn authored(world: &World, entity: Entity, role: StudioColliderRole) -> Option<Self> {
-        if preview_shape(world, entity) != PreviewShape::Cuboid {
+        if preview_shape(world, entity) != PreviewGeometry::Cuboid {
             return None;
         }
         let transform = shape_pose(world, entity, role).ok()?;

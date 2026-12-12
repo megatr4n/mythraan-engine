@@ -484,7 +484,17 @@ pub fn run_studio_sphere_demo(
     overlay: impl StudioOverlay + 'static,
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
-    return crate::studio::launch_sphere_demo(Box::new(overlay));
+    return crate::studio::launch_physics_demo(Box::new(overlay), false);
+    #[cfg(not(target_os = "macos"))]
+    run_studio(overlay)
+}
+
+/// Opens the opt-in capsule physics fixture in native Studio.
+pub fn run_studio_capsule_demo(
+    overlay: impl StudioOverlay + 'static,
+) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    return crate::studio::launch_physics_demo(Box::new(overlay), true);
     #[cfg(not(target_os = "macos"))]
     run_studio(overlay)
 }

@@ -1,22 +1,41 @@
 use mythraan_math::{aabb::Aabb, glam::Vec3};
 use mythraan_render::scene::Mesh;
 
+#[cfg(any(target_os = "macos", test))]
+use crate::StudioCapsule;
 use crate::StudioSphere;
 
 pub(crate) fn ball_mesh() -> Mesh {
+    rounded_mesh(StudioSphere::RADIUS, 0.0)
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn capsule_mesh() -> Mesh {
+    rounded_mesh(StudioCapsule::RADIUS, StudioCapsule::HALF_SEGMENT)
+}
+
+fn rounded_mesh(radius: f32, half_segment: f32) -> Mesh {
     const LATITUDES: u16 = 16;
     const LONGITUDES: u16 = 32;
-    let radius = StudioSphere::RADIUS;
+    let capsule = half_segment > 0.0;
+    let last_row = LATITUDES + u16::from(capsule);
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
-    for latitude in 0..=LATITUDES {
-        let v = f32::from(latitude) / f32::from(LATITUDES);
-        let (ring, y) = (v * std::f32::consts::PI).sin_cos();
+    for row in 0..=last_row {
+        let top = row <= LATITUDES / 2;
+        let latitude = row - u16::from(capsule && !top);
+        let angle = f32::from(latitude) / f32::from(LATITUDES) * std::f32::consts::PI;
+        let (ring, y) = angle.sin_cos();
+        let v = f32::from(row) / f32::from(last_row);
         for longitude in 0..=LONGITUDES {
             let u = f32::from(longitude) / f32::from(LONGITUDES);
             let (z, x) = (u * std::f32::consts::TAU).sin_cos();
             let normal = Vec3::new(ring * x, y, ring * z);
-            for value in (radius * normal)
+            let mut position = radius * normal;
+            if capsule {
+                position.y += if top { half_segment } else { -half_segment };
+            }
+            for value in position
                 .to_array()
                 .into_iter()
                 .chain(normal.to_array())
@@ -24,14 +43,14 @@ pub(crate) fn ball_mesh() -> Mesh {
             {
                 vertices.extend(value.to_le_bytes());
             }
-            if latitude == LATITUDES || longitude == LONGITUDES {
+            if row == last_row || longitude == LONGITUDES {
                 continue;
             }
-            let a = latitude * (LONGITUDES + 1) + longitude;
+            let a = row * (LONGITUDES + 1) + longitude;
             let b = a + LONGITUDES + 1;
             for triangle in [
-                (latitude > 0).then_some([a, a + 1, b]),
-                (latitude + 1 < LATITUDES).then_some([a + 1, b + 1, b]),
+                (row > 0).then_some([a, a + 1, b]),
+                (row + 1 < last_row).then_some([a + 1, b + 1, b]),
             ]
             .into_iter()
             .flatten()
@@ -44,8 +63,8 @@ pub(crate) fn ball_mesh() -> Mesh {
         vertices: vertices.into_boxed_slice(),
         indices: indices.into_boxed_slice(),
         bounds: Aabb {
-            min: Vec3::splat(-radius),
-            max: Vec3::splat(radius),
+            min: -Vec3::new(radius, radius + half_segment, radius),
+            max: Vec3::new(radius, radius + half_segment, radius),
         },
     }
 }
@@ -53,6 +72,29 @@ pub(crate) fn ball_mesh() -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capsule_display_mesh_matches_caps_and_cylinder() {
+        let mesh = capsule_mesh();
+        let (r, h) = (StudioCapsule::RADIUS, StudioCapsule::HALF_SEGMENT);
+        assert_eq!(mesh.bounds.max, Vec3::new(r, h + r, r));
+        let positions: Vec<_> = mesh
+            .vertices
+            .as_chunks::<32>()
+            .0
+            .iter()
+            .map(|vertex| {
+                let floats = vertex.as_chunks::<4>().0;
+                Vec3::from_array(std::array::from_fn(|axis| f32::from_le_bytes(floats[axis])))
+            })
+            .collect();
+        for &p in &positions {
+            let nearest = Vec3::Y * p.y.clamp(-h, h);
+            assert!(((p - nearest).length() - r).abs() <= 1.0e-6);
+        }
+        assert!(positions.iter().any(|p| p.y == h));
+        assert!(positions.iter().any(|p| p.y == -h));
+    }
 
     #[test]
     fn sphere_display_mesh_uses_the_collider_radius_and_outward_triangles() {

@@ -19,7 +19,7 @@ pub use studio_scene::{
     StudioSceneRequest, StudioSceneResponse, studio_world_from_document,
 };
 pub use studio_simulation::{
-    StudioCollider, StudioColliderRole, StudioSimulationUnavailable, StudioSphere,
+    StudioCapsule, StudioCollider, StudioColliderRole, StudioSimulationUnavailable, StudioSphere,
     studio_can_simulate, validate_studio_body, validate_studio_collider,
     validate_studio_simulation,
 };
@@ -30,7 +30,8 @@ pub use studio_input::{
     StudioInput, StudioKey, StudioLiftRequest, StudioModifiers, StudioOptions, StudioOverlay,
     StudioPreviewAction, StudioPreviewControl, StudioProp, StudioSimulationAction,
     StudioSimulationRequest, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex, run_studio,
-    run_studio_layout_preview, run_studio_sphere_demo, run_studio_with_options,
+    run_studio_capsule_demo, run_studio_layout_preview, run_studio_sphere_demo,
+    run_studio_with_options,
 };
 
 #[cfg(target_os = "macos")]

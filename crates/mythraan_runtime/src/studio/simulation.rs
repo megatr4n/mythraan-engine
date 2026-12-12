@@ -5,7 +5,7 @@ use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
 use mythraan_physics::{
     BoxGroupError, BoxMotion, BoxPreviewError, FallError, FallingBoxes, Friction, PhysicsPlugin,
-    PreviewBodySettings, PreviewMass, PreviewShape, PreviewSurface, Restitution,
+    PreviewBodySettings, PreviewGeometry, PreviewMass, PreviewSurface, Restitution,
 };
 use mythraan_scene::{ScenePhysicsMass, ScenePhysicsSurface};
 use thiserror::Error;
@@ -17,6 +17,9 @@ use crate::{
     studio_simulation::{box_pose, preview_shape},
     validate_studio_collider,
 };
+
+#[cfg(test)]
+mod capsule_tests;
 
 #[cfg(test)]
 mod imported_tests;
@@ -71,7 +74,7 @@ struct AuthoredPose {
     transform: Transform,
     body_pose: Transform,
     motion: BoxMotion,
-    shape: PreviewShape,
+    shape: PreviewGeometry,
 }
 
 impl AuthoredPose {
@@ -257,7 +260,7 @@ impl Simulation {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, authored)| {
-                    if !authored.is_live(world) || authored.shape != PreviewShape::Cuboid {
+                    if !authored.is_live(world) || authored.shape != PreviewGeometry::Cuboid {
                         return None;
                     }
                     let role = match authored.motion {
@@ -344,7 +347,7 @@ impl Simulation {
                     PreviewBodySettings {
                         surface: authored_surface(world, pose.entity)
                             .unwrap_or_else(|| surface_for(pose.entity)),
-                        mass: if pose.shape == PreviewShape::Cuboid {
+                        mass: if pose.shape == PreviewGeometry::Cuboid {
                             world
                                 .get::<ScenePhysicsMass>(pose.entity)
                                 .and_then(|mass| PreviewMass::new(mass.kilograms()))
@@ -359,7 +362,7 @@ impl Simulation {
                 (pose.body_pose, pose.motion, settings, pose.shape)
             })
             .collect();
-        let bodies = FallingBoxes::with_shapes(&inputs, lift_index).map_err(|error| {
+        let bodies = FallingBoxes::with_geometry(&inputs, lift_index).map_err(|error| {
             let name = |index| {
                 authored
                     .get(index)

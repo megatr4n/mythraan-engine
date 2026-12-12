@@ -135,10 +135,10 @@ impl StudioProps {
     ) -> Result<(Entity, String), Box<dyn Error>> {
         if world
             .resources()
-            .get::<super::sphere_demo::SphereDemo>()
+            .get::<super::physics_demo::PhysicsDemo>()
             .is_some()
         {
-            return Err(io::Error::other("the sphere demo uses a fixed fixture").into());
+            return Err(io::Error::other("the physics demo uses a fixed fixture").into());
         }
         self.place(world, "Sphere", 3, Vec3::ONE, true)
     }

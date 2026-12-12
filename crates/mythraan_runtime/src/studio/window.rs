@@ -295,12 +295,15 @@ async fn prepare_scene(
     }
     match mode {
         Mode::Studio(daylight) => scene.set_editor_daylight(daylight.direction())?,
-        Mode::Editor | Mode::SphereDemo | Mode::LayoutPreview | Mode::ModelPreview(_) => {
+        Mode::Editor | Mode::PhysicsDemo(_) | Mode::LayoutPreview | Mode::ModelPreview(_) => {
             scene.set_editor_daylight(super::scene::Daylight::Side.direction())?;
         }
         Mode::Courtyard => {}
     }
-    if matches!(mode, Mode::Editor | Mode::SphereDemo | Mode::LayoutPreview) {
+    if matches!(
+        mode,
+        Mode::Editor | Mode::PhysicsDemo(_) | Mode::LayoutPreview
+    ) {
         renderer.enable_scene_layout_preview(&mut scene).await?;
     } else if msaa4 {
         renderer
@@ -355,10 +358,14 @@ impl Active {
                 .with_min_inner_size(LogicalSize::new(320.0, 250.0))
         } else if editor {
             attributes
-                .with_title(if matches!(mode, Mode::SphereDemo) {
-                    "Mythraan Editor — Sphere Demo"
-                } else {
-                    EDITOR_TITLE
+                .with_title(match mode {
+                    Mode::PhysicsDemo(super::physics_demo::PhysicsDemo::Sphere) => {
+                        "Mythraan Editor — Sphere Demo"
+                    }
+                    Mode::PhysicsDemo(super::physics_demo::PhysicsDemo::Capsule) => {
+                        "Mythraan Editor — Capsule Demo"
+                    }
+                    _ => EDITOR_TITLE,
                 })
                 .with_inner_size(PhysicalSize::new(1440, 900))
                 .with_min_inner_size(LogicalSize::new(480.0, 270.0))
@@ -368,7 +375,7 @@ impl Active {
                     Mode::Studio(_) => "Mythraan Viewport",
                     Mode::Courtyard => "Mythraan Walkthrough",
                     Mode::ModelPreview(_) => "Mythraan Model Preview",
-                    Mode::Editor | Mode::SphereDemo | Mode::LayoutPreview => "Mythraan Editor",
+                    Mode::Editor | Mode::PhysicsDemo(_) | Mode::LayoutPreview => "Mythraan Editor",
                 })
                 .with_inner_size(PhysicalSize::new(960, 540))
         };
@@ -376,7 +383,7 @@ impl Active {
         let size = window.inner_size();
         let (mut world, resources, camera) = mode.setup()?;
         let motion = matches!(mode, Mode::Courtyard).then(|| super::scene::motion(&mut world));
-        let studio = matches!(mode, Mode::Editor | Mode::SphereDemo);
+        let studio = matches!(mode, Mode::Editor | Mode::PhysicsDemo(_));
         let lighting = SceneLighting {
             hdr: options.hdr,
             ibl: studio && options.ibl,

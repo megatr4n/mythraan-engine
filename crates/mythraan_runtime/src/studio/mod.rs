@@ -1,9 +1,9 @@
 mod events;
 mod glb_preview;
+mod physics_demo;
 mod props;
 mod scene;
 mod simulation;
-mod sphere_demo;
 mod walk_collision;
 mod walk_controller;
 mod window;
@@ -98,9 +98,19 @@ pub(crate) fn launch_editor(
     window::run(mode, false, Some(overlay), options)
 }
 
-pub(crate) fn launch_sphere_demo(overlay: Box<dyn StudioOverlay>) -> Result<(), Box<dyn Error>> {
+use physics_demo::PhysicsDemo;
+
+pub(crate) fn launch_physics_demo(
+    overlay: Box<dyn StudioOverlay>,
+    capsule: bool,
+) -> Result<(), Box<dyn Error>> {
+    let demo = if capsule {
+        PhysicsDemo::Capsule
+    } else {
+        PhysicsDemo::Sphere
+    };
     window::run(
-        scene::Mode::SphereDemo,
+        scene::Mode::PhysicsDemo(demo),
         false,
         Some(overlay),
         StudioOptions::default(),
