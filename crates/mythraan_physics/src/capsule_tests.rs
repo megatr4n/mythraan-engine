@@ -61,3 +61,89 @@ fn capsule_queries_use_the_rotated_ramp_in_either_input_order() {
         }
     }
 }
+
+#[test]
+fn capsule_contacts_the_ramp_and_moves_the_cube_after_an_impulse() {
+    let ramp = ramp();
+    let start = Transform {
+        translation: ramp.translation + ramp.rotation * Vec3::new(-1.0, 0.556, 0.0),
+        rotation: ramp.rotation * Quat::from_rotation_x(1.4),
+        ..Transform::IDENTITY
+    };
+    let cube = Transform {
+        translation: Vec3::new(2.8, 0.375, 0.0),
+        scale: Vec3::splat(0.75),
+        ..Transform::IDENTITY
+    };
+    let inputs = [
+        body(ramp, BoxMotion::Static, PreviewGeometry::Cuboid),
+        body(start, BoxMotion::Dynamic, CAPSULE),
+        body(cube, BoxMotion::Dynamic, PreviewGeometry::Cuboid),
+    ];
+    let mut run = FallingBoxes::with_geometry(&inputs, None).unwrap();
+    let mut replay = FallingBoxes::with_geometry(&inputs, None).unwrap();
+    let mut control = FallingBoxes::with_geometry(&[inputs[0], inputs[2]], None).unwrap();
+    let collider = |index: usize| {
+        run.0.world.bodies[run.0.bodies[index].as_ref().unwrap().handle].colliders()[0]
+    };
+    let capsule = collider(1);
+    let target = collider(2);
+    let ramp_handle = run
+        .0
+        .world
+        .colliders
+        .iter()
+        .find(|(_, collider)| collider.translation() == ramp.translation)
+        .unwrap()
+        .0;
+    let collider = &run.0.world.colliders[capsule];
+    let shape = collider.shape().as_capsule().unwrap();
+    assert_eq!(shape.radius, 0.3);
+    assert!((shape.segment.length() - 0.9).abs() < f32::EPSILON);
+    let expected_mass = std::f32::consts::PI * 0.3_f32.powi(2) * 0.9
+        + 4.0 * std::f32::consts::PI / 3.0 * 0.3_f32.powi(3);
+    assert!((collider.mass() - expected_mass).abs() < 1.0e-6);
+    let mut ramp_hit = None;
+    let mut cube_hit = None;
+    for tick in 1..=200 {
+        run.step();
+        replay.step();
+        control.step();
+        let contact = |other| {
+            run.0
+                .world
+                .contact_pair(capsule, other)
+                .is_some_and(|pair| pair.total_impulse_magnitude() > 0.0)
+        };
+        if contact(ramp_handle) {
+            ramp_hit.get_or_insert(tick);
+        }
+        let ball_pose = run.pose(1, 1.0).unwrap();
+        let cube_pose = run.pose(2, 1.0).unwrap();
+        assert_eq!(ball_pose, replay.pose(1, 1.0).unwrap());
+        assert_eq!(cube_pose, replay.pose(2, 1.0).unwrap());
+        if contact(target) && cube_hit.is_none() {
+            let earlier = ramp_hit.expect("ramp contact");
+            assert!(earlier < tick);
+            assert!(
+                ball_pose.translation.x > start.translation.x
+                    && ball_pose.rotation != start.rotation
+            );
+            cube_hit = Some(tick);
+        } else if cube_hit.is_none() {
+            assert!((cube_pose.translation.x - cube.translation.x).abs() <= 0.001);
+        }
+        if cube_hit.is_some_and(|hit| tick == hit + 25) {
+            let displaced = cube_pose.translation.x - cube.translation.x;
+            assert!(displaced >= 0.1, "target displacement {displaced} m");
+            assert!(
+                (control.pose(1, 1.0).unwrap().translation.x - cube.translation.x).abs() <= 0.001
+            );
+            return;
+        }
+    }
+    panic!(
+        "ramp {ramp_hit:?}, cube {cube_hit:?}, final capsule {:?}",
+        run.pose(1, 1.0)
+    );
+}
