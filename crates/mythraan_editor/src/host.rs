@@ -161,13 +161,21 @@ impl StudioOverlay for Host {
                 shapes.extend(collider_overlay::sphere_shapes(view, *pose, scale));
             }
         }
-        for (_, (_, pose, role)) in world.query::<(
-            &StudioCapsule,
-            &Transform,
-            &mythraan_scene::ScenePhysicsRole,
-        )>() {
-            if *role == mythraan_scene::ScenePhysicsRole::Dynamic {
-                shapes.extend(collider_overlay::capsule_shapes(view, *pose, scale));
+        let automatic = world
+            .query::<&mythraan_scene::ScenePhysicsRole>()
+            .next()
+            .is_none();
+        for (entity, (_, pose)) in world.query::<(&StudioCapsule, &Transform)>() {
+            let enabled = if automatic {
+                self.panels.selected() == Some(entity)
+            } else {
+                world.get::<mythraan_scene::ScenePhysicsRole>(entity)
+                    == Some(&mythraan_scene::ScenePhysicsRole::Dynamic)
+            };
+            if enabled && let Some(dimensions) = StudioCapsuleSize::for_entity(world, entity) {
+                shapes.extend(collider_overlay::capsule_shapes(
+                    view, *pose, dimensions, scale,
+                ));
             }
         }
         // Paint behind ordinary UI, including menus that overlap the viewport.

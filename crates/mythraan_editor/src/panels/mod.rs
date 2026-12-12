@@ -119,6 +119,10 @@ impl EditorPanels {
         })
     }
 
+    pub(crate) const fn selected(&self) -> Option<Entity> {
+        self.selected
+    }
+
     pub(crate) fn select(&mut self, entity: Entity) {
         self.selected = Some(entity);
     }

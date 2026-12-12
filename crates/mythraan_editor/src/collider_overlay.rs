@@ -5,7 +5,7 @@ use mythraan_math::{
     transform::Transform,
 };
 use mythraan_runtime::{
-    StudioCapsule, StudioCollider, StudioColliderRole, StudioSphere, StudioView,
+    StudioCapsuleSize, StudioCollider, StudioColliderRole, StudioSphere, StudioView,
 };
 
 use crate::picking::{clip, outline};
@@ -80,6 +80,7 @@ pub(super) fn sphere_shapes(
 pub(super) fn capsule_shapes(
     view: StudioView,
     pose: Transform,
+    dimensions: StudioCapsuleSize,
     scale: f32,
 ) -> impl Iterator<Item = ClippedShape> {
     const STEPS: u16 = 16;
@@ -97,11 +98,11 @@ pub(super) fn capsule_shapes(
             let theta = f32::from(step) * std::f32::consts::PI / f32::from(STEPS);
             let (y, x) = theta.sin_cos();
             let center = if bottom {
-                -StudioCapsule::HALF_SEGMENT
+                -dimensions.half_segment()
             } else {
-                StudioCapsule::HALF_SEGMENT
+                dimensions.half_segment()
             };
-            let local = Vec3::Y * center + StudioCapsule::RADIUS * (side * x + Vec3::Y * y);
+            let local = Vec3::Y * center + dimensions.radius() * (side * x + Vec3::Y * y);
             project * local.extend(1.0)
         };
         (0..VERTICES).filter_map(move |index| {
@@ -145,17 +146,20 @@ mod tests {
             rotation: Quat::from_rotation_z(0.9),
             ..Transform::IDENTITY
         };
-        let lines: Vec<_> = capsule_shapes(view, pose, 2.0).collect();
+        for (radius, height) in [(0.25, 1.2), (0.45, 1.6)] {
+            let dimensions = StudioCapsuleSize::new(radius, height).unwrap();
+            assert_capsule_outline(view, pose, dimensions);
+        }
+    }
+
+    fn assert_capsule_outline(view: StudioView, pose: Transform, dimensions: StudioCapsuleSize) {
+        let lines: Vec<_> = capsule_shapes(view, pose, dimensions, 2.0).collect();
         assert_eq!(lines.len(), 68);
         let egui::Shape::LineSegment { points, .. } = lines[16].shape else {
             panic!("expected the capsule side");
         };
         for (point, sign) in points.into_iter().zip([1.0, -1.0]) {
-            let corner = Vec3::new(
-                -StudioCapsule::RADIUS,
-                sign * StudioCapsule::HALF_SEGMENT,
-                0.0,
-            );
+            let corner = Vec3::new(-dimensions.radius(), sign * dimensions.half_segment(), 0.0);
             let world = pose.translation + pose.rotation * corner;
             let projected = view.projection * view.camera.view() * world.extend(1.0);
             let pixel = Vec2::new(90.0, 30.0)
@@ -175,6 +179,7 @@ mod tests {
                     translation: Vec3::Z * 2.0,
                     ..pose
                 },
+                dimensions,
                 2.0
             )
             .count(),

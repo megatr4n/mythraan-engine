@@ -5,7 +5,7 @@ use mythraan_math::{
     ray::Ray,
     transform::{GlobalTransform, Transform},
 };
-use mythraan_runtime::{StudioCapsule, StudioSphere, StudioView, studio_imported_bounds};
+use mythraan_runtime::{StudioCapsuleSize, StudioSphere, StudioView, studio_imported_bounds};
 
 const CUBE: Aabb = Aabb {
     min: Vec3::splat(-0.5),
@@ -13,9 +13,8 @@ const CUBE: Aabb = Aabb {
 };
 
 pub(super) fn bounds(world: &World, entity: Entity) -> Aabb {
-    if world.get::<StudioCapsule>(entity).is_some() {
-        let radius = StudioCapsule::RADIUS;
-        let extent = Vec3::new(radius, radius + StudioCapsule::HALF_SEGMENT, radius);
+    if let Some(size) = StudioCapsuleSize::for_entity(world, entity) {
+        let extent = size.half_extents();
         return Aabb {
             min: -extent,
             max: extent,
@@ -257,6 +256,18 @@ mod tests {
         assert_eq!(
             pick(view, pixel(Vec3::new(0.43, 1.0, -3.7)), &world, &objects),
             None
+        );
+        let narrow = mythraan_runtime::StudioCapsuleSize::new(0.25, 1.20).unwrap();
+        world.insert(capsule, narrow).unwrap();
+        assert_eq!(
+            pick(view, pixel(Vec3::new(0.0, 1.65, -3.7)), &world, &objects),
+            None
+        );
+        let wide = mythraan_runtime::StudioCapsuleSize::new(0.45, 1.60).unwrap();
+        world.insert(capsule, wide).unwrap();
+        assert_eq!(
+            pick(view, pixel(Vec3::new(0.43, 1.0, -3.7)), &world, &objects),
+            Some(capsule)
         );
     }
 
