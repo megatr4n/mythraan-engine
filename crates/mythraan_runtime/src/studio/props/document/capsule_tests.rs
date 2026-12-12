@@ -110,3 +110,95 @@ fn capsule_snapshot_round_trips_v4_and_rejects_an_invalid_replacement() {
     assert!(off.physics_roles().get(&3).is_none());
     assert_eq!(off.objects()[2].mesh, STUDIO_CAPSULE_MESH_ID);
 }
+
+#[test]
+fn capsule_saved_v4_replays_the_impact_and_exactly_restores_on_stop() {
+    use crate::studio::simulation::Simulation;
+    use crate::{StudioPreviewControl, studio_world_from_document};
+    use mythraan_physics::BoxMotion;
+    use std::time::Duration;
+
+    let authored = capsule_document().to_ron().unwrap();
+    let reopened = SceneDocument::from_ron(authored.as_bytes()).unwrap();
+    let (mut world, _) = studio_world_from_document(&reopened).unwrap();
+    let rows = studio_outliner(&world);
+    let [ramp, cube, capsule] = [0, 1, 2].map(|index| rows[index].0);
+    let roles = [
+        (ramp, BoxMotion::Static),
+        (cube, BoxMotion::Dynamic),
+        (capsule, BoxMotion::Dynamic),
+    ];
+    let poses = |world: &World| {
+        [ramp, cube, capsule].map(|entity| *world.get::<Transform>(entity).unwrap())
+    };
+    let initial = poses(&world);
+    let control = SceneDocument::from_ron(include_bytes!("ramp-v4.scene.ron")).unwrap();
+    let (mut control_world, _) = studio_world_from_document(&control).unwrap();
+    let control_rows = studio_outliner(&control_world);
+    let mut control_preview = Simulation::default();
+    control_preview
+        .start(
+            &control_world,
+            [
+                (control_rows[0].0, BoxMotion::Static),
+                (control_rows[1].0, BoxMotion::Dynamic),
+            ],
+            false,
+        )
+        .unwrap();
+    control_preview
+        .control(
+            &mut control_world,
+            StudioPreviewControl::Pause,
+            Duration::ZERO,
+        )
+        .unwrap();
+
+    let mut preview = Simulation::default();
+    let mut replay = Vec::new();
+    for end in [25, 150, 150] {
+        preview.start(&world, roles, false).unwrap();
+        preview
+            .control(&mut world, StudioPreviewControl::Pause, Duration::ZERO)
+            .unwrap();
+        for step in 0..end {
+            preview
+                .control(&mut world, StudioPreviewControl::Step, Duration::ZERO)
+                .unwrap();
+            let current = poses(&world);
+            if let Some(expected) = replay.get(step) {
+                assert_eq!(current, *expected);
+            } else {
+                replay.push(current);
+                control_preview
+                    .control(
+                        &mut control_world,
+                        StudioPreviewControl::Step,
+                        Duration::ZERO,
+                    )
+                    .unwrap();
+            }
+        }
+        let [ramp_pose, target, capsule_pose] = poses(&world);
+        if end == 25 {
+            let in_ramp =
+                ramp_pose.rotation.inverse() * (capsule_pose.translation - ramp_pose.translation);
+            let axis = ramp_pose.rotation.inverse() * capsule_pose.rotation * Vec3::Y;
+            let surface = 0.5 * ramp_pose.scale.y
+                + StudioCapsule::RADIUS
+                + StudioCapsule::HALF_SEGMENT * axis.y.abs();
+            assert!((in_ramp.y - surface).abs() < 0.035);
+            assert!(capsule_pose.translation.x > initial[2].translation.x + 0.02);
+            assert!((target.translation.x - initial[1].translation.x).abs() <= 0.001);
+        } else {
+            assert!(target.translation.x - initial[1].translation.x >= 0.10);
+            let control_target = control_world.get::<Transform>(control_rows[1].0).unwrap();
+            assert!((control_target.translation.x - initial[1].translation.x).abs() <= 0.001);
+        }
+        preview.stop(&mut world);
+        assert_eq!(poses(&world), initial);
+        assert!(!preview.active());
+    }
+    let props = StudioProps::new(&mut world).unwrap();
+    assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), authored);
+}
