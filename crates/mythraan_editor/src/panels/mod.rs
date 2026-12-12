@@ -9,10 +9,10 @@ use mythraan_math::{
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
 use mythraan_runtime::{
-    PixelRect, StudioBodyMotion, StudioCapsule, StudioCollider, StudioColliderRole, StudioEvent,
-    StudioKey, StudioLiftRequest, StudioPreviewAction, StudioPreviewControl, StudioProp,
-    StudioSimulationUnavailable, StudioSphere, StudioView, studio_imported_bounds, studio_outliner,
-    validate_studio_collider, validate_studio_simulation,
+    PixelRect, StudioBodyMotion, StudioCapsule, StudioCapsuleSize, StudioCollider,
+    StudioColliderRole, StudioEvent, StudioKey, StudioLiftRequest, StudioPreviewAction,
+    StudioPreviewControl, StudioProp, StudioSimulationUnavailable, StudioSphere, StudioView,
+    studio_imported_bounds, studio_outliner, validate_studio_collider, validate_studio_simulation,
 };
 use mythraan_scene::{ScenePhysicsMass, ScenePhysicsRole as SimulationRole, ScenePhysicsSurface};
 
@@ -72,6 +72,8 @@ pub(crate) struct EditorPanels {
     pub(crate) outliner_refresh: bool,
     pub(crate) add_sphere: bool,
     pub(crate) add_capsule: bool,
+    pub(crate) capsule_resize: Option<(Entity, StudioCapsuleSize)>,
+    pub(crate) capsule_size_error: Option<(Entity, String)>,
     pub(crate) files: SceneFiles,
     pub(crate) simulating: bool,
     pub(crate) paused: bool,
@@ -101,6 +103,8 @@ impl EditorPanels {
             outliner_refresh: false,
             add_sphere: false,
             add_capsule: false,
+            capsule_resize: None,
+            capsule_size_error: None,
             files: SceneFiles::default(),
             simulating: false,
             paused: false,
@@ -120,6 +124,8 @@ impl EditorPanels {
     }
 
     pub(crate) fn scene_replaced(&mut self) {
+        self.capsule_resize = None;
+        self.capsule_size_error = None;
         self.simulating = false;
         self.paused = false;
         self.preview_control = None;
@@ -141,6 +147,8 @@ impl EditorPanels {
     }
 
     pub(crate) fn reset_context(&mut self) {
+        self.capsule_resize = None;
+        self.capsule_size_error = None;
         self.context = themed_context();
         self.history = SceneHistory::default();
         self.history_action = None;
@@ -305,6 +313,7 @@ impl EditorPanels {
         let mut simulation_clicked = false;
         let mut role_edit = None;
         let mut surface_edit = None;
+        let mut capsule_edit = None;
         let mut mass_edit = None;
         let mut pending = None;
         if presented.is_none() {
@@ -560,6 +569,24 @@ impl EditorPanels {
                                             )
                                             .map(|surface| (entity, surface));
                                         }
+                                        if !self.files.demo_only
+                                            && let Some(size) =
+                                                StudioCapsuleSize::for_entity(world, entity)
+                                        {
+                                            let error = self
+                                                .capsule_size_error
+                                                .as_ref()
+                                                .filter(|(owner, _)| *owner == entity)
+                                                .map(|(_, message)| message.as_str());
+                                            capsule_edit = physics_preview::capsule_dimensions(
+                                                ui,
+                                                entity,
+                                                size,
+                                                editing && !file_modal && !replayed,
+                                                error,
+                                            )
+                                            .map(|result| (entity, result));
+                                        }
                                         if world.get::<StudioSphere>(entity).is_none()
                                             && world.get::<StudioCapsule>(entity).is_none()
                                         {
@@ -608,6 +635,15 @@ impl EditorPanels {
                 self.gizmo.paint(ui, viewport, view, world, self.selected);
             }
         });
+        if !cancel_inspector && let Some((entity, result)) = capsule_edit {
+            match result {
+                Ok(size) => {
+                    self.capsule_resize = Some((entity, size));
+                    self.capsule_size_error = None;
+                }
+                Err(message) => self.capsule_size_error = Some((entity, message.into())),
+            }
+        }
         if !cancel_inspector
             && let Some((entity, surface)) = surface_edit
             && let Some(edit) = SceneEdit::physics_surface(world, entity, surface)

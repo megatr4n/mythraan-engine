@@ -6,11 +6,12 @@ use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
 use mythraan_reflect::RegisterTypeError;
 use mythraan_runtime::{
-    DeleteStudioProp, PixelRect, StudioCapsule, StudioCollider, StudioCursor, StudioEvent,
-    StudioFrame, StudioInput, StudioKey, StudioLiftRequest, StudioModifiers, StudioOptions,
-    StudioOverlay, StudioPreviewAction, StudioPreviewControl, StudioSceneError, StudioSceneRequest,
-    StudioSceneResponse, StudioSphere, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex,
-    run_studio_capsule_demo, run_studio_sphere_demo, run_studio_with_options,
+    DeleteStudioProp, PixelRect, StudioCapsule, StudioCapsuleSize, StudioCollider, StudioCursor,
+    StudioEvent, StudioFrame, StudioInput, StudioKey, StudioLiftRequest, StudioModifiers,
+    StudioOptions, StudioOverlay, StudioPreviewAction, StudioPreviewControl, StudioSceneError,
+    StudioSceneRequest, StudioSceneResponse, StudioSphere, StudioView, UiFrame, UiMesh,
+    UiTextureUpdate, UiVertex, run_studio_capsule_demo, run_studio_sphere_demo,
+    run_studio_with_options,
 };
 
 use crate::{
@@ -199,6 +200,14 @@ impl StudioOverlay for Host {
 
     fn take_add_capsule(&mut self) -> bool {
         std::mem::take(&mut self.panels.add_capsule)
+    }
+
+    fn take_capsule_resize(&mut self) -> Option<(Entity, StudioCapsuleSize)> {
+        self.panels.capsule_resize.take()
+    }
+
+    fn capsule_resize_failed(&mut self, entity: Entity, message: &str) {
+        self.panels.capsule_size_error = Some((entity, message.into()));
     }
 
     fn close_requested(&mut self) -> bool {

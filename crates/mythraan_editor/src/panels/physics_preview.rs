@@ -1,5 +1,6 @@
 use egui::{DragValue, RichText};
 use mythraan_ecs::Entity;
+use mythraan_runtime::StudioCapsuleSize;
 use mythraan_scene::ScenePhysicsSurface;
 
 pub(super) fn show(
@@ -66,4 +67,37 @@ pub(super) fn preview_drag(value: &mut f32, decimals: usize) -> DragValue<'_> {
         .speed(0.01)
         .fixed_decimals(decimals)
         .update_while_editing(false)
+}
+
+pub(super) fn capsule_dimensions(
+    ui: &mut egui::Ui,
+    entity: Entity,
+    current: StudioCapsuleSize,
+    editing: bool,
+    error: Option<&str>,
+) -> Option<Result<StudioCapsuleSize, &'static str>> {
+    ui.label(RichText::new("Capsule · preview only").small().strong());
+    let mut radius = current.radius();
+    let mut height = current.height();
+    let changed =
+        [("Radius · m", &mut radius), ("Height · m", &mut height)].map(|(name, value)| {
+            ui.push_id((name, entity), |ui| {
+                ui.horizontal(|ui| {
+                    let label = ui.label(name);
+                    ui.add_enabled(editing, preview_drag(value, 2))
+                        .labelled_by(label.id)
+                        .changed()
+                })
+                .inner
+            })
+            .inner
+        });
+    if let Some(error) = error {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+    (editing && changed.contains(&true)).then(|| {
+        StudioCapsuleSize::new(radius, height).ok_or(
+            "Radius must be 0.05–2.00 m. Height must be 0.02 m more than twice the radius, up to 6.00 m.",
+        )
+    })
 }

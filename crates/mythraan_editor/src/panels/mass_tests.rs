@@ -220,3 +220,113 @@ fn mass_inspector_preserves_authored_coefficients_and_locks_during_preview() {
             .is_none()
     );
 }
+
+#[test]
+fn capsule_inspector_queues_valid_pairs_and_locks_during_preview() {
+    use mythraan_runtime::{STUDIO_CAPSULE_MESH_ID, StudioCapsuleSize};
+
+    let document = SceneDocument::new(
+        2,
+        vec![SceneObject {
+            id: 1,
+            name: "Capsule 1".into(),
+            transform: Transform {
+                translation: Vec3::Y,
+                ..Transform::IDENTITY
+            }
+            .into(),
+            mesh: STUDIO_CAPSULE_MESH_ID,
+            material: STUDIO_NEUTRAL_MATERIAL_ID,
+        }],
+    )
+    .unwrap();
+    let (mut world, _) = studio_world_from_document(&document).unwrap();
+    let rows = studio_outliner(&world);
+    let capsule = rows[0].0;
+    let pose = *world.get::<Transform>(capsule).unwrap();
+    let mut panels = EditorPanels::new().unwrap();
+    panels.select(capsule);
+    let draw = |panels: &mut EditorPanels, world: &mut World, events| {
+        panels
+            .show(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                world,
+                &rows,
+                None,
+                None,
+            )
+            .output
+    };
+    let enter = |panels: &mut EditorPanels, world: &mut World, field, shown, value: &str| {
+        let output = draw(panels, world, vec![]);
+        let row = super::tests::find_text(&output.shapes, |text, _| text == field).unwrap();
+        let point = super::tests::find_text(&output.shapes, |text, position| {
+            text == shown && (position.y - row.y).abs() < 8.0
+        })
+        .unwrap();
+        output.drop_without_applying_deltas();
+        for pressed in [true, false] {
+            draw(
+                panels,
+                world,
+                vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+        draw(panels, world, vec![egui::Event::Text(value.into())]).drop_without_applying_deltas();
+        draw(
+            panels,
+            world,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+    };
+    enter(&mut panels, &mut world, "Radius · m", "0.30", "0.45");
+    let expected = StudioCapsuleSize::new(0.45, 1.50).unwrap();
+    assert_eq!(panels.capsule_resize.take(), Some((capsule, expected)));
+    world.insert(capsule, expected).unwrap();
+    enter(&mut panels, &mut world, "Height · m", "1.50", "0.50");
+    assert_eq!(panels.capsule_resize.take(), None);
+    let output = draw(&mut panels, &mut world, vec![]);
+    assert!(
+        super::tests::find_text(&output.shapes, |text, _| {
+            text.contains("Height must be")
+        })
+        .is_some()
+    );
+    output.drop_without_applying_deltas();
+
+    panels.simulating = true;
+    for paused in [false, true] {
+        panels.paused = paused;
+        enter(&mut panels, &mut world, "Height · m", "1.50", "1.60");
+        assert_eq!(panels.capsule_resize.take(), None);
+    }
+    panels.simulating = false;
+    panels.paused = false;
+    enter(&mut panels, &mut world, "Height · m", "1.50", "1.60");
+    assert_eq!(
+        panels.capsule_resize.take(),
+        Some((capsule, StudioCapsuleSize::new(0.45, 1.60).unwrap()))
+    );
+    assert_eq!(world.get::<Transform>(capsule), Some(&pose));
+    assert!(!panels.history.is_dirty());
+}
