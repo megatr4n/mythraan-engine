@@ -4,7 +4,10 @@ use mythraan_physics::{BoxMotion, BoxStartError, PreviewCuboid, PreviewGeometry}
 use mythraan_render::scene::{MaterialRef, MeshRef};
 use thiserror::Error;
 
-use crate::studio_edit::{StudioId, studio_imported_bounds};
+use crate::{
+    StudioCapsuleSize,
+    studio_edit::{StudioId, studio_imported_bounds},
+};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -28,11 +31,8 @@ impl StudioCapsule {
 }
 
 pub(crate) fn preview_shape(world: &World, entity: Entity) -> PreviewGeometry {
-    if world.get::<StudioCapsule>(entity).is_some() {
-        PreviewGeometry::Capsule {
-            half_segment: StudioCapsule::HALF_SEGMENT,
-            radius: StudioCapsule::RADIUS,
-        }
+    if let Some(size) = StudioCapsuleSize::for_entity(world, entity) {
+        size.geometry()
     } else if world.get::<StudioSphere>(entity).is_some() {
         PreviewGeometry::Sphere(StudioSphere::RADIUS)
     } else {

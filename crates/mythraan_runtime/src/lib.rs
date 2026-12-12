@@ -3,6 +3,7 @@
 //! Application runtime for Mythraan programs.
 
 mod frame_stats;
+mod studio_capsule;
 mod studio_edit;
 mod studio_input;
 mod studio_scene;
@@ -11,6 +12,7 @@ mod studio_sphere_mesh;
 mod studio_target;
 
 pub use mythraan_physics::{Friction, PreviewMass, PreviewSurface, Restitution};
+pub use studio_capsule::StudioCapsuleSize;
 pub use studio_edit::{
     DeleteStudioProp, StudioPropSnapshot, studio_imported_bounds, studio_outliner,
 };
