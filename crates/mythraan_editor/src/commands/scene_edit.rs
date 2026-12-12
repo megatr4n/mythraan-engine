@@ -1,6 +1,8 @@
 use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
-use mythraan_runtime::{StudioPropSnapshot, StudioSphere, StudioTarget, studio_imported_bounds};
+use mythraan_runtime::{
+    StudioCapsule, StudioPropSnapshot, StudioSphere, StudioTarget, studio_imported_bounds,
+};
 use mythraan_scene::{
     LocalTransformRecord, ScenePhysicsMass, ScenePhysicsRole, ScenePhysicsSurface,
 };
@@ -85,7 +87,8 @@ impl SceneEdit {
         flat_entity(&target, world)?;
         let before = world.get::<ScenePhysicsRole>(entity).copied();
         if before == after
-            || (world.get::<StudioSphere>(entity).is_some()
+            || ((world.get::<StudioSphere>(entity).is_some()
+                || world.get::<StudioCapsule>(entity).is_some())
                 && after.is_some_and(|role| role != ScenePhysicsRole::Dynamic))
             || (after.is_some_and(|role| role != ScenePhysicsRole::Static)
                 && studio_imported_bounds(world, entity).is_some())
@@ -125,7 +128,9 @@ impl SceneEdit {
     ) -> Option<Self> {
         let target = StudioTarget::capture(world, entity)?;
         let entity = built_in_target(&target, world)?;
-        if world.get::<StudioSphere>(entity).is_some() {
+        if world.get::<StudioSphere>(entity).is_some()
+            || world.get::<StudioCapsule>(entity).is_some()
+        {
             return None;
         }
         let before = world.get::<ScenePhysicsMass>(entity).copied();

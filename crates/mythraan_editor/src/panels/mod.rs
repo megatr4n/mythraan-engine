@@ -9,8 +9,8 @@ use mythraan_math::{
 };
 use mythraan_reflect::{RegisterTypeError, TypeRegistry};
 use mythraan_runtime::{
-    PixelRect, StudioBodyMotion, StudioCollider, StudioColliderRole, StudioEvent, StudioKey,
-    StudioLiftRequest, StudioPreviewAction, StudioPreviewControl, StudioProp,
+    PixelRect, StudioBodyMotion, StudioCapsule, StudioCollider, StudioColliderRole, StudioEvent,
+    StudioKey, StudioLiftRequest, StudioPreviewAction, StudioPreviewControl, StudioProp,
     StudioSimulationUnavailable, StudioSphere, StudioView, studio_imported_bounds, studio_outliner,
     validate_studio_collider, validate_studio_simulation,
 };
@@ -554,7 +554,9 @@ impl EditorPanels {
                                             )
                                             .map(|surface| (entity, surface));
                                         }
-                                        if world.get::<StudioSphere>(entity).is_none() {
+                                        if world.get::<StudioSphere>(entity).is_none()
+                                            && world.get::<StudioCapsule>(entity).is_none()
+                                        {
                                             mass_edit = preview_mass::show(
                                                 ui,
                                                 entity,

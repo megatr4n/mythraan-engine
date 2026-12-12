@@ -8,7 +8,9 @@ use mythraan_scene::{
     LocalTransformRecord, ScenePhysicsMass, ScenePhysicsRole, ScenePhysicsSurface,
 };
 
-use crate::{StudioSphere, StudioTarget};
+use mythraan_physics::PreviewGeometry;
+
+use crate::{StudioCapsule, StudioSphere, StudioTarget, studio_simulation::preview_shape};
 
 /// Label of a prop in the example studio.
 pub(crate) struct StudioName(pub(crate) String);
@@ -73,7 +75,7 @@ struct PropState {
     role: Option<ScenePhysicsRole>,
     surface: Option<ScenePhysicsSurface>,
     mass: Option<ScenePhysicsMass>,
-    sphere: bool,
+    shape: PreviewGeometry,
     geometry: PropGeometry,
 }
 
@@ -168,7 +170,7 @@ impl PropState {
             role: world.get::<ScenePhysicsRole>(entity).copied(),
             surface: world.get::<ScenePhysicsSurface>(entity).copied(),
             mass: world.get::<ScenePhysicsMass>(entity).copied(),
-            sphere: world.get::<StudioSphere>(entity).is_some(),
+            shape: preview_shape(world, entity),
             geometry,
         })
     }
@@ -178,7 +180,7 @@ impl PropState {
             && world.get::<ScenePhysicsRole>(entity).copied() == self.role
             && world.get::<ScenePhysicsSurface>(entity).copied() == self.surface
             && world.get::<ScenePhysicsMass>(entity).copied() == self.mass
-            && world.get::<StudioSphere>(entity).is_some() == self.sphere
+            && preview_shape(world, entity) == self.shape
             && world.get::<StudioName>(entity).map(|name| name.0.as_str())
                 == Some(self.name.as_str())
             && world.parent(entity).is_none()
@@ -242,8 +244,10 @@ impl PropState {
             commands.insert(&prop, id);
         }
         commands.insert(&prop, self.transform);
-        if self.sphere {
-            commands.insert(&prop, StudioSphere);
+        match self.shape {
+            PreviewGeometry::Sphere(_) => commands.insert(&prop, StudioSphere),
+            PreviewGeometry::Capsule { .. } => commands.insert(&prop, StudioCapsule),
+            _ => {}
         }
         if let Some(role) = self.role {
             commands.insert(&prop, role);
@@ -326,7 +330,7 @@ pub(crate) fn spawn_textured_model(
         role: None,
         surface: None,
         mass: None,
-        sphere: false,
+        shape: PreviewGeometry::Cuboid,
         geometry: PropGeometry::Model(asset),
     }
     .spawn(world)
@@ -351,7 +355,7 @@ pub(crate) fn spawn_imported_prop(
         role: None,
         surface: None,
         mass: None,
-        sphere: false,
+        shape: PreviewGeometry::Cuboid,
         geometry: PropGeometry::Single(mesh, material, Some(imported)),
     }
     .spawn(world)
@@ -418,6 +422,32 @@ impl StudioPropSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_delete_restores_capsule_identity_after_slot_reuse() {
+        let (mut world, _) = crate::studio_world_from_document(
+            &mythraan_scene::SceneDocument::new(
+                2,
+                vec![mythraan_scene::SceneObject {
+                    id: 1,
+                    name: "Capsule".into(),
+                    transform: Transform::IDENTITY.into(),
+                    mesh: crate::STUDIO_CUBE_MESH_ID,
+                    material: crate::STUDIO_NEUTRAL_MATERIAL_ID,
+                }],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let original = studio_outliner(&world)[0].0;
+        world.insert(original, StudioCapsule).unwrap();
+        let mut deletion = DeleteStudioProp::new(&world, original).unwrap();
+        assert!(deletion.apply(&mut world));
+        let unrelated = world.spawn().unwrap();
+        let restored = deletion.revert(&mut world).unwrap();
+        assert!(world.get::<StudioCapsule>(restored).is_some());
+        assert!(world.get::<StudioCapsule>(unrelated).is_none());
+    }
     use crate::studio_target::identify_scene;
     use mythraan_math::{glam::Vec3, transform::GlobalTransform};
     use mythraan_render::scene::{Material, Mesh, SceneResources};
@@ -687,7 +717,7 @@ mod tests {
             role: None,
             surface: None,
             mass: None,
-            sphere: false,
+            shape: PreviewGeometry::Cuboid,
             geometry: PropGeometry::Model(model.clone()),
         };
         let a = make(18).spawn(&mut world).unwrap();
