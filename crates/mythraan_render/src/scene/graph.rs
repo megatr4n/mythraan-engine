@@ -32,6 +32,7 @@ pub(super) struct SceneGraph {
 
 pub(super) struct GraphCatalog<'a> {
     pub(super) active: &'a SceneGpu,
+    pub(super) mesh_edit: Option<(usize, Option<&'a GpuMesh>)>,
     // Every added mesh has one additional material group.
     pub(super) meshes: &'a [GpuMesh],
     pub(super) images: &'a [MaterialImage],
@@ -51,6 +52,7 @@ impl SceneGraph {
             gpu,
             GraphCatalog {
                 active: catalog,
+                mesh_edit: None,
                 meshes: &[],
                 images: &[],
             },
@@ -76,7 +78,11 @@ impl SceneGraph {
             .active
             .meshes
             .iter()
-            .flatten()
+            .enumerate()
+            .filter_map(|(index, mesh)| match catalog.mesh_edit {
+                Some((slot, replacement)) if index == slot => replacement,
+                _ => mesh.as_ref(),
+            })
             .chain(catalog.meshes)
             .map(|mesh| (mesh.vertex_bytes, u64::from(mesh.index_count) * 2));
         let materials = catalog.active.materials.iter().flatten().count() + catalog.meshes.len();

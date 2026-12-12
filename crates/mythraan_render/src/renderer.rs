@@ -327,6 +327,20 @@ impl<W: WindowHandle> Renderer<W> {
         scene.register_mesh(&mut self.gpu, mesh).await
     }
 
+    /// Replaces an owned scene mesh in the same slot, or removes it with `None`.
+    ///
+    /// # Errors
+    /// Returns an error for a stale reference, failed upload, or invalid graph.
+    /// The active mesh and graph are preserved in those cases.
+    pub async fn edit_scene_mesh(
+        &mut self,
+        scene: &mut SceneRenderer,
+        reference: &MeshRef,
+        mesh: Option<Mesh>,
+    ) -> Result<(), GpuError> {
+        scene.edit_mesh(&mut self.gpu, reference, mesh).await
+    }
+
     /// Registers a decoded model in one batch on this renderer's device.
     ///
     /// Returns the mesh and material reference for each part in input order.

@@ -66,6 +66,73 @@ pub enum ModelUploadStage {
 pub type ModelUploadError = (ModelUploadStage, GpuError);
 
 impl SceneRenderer {
+    pub(crate) async fn edit_mesh(
+        &mut self,
+        gpu: &mut Gpu,
+        reference: &MeshRef,
+        mesh: Option<Mesh>,
+    ) -> Result<(), GpuError> {
+        self.edit_mesh_checked(gpu, reference, mesh, || Ok(()))
+            .await
+    }
+
+    async fn edit_mesh_checked(
+        &mut self,
+        gpu: &mut Gpu,
+        reference: &MeshRef,
+        mesh: Option<Mesh>,
+        check: impl FnOnce() -> Result<(), GpuError>,
+    ) -> Result<(), GpuError> {
+        gpu.check_resource_scope(&self.gpu_data.ownership)?;
+        let slot = reference.slot();
+        if self.resources.mesh(reference).is_none() {
+            return Err(GpuError::InvalidHandle("scene mesh"));
+        }
+        let upload = match &mesh {
+            Some(mesh) => Some(GpuMesh::upload(gpu, mesh).await?),
+            None => None,
+        };
+        let replacement =
+            if let Some((current, table)) = self.graph.as_ref().zip(self.table.as_ref()) {
+                Some(
+                    SceneGraph::from_catalog(
+                        gpu,
+                        GraphCatalog {
+                            active: &self.gpu_data,
+                            mesh_edit: Some((slot, upload.as_ref())),
+                            meshes: &[],
+                            images: &[],
+                        },
+                        table.bytes as u64,
+                        current.size,
+                        self.color,
+                        current.output,
+                        self.gpu_data.shadow.as_ref(),
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+        check()?;
+        if let Some(mesh) = mesh {
+            let current = self
+                .resources
+                .mesh_mut(reference)
+                .ok_or(GpuError::InvalidHandle("scene mesh"))?;
+            *current = mesh;
+        } else {
+            self.resources.remove_mesh(reference);
+        }
+        self.gpu_data.meshes[slot] = upload;
+        if let Some(graph) = replacement {
+            self.graph = Some(graph);
+            self.rebuilt = true;
+        }
+        self.created = true;
+        Ok(())
+    }
+
     /// Registers all mesh and material pairs of one decoded model.
     ///
     /// Pairs are returned in the input order and remain usable for the lifetime
@@ -162,6 +229,7 @@ impl SceneRenderer {
                 gpu,
                 GraphCatalog {
                     active: &self.gpu_data,
+                    mesh_edit: None,
                     meshes: &meshes,
                     images: &uploads.extents,
                 },

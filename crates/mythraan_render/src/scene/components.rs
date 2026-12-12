@@ -120,6 +120,10 @@ impl SceneResources {
         self.meshes.get(&reference.0)
     }
 
+    pub(super) fn mesh_mut(&mut self, reference: &MeshRef) -> Option<&mut Mesh> {
+        self.meshes.get_mut(&reference.0)
+    }
+
     /// Resolves a live material reference from this registry.
     #[must_use]
     pub fn material(&self, reference: &MaterialRef) -> Option<&Material> {

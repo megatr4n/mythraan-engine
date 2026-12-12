@@ -90,6 +90,71 @@ fn counts(gpu: &Gpu) -> (usize, usize) {
     )
 }
 
+#[test]
+#[ignore = "requires a native Metal adapter"]
+fn editing_one_mesh_preserves_the_graph_on_failure_and_retires_old_buffers() {
+    crate::golden::block_on(async {
+        let mut gpu = Gpu::open_headless().await.unwrap();
+        let target = gpu.create_readback_target(SIZE).await.unwrap();
+        let (resources, world) = baseline();
+        let reference = world.query::<&MeshRef>().next().unwrap().1.clone();
+        let mut scene = shadowed_scene(&mut gpu, resources).await;
+        let original = capture(&mut scene, &mut gpu, &target, &world).await;
+        gpu.wait_idle().unwrap();
+        let live = counts(&gpu);
+        let slot = reference.slot();
+        let previous = scene.gpu_data.meshes[slot]
+            .as_ref()
+            .unwrap()
+            .vertices
+            .clone();
+        let mut replacement = Mesh::unit_cube();
+        replacement.bounds.max.y *= 2.0;
+        assert!(
+            scene
+                .edit_mesh_checked(&mut gpu, &reference, Some(replacement), || Err(
+                    GpuError::InvalidDescriptor("injected mesh graph failure")
+                ))
+                .await
+                .is_err()
+        );
+        assert_eq!(scene.resources.mesh(&reference).unwrap().bounds.max.y, 0.5);
+        assert_eq!(
+            capture(&mut scene, &mut gpu, &target, &world).await,
+            original
+        );
+        gpu.wait_idle().unwrap();
+        assert_eq!(counts(&gpu), live);
+
+        for height in [0.55, 0.65, 0.70] {
+            let mut replacement = Mesh::unit_cube();
+            replacement.bounds.max.y = height;
+            scene
+                .edit_mesh_checked(&mut gpu, &reference, Some(replacement), || Ok(()))
+                .await
+                .unwrap();
+            assert_eq!(
+                scene.resources.mesh(&reference).unwrap().bounds.max.y,
+                height
+            );
+            gpu.wait_idle().unwrap();
+            assert_eq!(counts(&gpu), live);
+        }
+        assert!(matches!(
+            gpu.destroy_buffer(&previous),
+            Err(GpuError::InvalidHandle(_))
+        ));
+        scene
+            .edit_mesh_checked(&mut gpu, &reference, None, || Ok(()))
+            .await
+            .unwrap();
+        gpu.wait_idle().unwrap();
+        assert!(scene.resources.mesh(&reference).is_none());
+        assert!(scene.gpu_data.meshes[slot].is_none());
+        assert_eq!(counts(&gpu), (live.0 - 2, 0));
+    });
+}
+
 fn sampled_images(graph: &SceneGraph) -> Vec<[u32; 2]> {
     let mut extents = Vec::new();
     graph
