@@ -17,14 +17,14 @@ use mythraan_scene::{
 };
 
 use crate::{
-    STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioSceneError, StudioSceneRequest,
-    StudioSceneResponse,
+    STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, STUDIO_SPHERE_MESH_ID, StudioSceneError,
+    StudioSceneRequest, StudioSceneResponse,
     studio_edit::{
         ImportedStudioMesh, StudioId, StudioName, ordered_props, studio_outliner, textured_asset_id,
     },
     studio_scene::{
         EDITOR_STUDIO_SRGB, ImportedMeshes, build_studio_world, build_studio_world_with_models,
-        studio_catalog,
+        is_studio_mesh, studio_catalog, validate_sphere_settings,
     },
 };
 
@@ -54,7 +54,7 @@ impl StudioProps {
             .objects()
             .iter()
             .map(|object| object.mesh)
-            .filter(|id| ![STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID].contains(id))
+            .filter(|&id| !is_studio_mesh(id) && id != STUDIO_NEUTRAL_MATERIAL_ID)
             .collect();
         let mut imported = ImportedMeshes::new();
         let (mut resources, assets) = studio_catalog(EDITOR_STUDIO_SRGB);
@@ -158,7 +158,13 @@ impl StudioProps {
         let mut surfaces = Vec::new();
         let mut masses = Vec::new();
         for (entity, StudioId { local: id, .. }) in ordered {
-            if world.get::<crate::StudioSphere>(entity).is_some() {
+            let sphere = world.get::<crate::StudioSphere>(entity).is_some();
+            if sphere
+                && world
+                    .resources()
+                    .get::<super::super::sphere_demo::SphereDemo>()
+                    .is_some()
+            {
                 return Err(StudioSceneError::MissingComponent {
                     id,
                     component: "persistable mesh asset",
@@ -181,6 +187,11 @@ impl StudioProps {
                         id,
                         component: "transform",
                     })?;
+            let role = world.get::<ScenePhysicsRole>(entity).copied();
+            let mass = world.get::<ScenePhysicsMass>(entity).copied();
+            if sphere {
+                validate_sphere_settings(id, transform.scale, role, mass.is_some())?;
+            }
             let mesh = if let Some(asset) = textured_asset_id(world, entity) {
                 asset
             } else {
@@ -192,9 +203,13 @@ impl StudioProps {
                         component: "render assets",
                     });
                 }
-                world
-                    .get::<ImportedStudioMesh>(entity)
-                    .map_or(STUDIO_CUBE_MESH_ID, |mesh| mesh.id)
+                if sphere {
+                    STUDIO_SPHERE_MESH_ID
+                } else {
+                    world
+                        .get::<ImportedStudioMesh>(entity)
+                        .map_or(STUDIO_CUBE_MESH_ID, |mesh| mesh.id)
+                }
             };
             objects.push(SceneObject {
                 id,
@@ -203,13 +218,13 @@ impl StudioProps {
                 mesh,
                 material: STUDIO_NEUTRAL_MATERIAL_ID,
             });
-            if let Some(&role) = world.get::<ScenePhysicsRole>(entity) {
+            if let Some(role) = role {
                 roles.push((id, role));
             }
             if let Some(&surface) = world.get::<ScenePhysicsSurface>(entity) {
                 surfaces.push((id, surface));
             }
-            if let Some(&mass) = world.get::<ScenePhysicsMass>(entity) {
+            if let Some(mass) = mass {
                 masses.push((id, mass));
             }
         }

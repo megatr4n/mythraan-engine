@@ -37,6 +37,99 @@ fn sphere_free_v4_keeps_contact_coefficients_and_mass_byte_exact() {
     assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), RAMP_V4);
 }
 
+fn v4_with_sphere(scale: Vec3) -> SceneDocument {
+    let ramp = SceneDocument::from_ron(RAMP_V4.as_bytes()).unwrap();
+    let mut objects = ramp.objects().to_vec();
+    objects.push(SceneObject {
+        id: 3,
+        name: "Sphere 7".into(),
+        transform: Transform {
+            translation: Vec3::new(-0.74, 1.5, 0.0),
+            scale,
+            ..Transform::IDENTITY
+        }
+        .into(),
+        mesh: crate::STUDIO_SPHERE_MESH_ID,
+        material: STUDIO_NEUTRAL_MATERIAL_ID,
+    });
+    SceneDocument::new(4, objects)
+        .unwrap()
+        .with_physics_roles([
+            (1, ScenePhysicsRole::Static),
+            (2, ScenePhysicsRole::Dynamic),
+            (3, ScenePhysicsRole::Dynamic),
+        ])
+        .unwrap()
+        .with_physics_surfaces([
+            (2, ScenePhysicsSurface::new(0.5, 0.1).unwrap()),
+            (3, ScenePhysicsSurface::new(0.7, 0.0).unwrap()),
+        ])
+        .unwrap()
+        .with_physics_masses([(2, ScenePhysicsMass::new(0.421875).unwrap())])
+        .unwrap()
+}
+
+#[test]
+fn v4_sphere_snapshot_and_candidate_replacement_preserve_scene_identity() {
+    let (mut world, resources, mut props, mut outliner) = studio();
+    let canonical = v4_with_sphere(Vec3::ONE).to_ron().unwrap();
+    let valid = SceneDocument::from_ron(canonical.as_bytes()).unwrap();
+    props
+        .document_request(
+            &mut world,
+            &mut outliner,
+            StudioSceneRequest::Replace(valid),
+        )
+        .unwrap();
+    let ball = outliner[2].0;
+    let target = crate::StudioTarget::capture(&world, ball).unwrap();
+    assert!(world.get::<crate::StudioSphere>(ball).is_some());
+    assert!(
+        resources
+            .mesh(world.get::<MeshRef>(ball).unwrap())
+            .is_some()
+    );
+    assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), canonical);
+    let before = outliner.clone();
+    assert!(
+        props
+            .document_request(
+                &mut world,
+                &mut outliner,
+                StudioSceneRequest::Replace(v4_with_sphere(Vec3::splat(2.0)))
+            )
+            .is_err()
+    );
+    assert_eq!(outliner, before);
+    assert_eq!(target.resolve(&world), Some(ball));
+    assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), canonical);
+    world.get_mut::<Transform>(ball).unwrap().scale.x = 2.0;
+    let error = props.snapshot(&world).unwrap_err().to_string();
+    assert!(
+        error.contains("object 3") && error.contains("scale"),
+        "{error}"
+    );
+}
+
+#[test]
+fn v4_project_catalog_opens_and_saves_sphere_without_imports() {
+    let mount = DirVfs::new(".").unwrap();
+    let document = v4_with_sphere(Vec3::ONE);
+    let mut project = StudioProps::load_project_document(&mount, &document).unwrap();
+    assert!(project.models.is_empty());
+    let world = project.props.restore_document(&document).unwrap();
+    let ball = studio_outliner(&world)[2].0;
+    let mesh = project
+        .resources
+        .mesh(world.get::<MeshRef>(ball).unwrap())
+        .unwrap();
+    assert!(mesh.vertices.len() > mythraan_render::scene::Mesh::unit_cube().vertices.len());
+    assert_eq!(
+        project.props.snapshot(&world).unwrap().to_ron().unwrap(),
+        document.to_ron().unwrap()
+    );
+}
+
 fn studio() -> (World, SceneResources, StudioProps, Vec<(Entity, String)>) {
     let (mut world, resources, _) = Mode::Editor.setup().unwrap();
     let props = StudioProps::new(&mut world).unwrap();

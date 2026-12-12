@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    StudioCollider, StudioColliderRole, StudioPropSnapshot, StudioSceneRequest,
-    StudioSceneResponse, studio_outliner,
+    STUDIO_CUBE_MESH_ID, StudioCollider, StudioColliderRole, StudioPropSnapshot,
+    StudioSceneRequest, StudioSceneResponse, studio_outliner,
 };
 use mythraan_assets::{GlbLoadError, load_glb_metadata};
 use mythraan_math::transform::Transform;
@@ -14,6 +14,12 @@ use std::{
 
 const MODEL: &str = "cantilever.glb";
 const FIXTURE: &[u8] = include_bytes!("../../../examples/walkthrough/data/cantilever.glb");
+
+#[test]
+fn imported_models_cannot_use_the_reserved_sphere_id() {
+    let error = check_model_id(crate::STUDIO_SPHERE_MESH_ID).unwrap_err();
+    assert!(error.to_string().contains("reserved Studio asset ID"));
+}
 
 #[test]
 fn textured_import_reuses_upload_preserves_other_placement_and_retries_failures() {

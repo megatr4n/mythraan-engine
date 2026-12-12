@@ -25,10 +25,11 @@ use winit::{
 };
 
 use crate::{
-    STUDIO_CUBE_MESH_ID, StudioInput, StudioLiftRequest, StudioOptions, StudioOverlay,
-    StudioPreviewAction, StudioPreviewControl, StudioSceneRequest, StudioSceneResponse, StudioView,
+    StudioInput, StudioLiftRequest, StudioOptions, StudioOverlay, StudioPreviewAction,
+    StudioPreviewControl, StudioSceneRequest, StudioSceneResponse, StudioView,
     studio_edit::sync_model_parts,
     studio_outliner,
+    studio_scene::is_studio_mesh,
     window::timing::{SceneTrace, Timing},
 };
 
@@ -485,7 +486,7 @@ impl Active {
                         || document
                             .objects()
                             .iter()
-                            .any(|object| object.mesh != STUDIO_CUBE_MESH_ID))
+                            .any(|object| !is_studio_mesh(object.mesh)))
                 {
                     match block_on(prepare_project_scene(
                         &mut self.renderer,

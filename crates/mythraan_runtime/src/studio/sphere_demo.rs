@@ -11,6 +11,8 @@ use mythraan_scene::ScenePhysicsRole::{Dynamic, Static};
 
 use crate::{StudioSphere, studio_edit::StudioName, studio_scene::studio_catalog};
 
+pub(super) struct SphereDemo;
+
 pub(super) fn setup() -> Result<(World, SceneResources, Camera), Box<dyn Error>> {
     let (mut resources, assets) = studio_catalog([169, 177, 186]);
     let teal = resources.insert_material(Material {
@@ -59,6 +61,7 @@ pub(super) fn setup() -> Result<(World, SceneResources, Camera), Box<dyn Error>>
         }
     }
     world.resources_mut().insert(assets);
+    world.resources_mut().insert(SphereDemo);
     world.propagate_transforms()?;
     let camera = Camera::looking_at(Vec3::new(4.6, 3.0, 6.0), Vec3::new(0.9, 0.55, 0.0), 3.0)
         .ok_or_else(|| io::Error::other("invalid sphere demo camera"))?;

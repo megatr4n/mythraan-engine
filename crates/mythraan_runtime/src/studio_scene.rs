@@ -107,6 +107,10 @@ pub enum StudioSceneError {
     Insert(#[from] WorldInsertError),
 }
 
+pub(crate) fn is_studio_mesh(id: AssetId) -> bool {
+    id == STUDIO_CUBE_MESH_ID || id == STUDIO_SPHERE_MESH_ID
+}
+
 pub(crate) const EDITOR_STUDIO_SRGB: [u8; 3] = [0x9a; 3];
 
 pub(crate) type ImportedMeshes = BTreeMap<AssetId, (MeshRef, Aabb)>;
@@ -178,16 +182,15 @@ pub(crate) fn build_studio_world_with_models(
         let surface = document.physics_surfaces().get(&object.id).copied();
         let mass = document.physics_masses().get(&object.id).copied();
         let sphere = object.mesh == STUDIO_SPHERE_MESH_ID;
-        if !sphere && surface.is_some() && object.mesh != STUDIO_CUBE_MESH_ID {
+        if surface.is_some() && !is_studio_mesh(object.mesh) {
             return Err(StudioSceneError::ImportedPhysicsSurface(object.id));
         }
-        if !sphere && mass.is_some() && object.mesh != STUDIO_CUBE_MESH_ID {
+        if mass.is_some() && !is_studio_mesh(object.mesh) {
             return Err(StudioSceneError::ImportedPhysicsMass(object.id));
         }
-        if !sphere
-            && let Some(role) = role
+        if let Some(role) = role
             && role != ScenePhysicsRole::Static
-            && object.mesh != STUDIO_CUBE_MESH_ID
+            && !is_studio_mesh(object.mesh)
         {
             return Err(StudioSceneError::ImportedPhysicsRole {
                 id: object.id,

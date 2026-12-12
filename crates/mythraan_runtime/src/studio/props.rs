@@ -20,12 +20,12 @@ use mythraan_render::{
 };
 
 use crate::{
-    STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioProp,
+    STUDIO_NEUTRAL_MATERIAL_ID, StudioProp,
     studio_edit::{
         ImportedStudioMesh, ModelAsset, StudioId, StudioName, spawn_imported_prop,
         spawn_textured_model,
     },
-    studio_scene::{ImportedMeshes, StudioAssets},
+    studio_scene::{ImportedMeshes, StudioAssets, is_studio_mesh},
     studio_target::identify_scene,
 };
 
@@ -282,7 +282,7 @@ fn fresh_asset_id() -> io::Result<AssetId> {
 }
 
 fn check_model_id(id: AssetId) -> io::Result<()> {
-    if [STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID].contains(&id) {
+    if is_studio_mesh(id) || id == STUDIO_NEUTRAL_MATERIAL_ID {
         return Err(io::Error::other(format!(
             "model metadata uses reserved Studio asset ID {id}"
         )));
