@@ -32,7 +32,7 @@ pub use group_drop::{
     PreviewSurface,
 };
 pub use mass::PreviewMass;
-pub use preview_shape::{PreviewBody, PreviewShape};
+pub use preview_shape::{PreviewBody, PreviewGeometry, PreviewShape};
 pub use restitution::Restitution;
 
 #[cfg(test)]
