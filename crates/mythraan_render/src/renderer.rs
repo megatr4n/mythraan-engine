@@ -329,6 +329,8 @@ impl<W: WindowHandle> Renderer<W> {
 
     /// Replaces an owned scene mesh in the same slot, or removes it with `None`.
     ///
+    /// Replacing preserves the reference. Removal invalidates the reference.
+    ///
     /// # Errors
     /// Returns an error for a stale reference, failed upload, or invalid graph.
     /// The active mesh and graph are preserved in those cases.

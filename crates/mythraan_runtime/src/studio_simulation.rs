@@ -20,13 +20,13 @@ impl StudioSphere {
     pub const RADIUS: f32 = 0.5;
 }
 
-/// Marks the capsule in the opt-in Studio capsule fixture.
+/// Marks a Studio capsule and identifies its built-in dimensions.
 pub struct StudioCapsule;
 
 impl StudioCapsule {
-    /// Capsule radius in metres.
+    /// Default capsule radius in metres.
     pub const RADIUS: f32 = 0.30;
-    /// Distance from the capsule center to either cap center in metres.
+    /// Default distance from the capsule center to either cap center in metres.
     pub const HALF_SEGMENT: f32 = 0.45;
 }
 

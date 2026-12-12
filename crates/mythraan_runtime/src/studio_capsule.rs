@@ -59,6 +59,9 @@ use mythraan_physics::PreviewGeometry;
 use crate::StudioCapsule;
 
 /// Validated preview dimensions of a centered capsule, in metres.
+///
+/// Studio retains them through Stop for the live entity. Loading a document
+/// or restoring a deleted capsule uses the built-in dimensions.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StudioCapsuleSize {
     radius: f32,
@@ -76,6 +79,9 @@ impl Default for StudioCapsuleSize {
 
 impl StudioCapsuleSize {
     /// Validates a radius and the full tip-to-tip height together.
+    ///
+    /// The radius is 0.05 to 2.00 m, the height is at most 6.00 m, and the
+    /// cylinder between caps must be at least 0.02 m long.
     #[must_use]
     pub fn new(radius: f32, height: f32) -> Option<Self> {
         // Allow one representable step for decimal input at the minimum.
