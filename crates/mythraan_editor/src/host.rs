@@ -197,6 +197,10 @@ impl StudioOverlay for Host {
         std::mem::take(&mut self.panels.add_sphere)
     }
 
+    fn take_add_capsule(&mut self) -> bool {
+        std::mem::take(&mut self.panels.add_capsule)
+    }
+
     fn close_requested(&mut self) -> bool {
         self.panels.files.close_requested = true;
         false

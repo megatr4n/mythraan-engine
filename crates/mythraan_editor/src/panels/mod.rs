@@ -71,6 +71,7 @@ pub(crate) struct EditorPanels {
     history_action: Option<history_controls::Action>,
     pub(crate) outliner_refresh: bool,
     pub(crate) add_sphere: bool,
+    pub(crate) add_capsule: bool,
     pub(crate) files: SceneFiles,
     pub(crate) simulating: bool,
     pub(crate) paused: bool,
@@ -99,6 +100,7 @@ impl EditorPanels {
             history_action: None,
             outliner_refresh: false,
             add_sphere: false,
+            add_capsule: false,
             files: SceneFiles::default(),
             simulating: false,
             paused: false,
@@ -233,6 +235,7 @@ impl EditorPanels {
         presented: Option<ViewportInput<'_>>,
     ) -> PanelFrame {
         self.add_sphere = false;
+        self.add_capsule = false;
         let editing = !self.simulating;
         let cancel_inspector = !input.focused
             || input.events.iter().any(|event| {
@@ -397,6 +400,9 @@ impl EditorPanels {
                             if !self.files.demo_only {
                                 self.add_sphere = ui
                                     .add_sized([80.0, 24.0], Button::new("Add Sphere"))
+                                    .clicked();
+                                self.add_capsule = ui
+                                    .add_sized([80.0, 24.0], Button::new("Add Capsule"))
                                     .clicked();
                             }
                         });
@@ -2082,7 +2088,7 @@ mod tests {
     }
 
     #[test]
-    fn sphere_toolbar_places_only_in_the_editable_project() {
+    fn rounded_toolbar_places_only_the_clicked_prop_in_the_editable_project() {
         let mut world = World::new();
         let mut editor = EditorPanels::new().unwrap();
         let input = |events| egui::RawInput {
@@ -2090,38 +2096,44 @@ mod tests {
             events,
             ..Default::default()
         };
-        for (simulating, paused, should_place) in [
-            (false, false, true),
-            (true, false, false),
-            (true, true, false),
-        ] {
-            editor.simulating = simulating;
-            editor.paused = paused;
-            let frame = editor.show(input(vec![]), &mut world, &[], None, None);
-            let point = find_text(&frame.output.shapes, |text, _| text == "Add Sphere");
-            frame.output.drop_without_applying_deltas();
-            let point = point.unwrap();
-            let click = |pressed| egui::Event::PointerButton {
-                pos: point,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            for events in [
-                vec![egui::Event::PointerMoved(point), click(true)],
-                vec![click(false)],
+        for label in ["Add Sphere", "Add Capsule"] {
+            for (simulating, paused, should_place) in [
+                (false, false, true),
+                (true, false, false),
+                (true, true, false),
             ] {
-                editor
-                    .show(input(events), &mut world, &[], None, None)
-                    .output
-                    .drop_without_applying_deltas();
+                editor.simulating = simulating;
+                editor.paused = paused;
+                let frame = editor.show(input(vec![]), &mut world, &[], None, None);
+                let point = find_text(&frame.output.shapes, |text, _| text == label);
+                frame.output.drop_without_applying_deltas();
+                let point = point.unwrap();
+                let click = |pressed| egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                for events in [
+                    vec![egui::Event::PointerMoved(point), click(true)],
+                    vec![click(false)],
+                ] {
+                    editor
+                        .show(input(events), &mut world, &[], None, None)
+                        .output
+                        .drop_without_applying_deltas();
+                }
+                assert_eq!(editor.add_sphere, should_place && label == "Add Sphere");
+                assert_eq!(editor.add_capsule, should_place && label == "Add Capsule");
             }
-            assert_eq!(std::mem::take(&mut editor.add_sphere), should_place);
         }
         editor.simulating = false;
         editor.files.demo_only = true;
         let frame = editor.show(input(vec![]), &mut world, &[], None, None);
-        let has_button = find_text(&frame.output.shapes, |text, _| text == "Add Sphere").is_some();
+        let has_button = find_text(&frame.output.shapes, |text, _| {
+            matches!(text, "Add Sphere" | "Add Capsule")
+        })
+        .is_some();
         frame.output.drop_without_applying_deltas();
         assert!(!has_button);
     }
