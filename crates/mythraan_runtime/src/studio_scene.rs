@@ -298,6 +298,25 @@ impl RoundedProp {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn from_entity(world: &World, entity: mythraan_ecs::Entity) -> Option<Self> {
+        if world.get::<StudioCapsule>(entity).is_some() {
+            Some(Self::Capsule)
+        } else if world.get::<StudioSphere>(entity).is_some() {
+            Some(Self::Sphere)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn asset_id(self) -> AssetId {
+        match self {
+            Self::Sphere => STUDIO_SPHERE_MESH_ID,
+            Self::Capsule => STUDIO_CAPSULE_MESH_ID,
+        }
+    }
+
     pub(crate) fn mesh(self, assets: &StudioAssets) -> &MeshRef {
         match self {
             Self::Sphere => &assets.sphere,
@@ -346,16 +365,6 @@ impl RoundedProp {
         };
         Err(StudioSceneError::MissingComponent { id, component })
     }
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn validate_sphere_settings(
-    id: u64,
-    scale: Vec3,
-    role: Option<ScenePhysicsRole>,
-    has_mass: bool,
-) -> Result<(), StudioSceneError> {
-    RoundedProp::Sphere.validate_settings(id, scale, role, has_mass)
 }
 
 #[cfg(test)]

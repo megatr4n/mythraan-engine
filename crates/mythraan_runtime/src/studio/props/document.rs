@@ -17,14 +17,14 @@ use mythraan_scene::{
 };
 
 use crate::{
-    STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, STUDIO_SPHERE_MESH_ID, StudioSceneError,
-    StudioSceneRequest, StudioSceneResponse,
+    STUDIO_CUBE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioSceneError, StudioSceneRequest,
+    StudioSceneResponse,
     studio_edit::{
         ImportedStudioMesh, StudioId, StudioName, ordered_props, studio_outliner, textured_asset_id,
     },
     studio_scene::{
-        EDITOR_STUDIO_SRGB, ImportedMeshes, build_studio_world, build_studio_world_with_models,
-        is_studio_mesh, studio_catalog, validate_sphere_settings,
+        EDITOR_STUDIO_SRGB, ImportedMeshes, RoundedProp, build_studio_world,
+        build_studio_world_with_models, is_studio_mesh, studio_catalog,
     },
 };
 
@@ -157,15 +157,13 @@ impl StudioProps {
         let mut roles = Vec::new();
         let mut surfaces = Vec::new();
         let mut masses = Vec::new();
+        let demo = world
+            .resources()
+            .get::<super::super::physics_demo::PhysicsDemo>()
+            .is_some();
         for (entity, StudioId { local: id, .. }) in ordered {
-            let sphere = world.get::<crate::StudioSphere>(entity).is_some();
-            if world.get::<crate::StudioCapsule>(entity).is_some()
-                || (sphere
-                    && world
-                        .resources()
-                        .get::<super::super::physics_demo::PhysicsDemo>()
-                        .is_some())
-            {
+            let rounded = RoundedProp::from_entity(world, entity);
+            if demo && rounded.is_some() {
                 return Err(StudioSceneError::MissingComponent {
                     id,
                     component: "persistable mesh asset",
@@ -190,8 +188,8 @@ impl StudioProps {
                     })?;
             let role = world.get::<ScenePhysicsRole>(entity).copied();
             let mass = world.get::<ScenePhysicsMass>(entity).copied();
-            if sphere {
-                validate_sphere_settings(id, transform.scale, role, mass.is_some())?;
+            if let Some(rounded) = rounded {
+                rounded.validate_settings(id, transform.scale, role, mass.is_some())?;
             }
             let mesh = if let Some(asset) = textured_asset_id(world, entity) {
                 asset
@@ -204,8 +202,8 @@ impl StudioProps {
                         component: "render assets",
                     });
                 }
-                if sphere {
-                    STUDIO_SPHERE_MESH_ID
+                if let Some(rounded) = rounded {
+                    rounded.asset_id()
                 } else {
                     world
                         .get::<ImportedStudioMesh>(entity)
@@ -246,6 +244,9 @@ fn next_names(objects: &[SceneObject]) -> [u64; 4] {
             .saturating_add(1)
     })
 }
+
+#[cfg(test)]
+mod capsule_tests;
 
 #[cfg(test)]
 mod tests;
