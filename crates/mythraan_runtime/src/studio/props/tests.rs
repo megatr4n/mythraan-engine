@@ -319,6 +319,48 @@ impl Drop for Project {
 }
 
 #[test]
+fn a_reserved_id_in_an_import_sidecar_cannot_shadow_the_builtin_sphere() {
+    use mythraan_assets::{AssetImport, AssetMetadata};
+    use mythraan_scene::SceneObject;
+
+    let project = Project::new();
+    let mount = DirVfs::new(&project.0).unwrap();
+    let id = crate::STUDIO_SPHERE_MESH_ID;
+    let sidecar = AssetMetadata::new(id, AssetImport::StaticGlb)
+        .unwrap()
+        .to_ron()
+        .unwrap();
+    fs::write(project.0.join(format!("{MODEL}.meta")), sidecar).unwrap();
+    let doc = SceneDocument::new(
+        2,
+        vec![SceneObject {
+            id: 1,
+            name: "Sphere".into(),
+            transform: Transform::IDENTITY.into(),
+            mesh: id,
+            material: STUDIO_NEUTRAL_MATERIAL_ID,
+        }],
+    )
+    .unwrap();
+    let mut catalog = StudioProps::load_project_document(&mount, &doc).unwrap();
+    let mut world = catalog.props.restore_document(&doc).unwrap();
+    let ball = studio_outliner(&world)[0].0;
+    assert!(world.get::<crate::StudioSphere>(ball).is_some());
+    assert!(world.get::<ImportedStudioMesh>(ball).is_none());
+    let error = catalog
+        .props
+        .import_glb(&mut world, &mount, MODEL, |_| {
+            panic!("reserved ID reached the renderer")
+        })
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("reserved Studio asset ID"),
+        "{error}"
+    );
+    assert_eq!(studio_outliner(&world).len(), 1);
+}
+
+#[test]
 fn runtime_import_uses_one_mesh_for_all_parts_and_keeps_its_id_on_restore() {
     let project = Project::new();
     let mount = DirVfs::new(&project.0).unwrap();
