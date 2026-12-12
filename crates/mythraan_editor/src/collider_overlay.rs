@@ -4,7 +4,9 @@ use mythraan_math::{
     glam::{Mat4, Quat, Vec2, Vec3},
     transform::Transform,
 };
-use mythraan_runtime::{StudioCollider, StudioColliderRole, StudioSphere, StudioView};
+use mythraan_runtime::{
+    StudioCapsule, StudioCollider, StudioColliderRole, StudioSphere, StudioView,
+};
 
 use crate::picking::{clip, outline};
 
@@ -75,6 +77,45 @@ pub(super) fn sphere_shapes(
     })
 }
 
+pub(super) fn capsule_shapes(
+    view: StudioView,
+    pose: Transform,
+    scale: f32,
+) -> impl Iterator<Item = ClippedShape> {
+    const STEPS: u16 = 16;
+    const VERTICES: u16 = 2 * (STEPS + 1);
+    let origin = Vec2::from_array(view.viewport.origin.map(|v| v as f32));
+    let size = Vec2::from_array(view.viewport.size.map(|v| v as f32));
+    let to_points = move |point: Vec2| pos2(point.x / scale, point.y / scale);
+    let clip_rect = Rect::from_min_max(to_points(origin), to_points(origin + size));
+    let model = Mat4::from_rotation_translation(pose.rotation, pose.translation);
+    let project = view.projection * view.camera.view() * model;
+    [Vec3::X, Vec3::Z].into_iter().flat_map(move |side| {
+        let point = move |index: u16| {
+            let bottom = index > STEPS;
+            let step = if bottom { index - 1 } else { index };
+            let theta = f32::from(step) * std::f32::consts::PI / f32::from(STEPS);
+            let (y, x) = theta.sin_cos();
+            let center = if bottom {
+                -StudioCapsule::HALF_SEGMENT
+            } else {
+                StudioCapsule::HALF_SEGMENT
+            };
+            let local = Vec3::Y * center + StudioCapsule::RADIUS * (side * x + Vec3::Y * y);
+            project * local.extend(1.0)
+        };
+        (0..VERTICES).filter_map(move |index| {
+            let edge = clip([point(index), point((index + 1) % VERTICES)])?;
+            let points = edge
+                .map(|p| to_points(origin + (Vec2::new(p.x, -p.y) / p.w + Vec2::ONE) * 0.5 * size));
+            Some(ClippedShape::new(
+                clip_rect,
+                Shape::line_segment(points, Stroke::new(2.0, color(StudioColliderRole::Dynamic))),
+            ))
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +129,58 @@ mod tests {
         studio_world_from_document,
     };
     use mythraan_scene::{SceneDocument, SceneObject};
+
+    #[test]
+    fn capsule_overlay_projects_the_straight_side_and_clips_behind_the_camera() {
+        let view = StudioView {
+            camera: Camera::looking_at(Vec3::ZERO, Vec3::NEG_Z, 3.0).unwrap(),
+            projection: reversed_perspective(1.0, 2.0, 0.1).unwrap(),
+            viewport: PixelRect {
+                origin: [90, 30],
+                size: [400, 200],
+            },
+        };
+        let pose = Transform {
+            translation: Vec3::new(0.2, 0.1, -4.0),
+            rotation: Quat::from_rotation_z(0.9),
+            ..Transform::IDENTITY
+        };
+        let lines: Vec<_> = capsule_shapes(view, pose, 2.0).collect();
+        assert_eq!(lines.len(), 68);
+        let egui::Shape::LineSegment { points, .. } = lines[16].shape else {
+            panic!("expected the capsule side");
+        };
+        for (point, sign) in points.into_iter().zip([1.0, -1.0]) {
+            let corner = Vec3::new(
+                -StudioCapsule::RADIUS,
+                sign * StudioCapsule::HALF_SEGMENT,
+                0.0,
+            );
+            let world = pose.translation + pose.rotation * corner;
+            let projected = view.projection * view.camera.view() * world.extend(1.0);
+            let pixel = Vec2::new(90.0, 30.0)
+                + Vec2::new(400.0, 200.0)
+                    * 0.5
+                    * (Vec2::new(projected.x, -projected.y) / projected.w + Vec2::ONE);
+            assert!((Vec2::new(point.x, point.y) * 2.0 - pixel).length() < 0.01);
+        }
+        assert_eq!(
+            lines[16].clip_rect,
+            Rect::from_min_max(pos2(45.0, 15.0), pos2(245.0, 115.0))
+        );
+        assert_eq!(
+            capsule_shapes(
+                view,
+                Transform {
+                    translation: Vec3::Z * 2.0,
+                    ..pose
+                },
+                2.0
+            )
+            .count(),
+            0
+        );
+    }
 
     #[test]
     fn ball_guide_uses_the_solved_pose_and_viewport_clip() {

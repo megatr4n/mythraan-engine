@@ -6,11 +6,11 @@ use mythraan_ecs::{Entity, World};
 use mythraan_math::transform::Transform;
 use mythraan_reflect::RegisterTypeError;
 use mythraan_runtime::{
-    DeleteStudioProp, PixelRect, StudioCollider, StudioCursor, StudioEvent, StudioFrame,
-    StudioInput, StudioKey, StudioLiftRequest, StudioModifiers, StudioOptions, StudioOverlay,
-    StudioPreviewAction, StudioPreviewControl, StudioSceneError, StudioSceneRequest,
+    DeleteStudioProp, PixelRect, StudioCapsule, StudioCollider, StudioCursor, StudioEvent,
+    StudioFrame, StudioInput, StudioKey, StudioLiftRequest, StudioModifiers, StudioOptions,
+    StudioOverlay, StudioPreviewAction, StudioPreviewControl, StudioSceneError, StudioSceneRequest,
     StudioSceneResponse, StudioSphere, StudioView, UiFrame, UiMesh, UiTextureUpdate, UiVertex,
-    run_studio_sphere_demo, run_studio_with_options,
+    run_studio_capsule_demo, run_studio_sphere_demo, run_studio_with_options,
 };
 
 use crate::{
@@ -61,6 +61,13 @@ pub fn run_sphere_demo(app: &mut App) -> Result<(), Box<dyn Error>> {
     let mut host = Host::take(app)?;
     host.panels.files.demo_only = true;
     run_studio_sphere_demo(host)
+}
+
+/// Opens the capsule physics fixture with ordinary Studio preview controls.
+pub fn run_capsule_demo(app: &mut App) -> Result<(), Box<dyn Error>> {
+    let mut host = Host::take(app)?;
+    host.panels.files.demo_only = true;
+    run_studio_capsule_demo(host)
 }
 
 struct Host {
@@ -151,6 +158,15 @@ impl StudioOverlay for Host {
         {
             if *role == mythraan_scene::ScenePhysicsRole::Dynamic {
                 shapes.extend(collider_overlay::sphere_shapes(view, *pose, scale));
+            }
+        }
+        for (_, (_, pose, role)) in world.query::<(
+            &StudioCapsule,
+            &Transform,
+            &mythraan_scene::ScenePhysicsRole,
+        )>() {
+            if *role == mythraan_scene::ScenePhysicsRole::Dynamic {
+                shapes.extend(collider_overlay::capsule_shapes(view, *pose, scale));
             }
         }
         // Paint behind ordinary UI, including menus that overlap the viewport.
