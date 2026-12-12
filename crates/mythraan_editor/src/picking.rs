@@ -5,7 +5,7 @@ use mythraan_math::{
     ray::Ray,
     transform::{GlobalTransform, Transform},
 };
-use mythraan_runtime::{StudioSphere, StudioView, studio_imported_bounds};
+use mythraan_runtime::{StudioCapsule, StudioSphere, StudioView, studio_imported_bounds};
 
 const CUBE: Aabb = Aabb {
     min: Vec3::splat(-0.5),
@@ -13,6 +13,14 @@ const CUBE: Aabb = Aabb {
 };
 
 pub(super) fn bounds(world: &World, entity: Entity) -> Aabb {
+    if world.get::<StudioCapsule>(entity).is_some() {
+        let radius = StudioCapsule::RADIUS;
+        let extent = Vec3::new(radius, radius + StudioCapsule::HALF_SEGMENT, radius);
+        return Aabb {
+            min: -extent,
+            max: extent,
+        };
+    }
     studio_imported_bounds(world, entity).unwrap_or(CUBE)
 }
 
@@ -225,6 +233,31 @@ mod tests {
         world.insert(ball, StudioSphere).unwrap();
         assert_eq!(pick(view, center, &world, &objects), Some(ball));
         assert_eq!(pick(view, corner, &world, &objects), None);
+    }
+
+    #[test]
+    fn capsule_picking_uses_the_cap_height_and_capsule_width() {
+        let mut world = World::new();
+        let capsule = prop(&mut world, Vec3::new(0.0, 1.0, -4.0), Vec3::ONE);
+        world.get_mut::<Transform>(capsule).unwrap().rotation = Quat::IDENTITY;
+        world
+            .insert(capsule, mythraan_runtime::StudioCapsule)
+            .unwrap();
+        world.propagate_transforms().unwrap();
+        let objects = [(capsule, "Capsule 1".to_owned())];
+        let view = view(Vec3::Y, Vec3::Y + Vec3::NEG_Z);
+        let pixel = |point: Vec3| {
+            let clip = view.projection * view.camera.view() * point.extend(1.0);
+            Vec2::new(301.0, 153.0) + Vec2::new(clip.x * 200.0, -clip.y * 100.0) / clip.w
+        };
+        assert_eq!(
+            pick(view, pixel(Vec3::new(0.0, 1.65, -3.7)), &world, &objects),
+            Some(capsule)
+        );
+        assert_eq!(
+            pick(view, pixel(Vec3::new(0.43, 1.0, -3.7)), &world, &objects),
+            None
+        );
     }
 
     #[test]
