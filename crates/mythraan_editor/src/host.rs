@@ -177,6 +177,10 @@ impl StudioOverlay for Host {
         std::mem::take(&mut self.panels.outliner_refresh)
     }
 
+    fn take_add_sphere(&mut self) -> bool {
+        std::mem::take(&mut self.panels.add_sphere)
+    }
+
     fn close_requested(&mut self) -> bool {
         self.panels.files.close_requested = true;
         false
