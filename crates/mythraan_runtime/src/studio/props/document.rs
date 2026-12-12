@@ -103,6 +103,7 @@ impl StudioProps {
             textured: BTreeMap::new(),
             textured_project: None,
             textured_placements: 0,
+            capsule_meshes: Vec::new(),
             next: next_names(document.objects()),
             placed: document.objects().len() as u64,
             next_id: document.next_local_id(),

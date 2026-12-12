@@ -38,6 +38,7 @@ use mythraan_scene::ScenePhysicsRole;
 
 #[cfg(test)]
 mod capsule_authoring_tests;
+mod capsule_meshes;
 mod document;
 #[cfg(test)]
 mod sphere_authoring_tests;
@@ -53,6 +54,7 @@ pub(super) struct StudioProps {
     textured: BTreeMap<AssetId, Arc<ModelAsset>>,
     textured_project: Option<Arc<DirVfs>>,
     textured_placements: u64,
+    capsule_meshes: Vec<capsule_meshes::CapsuleMesh>,
 }
 
 impl StudioProps {
@@ -115,6 +117,7 @@ impl StudioProps {
             textured: BTreeMap::new(),
             textured_project: None,
             textured_placements: 0,
+            capsule_meshes: Vec::new(),
         })
     }
 

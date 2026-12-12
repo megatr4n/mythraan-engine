@@ -484,6 +484,20 @@ impl Active {
             let simulation =
                 PreviewRequest::take(overlay.as_mut()).filter(|_| self.benchmark.is_none());
             let allow_edits = !editor.simulation.active() && simulation.is_none();
+            let resize = overlay.take_capsule_resize();
+            if !editor.simulation.active()
+                && self.benchmark.is_none()
+                && let Some((entity, size)) = resize
+                && let Err(error) = block_on(editor.props.resize_capsule(
+                    &mut self.world,
+                    entity,
+                    size,
+                    &mut self.renderer,
+                    &mut self.scene,
+                ))
+            {
+                overlay.capsule_resize_failed(entity, &error.to_string());
+            }
             if allow_edits && let Some(request) = overlay.take_scene_request() {
                 let result = if let StudioSceneRequest::Replace(document) = &request
                     && let Some(mount) = overlay
@@ -592,6 +606,11 @@ impl Active {
             if overlay.take_outliner_refresh() {
                 editor.objects = studio_outliner(&self.world);
             }
+            block_on(editor.props.retire_capsule_meshes(
+                &self.world,
+                &mut self.renderer,
+                &mut self.scene,
+            ))?;
             editor.events.pending.clear();
             editor.events.viewport = Some(frame.viewport);
             editor.events.wants_keyboard = frame.wants_keyboard;

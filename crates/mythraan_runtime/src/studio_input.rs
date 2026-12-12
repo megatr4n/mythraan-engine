@@ -216,6 +216,14 @@ pub trait StudioOverlay {
         false
     }
 
+    /// Takes an accepted radius and height edit for a live capsule.
+    fn take_capsule_resize(&mut self) -> Option<(Entity, crate::StudioCapsuleSize)> {
+        None
+    }
+
+    /// Reports a preview mesh or size update that could not be applied.
+    fn capsule_resize_failed(&mut self, _entity: Entity, _error: &str) {}
+
     /// Requests a rebuild of the runtime outliner after a structural edit.
     fn take_outliner_refresh(&mut self) -> bool {
         false

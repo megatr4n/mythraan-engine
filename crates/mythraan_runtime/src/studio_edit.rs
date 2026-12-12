@@ -10,7 +10,10 @@ use mythraan_scene::{
 
 use mythraan_physics::PreviewGeometry;
 
-use crate::{StudioCapsule, StudioSphere, StudioTarget, studio_simulation::preview_shape};
+use crate::{
+    StudioCapsule, StudioSphere, StudioTarget, studio_scene::StudioAssets,
+    studio_simulation::authored_shape,
+};
 
 /// Label of a prop in the example studio.
 pub(crate) struct StudioName(pub(crate) String);
@@ -150,6 +153,15 @@ impl DeleteStudioProp {
 }
 
 impl PropState {
+    fn authored_mesh(world: &World, entity: Entity) -> Option<&MeshRef> {
+        if world.get::<StudioCapsule>(entity).is_some()
+            && let Some(assets) = world.resources().get::<StudioAssets>()
+        {
+            return Some(&assets.capsule);
+        }
+        world.get::<MeshRef>(entity)
+    }
+
     fn capture(world: &World, entity: Entity) -> Option<Self> {
         if world.parent(entity).is_some() || world.children(entity).is_some() {
             return None;
@@ -158,7 +170,7 @@ impl PropState {
             PropGeometry::Model(Arc::clone(&model.asset))
         } else {
             PropGeometry::Single(
-                world.get::<MeshRef>(entity)?.clone(),
+                Self::authored_mesh(world, entity)?.clone(),
                 world.get::<MaterialRef>(entity)?.clone(),
                 world.get::<ImportedStudioMesh>(entity).copied(),
             )
@@ -170,7 +182,7 @@ impl PropState {
             role: world.get::<ScenePhysicsRole>(entity).copied(),
             surface: world.get::<ScenePhysicsSurface>(entity).copied(),
             mass: world.get::<ScenePhysicsMass>(entity).copied(),
-            shape: preview_shape(world, entity),
+            shape: authored_shape(world, entity),
             geometry,
         })
     }
@@ -180,7 +192,7 @@ impl PropState {
             && world.get::<ScenePhysicsRole>(entity).copied() == self.role
             && world.get::<ScenePhysicsSurface>(entity).copied() == self.surface
             && world.get::<ScenePhysicsMass>(entity).copied() == self.mass
-            && preview_shape(world, entity) == self.shape
+            && authored_shape(world, entity) == self.shape
             && world.get::<StudioName>(entity).map(|name| name.0.as_str())
                 == Some(self.name.as_str())
             && world.parent(entity).is_none()
@@ -216,7 +228,7 @@ impl PropState {
             Some(live_material),
         ) = (
             &mut self.geometry,
-            world.get::<MeshRef>(entity),
+            Self::authored_mesh(world, entity),
             world.get::<MaterialRef>(entity),
         ) {
             *mesh = live_mesh.clone();
@@ -422,6 +434,63 @@ impl StudioPropSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_a_resized_capsule_restores_its_default_mesh_after_slot_reuse() {
+        use crate::{STUDIO_CAPSULE_MESH_ID, STUDIO_NEUTRAL_MATERIAL_ID, StudioCapsuleSize};
+        use mythraan_render::scene::Mesh;
+        use mythraan_scene::{SceneDocument, SceneObject};
+
+        let doc = SceneDocument::new(
+            3,
+            [1, 2]
+                .map(|id| SceneObject {
+                    id,
+                    name: format!("Capsule {id}"),
+                    transform: Transform::IDENTITY.into(),
+                    mesh: STUDIO_CAPSULE_MESH_ID,
+                    material: STUDIO_NEUTRAL_MATERIAL_ID,
+                })
+                .into(),
+        )
+        .unwrap();
+        let (mut world, mut resources) = crate::studio_world_from_document(&doc).unwrap();
+        let rows = studio_outliner(&world);
+        let (first, second) = (rows[0].0, rows[1].0);
+        let first_size = StudioCapsuleSize::new(0.25, 1.2).unwrap();
+        let second_size = StudioCapsuleSize::new(0.45, 1.6).unwrap();
+        let preview_mesh = resources.insert_mesh(Mesh::unit_cube());
+        world.insert(first, first_size).unwrap();
+        world.insert(first, preview_mesh).unwrap();
+        world.insert(second, second_size).unwrap();
+        assert_eq!(
+            StudioCapsuleSize::for_entity(&world, first),
+            Some(first_size)
+        );
+        assert_eq!(
+            StudioCapsuleSize::for_entity(&world, second),
+            Some(second_size)
+        );
+
+        let mut deletion = DeleteStudioProp::new(&world, first).unwrap();
+        assert!(deletion.apply(&mut world));
+        let reused = world.spawn().unwrap();
+        assert_eq!(reused.index(), first.index());
+        assert!(StudioCapsuleSize::for_entity(&world, reused).is_none());
+        let restored = deletion.revert(&mut world).unwrap();
+        assert_eq!(
+            StudioCapsuleSize::for_entity(&world, restored),
+            Some(StudioCapsuleSize::default())
+        );
+        let mesh = resources
+            .mesh(world.get::<MeshRef>(restored).unwrap())
+            .unwrap();
+        assert_eq!(mesh.bounds.max.y, 0.75);
+        assert_eq!(
+            StudioCapsuleSize::for_entity(&world, second),
+            Some(second_size)
+        );
+    }
 
     #[test]
     fn undo_delete_restores_capsule_identity_after_slot_reuse() {

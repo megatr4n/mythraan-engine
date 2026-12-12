@@ -1,15 +1,18 @@
 use mythraan_math::{aabb::Aabb, glam::Vec3};
 use mythraan_render::scene::Mesh;
 
-use crate::StudioCapsule;
-use crate::StudioSphere;
+use crate::{StudioCapsuleSize, StudioSphere};
 
 pub(crate) fn ball_mesh() -> Mesh {
     rounded_mesh(StudioSphere::RADIUS, 0.0)
 }
 
 pub(crate) fn capsule_mesh() -> Mesh {
-    rounded_mesh(StudioCapsule::RADIUS, StudioCapsule::HALF_SEGMENT)
+    capsule_mesh_for(StudioCapsuleSize::default())
+}
+
+pub(crate) fn capsule_mesh_for(size: StudioCapsuleSize) -> Mesh {
+    rounded_mesh(size.radius(), size.half_segment())
 }
 
 fn rounded_mesh(radius: f32, half_segment: f32) -> Mesh {
@@ -70,6 +73,31 @@ fn rounded_mesh(radius: f32, half_segment: f32) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::StudioCapsule;
+
+    #[test]
+    fn differently_sized_capsules_use_the_validated_bounds() {
+        for (radius, height) in [(0.25, 1.2), (0.45, 1.6)] {
+            let size = crate::StudioCapsuleSize::new(radius, height).unwrap();
+            let mesh = capsule_mesh_for(size);
+            assert_eq!(mesh.bounds.max, size.half_extents());
+            let r = mesh.vertices.as_chunks::<32>().0.iter().map(|vertex| {
+                let [x, y, z, ..] = *vertex.as_chunks::<4>().0 else {
+                    panic!("vertex layout");
+                };
+                let p = Vec3::new(
+                    f32::from_le_bytes(x),
+                    f32::from_le_bytes(y),
+                    f32::from_le_bytes(z),
+                );
+                (p - Vec3::Y * p.y.clamp(-size.half_segment(), size.half_segment())).length()
+            });
+            assert!(
+                r.into_iter()
+                    .all(|distance| (distance - radius).abs() < 1.0e-6)
+            );
+        }
+    }
 
     #[test]
     fn capsule_display_mesh_matches_caps_and_cylinder() {

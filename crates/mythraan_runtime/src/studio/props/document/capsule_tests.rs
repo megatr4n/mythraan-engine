@@ -202,3 +202,31 @@ fn capsule_saved_v4_replays_the_impact_and_exactly_restores_on_stop() {
     let props = StudioProps::new(&mut world).unwrap();
     assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), authored);
 }
+
+#[test]
+fn resized_capsule_snapshots_keep_v4_bytes_and_reopen_at_default_size() {
+    use crate::StudioCapsuleSize;
+    use mythraan_render::scene::Mesh;
+
+    let document = capsule_document();
+    let canonical = document.to_ron().unwrap();
+    let (mut world, mut resources) = crate::studio_world_from_document(&document).unwrap();
+    let mut rows = studio_outliner(&world);
+    let mut props = StudioProps::new(&mut world).unwrap();
+    let capsule = rows[2].0;
+    let target = StudioTarget::capture(&world, capsule).unwrap();
+    let size = StudioCapsuleSize::new(0.45, 1.60).unwrap();
+    world.insert(capsule, size).unwrap();
+    let preview = resources.insert_mesh(Mesh::unit_cube());
+    world.insert(capsule, preview).unwrap();
+    assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), canonical);
+    props
+        .document_request(&mut world, &mut rows, StudioSceneRequest::Replace(document))
+        .unwrap();
+    assert_eq!(target.resolve(&world), None);
+    assert_eq!(
+        StudioCapsuleSize::for_entity(&world, rows[2].0),
+        Some(StudioCapsuleSize::default())
+    );
+    assert_eq!(props.snapshot(&world).unwrap().to_ron().unwrap(), canonical);
+}

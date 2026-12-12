@@ -33,6 +33,14 @@ impl StudioCapsule {
 pub(crate) fn preview_shape(world: &World, entity: Entity) -> PreviewGeometry {
     if let Some(size) = StudioCapsuleSize::for_entity(world, entity) {
         size.geometry()
+    } else {
+        authored_shape(world, entity)
+    }
+}
+
+pub(crate) fn authored_shape(world: &World, entity: Entity) -> PreviewGeometry {
+    if world.get::<StudioCapsule>(entity).is_some() {
+        StudioCapsuleSize::default().geometry()
     } else if world.get::<StudioSphere>(entity).is_some() {
         PreviewGeometry::Sphere(StudioSphere::RADIUS)
     } else {
