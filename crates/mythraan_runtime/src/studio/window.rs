@@ -598,11 +598,18 @@ impl Active {
                 self.grid_visible = !self.grid_visible;
                 self.scene.toggle_editor_grid();
             }
-            if let Some(prop) = frame
-                .add_prop
-                .filter(|_| self.benchmark.is_none() && !editor.simulation.active())
+            let add_sphere = overlay.take_add_sphere();
+            if self.benchmark.is_none()
+                && !editor.simulation.active()
+                && let Some(placement) = if add_sphere {
+                    Some(editor.props.add_sphere(&mut self.world))
+                } else {
+                    frame
+                        .add_prop
+                        .map(|prop| editor.props.add(&mut self.world, prop))
+                }
             {
-                match editor.props.add(&mut self.world, prop) {
+                match placement {
                     Ok(object) => {
                         overlay.prop_placed(&self.world, object.0);
                         editor.objects.push(object);

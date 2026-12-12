@@ -34,13 +34,17 @@ use super::{
     scene::block,
 };
 
+use mythraan_scene::ScenePhysicsRole;
+
 mod document;
+#[cfg(test)]
+mod sphere_authoring_tests;
 #[cfg(test)]
 mod tests;
 
 pub(super) struct StudioProps {
     assets: StudioAssets,
-    next: [u64; 3],
+    next: [u64; 4],
     placed: u64,
     next_id: u64,
     imported: ImportedMeshes,
@@ -102,7 +106,7 @@ impl StudioProps {
         identify_scene(world);
         Ok(Self {
             assets,
-            next: [1; 3],
+            next: [1; 4],
             placed: 0,
             next_id,
             imported: ImportedMeshes::new(),
@@ -117,11 +121,37 @@ impl StudioProps {
         world: &mut World,
         prop: StudioProp,
     ) -> Result<(Entity, String), Box<dyn Error>> {
-        let (label, suffix, size) = match prop {
-            StudioProp::Cube => ("Cube", &mut self.next[0], Vec3::ONE),
-            StudioProp::Wall => ("Wall", &mut self.next[1], Vec3::new(1.8, 1.4, 0.3)),
-            StudioProp::Pillar => ("Pillar", &mut self.next[2], Vec3::new(0.55, 2.1, 0.55)),
+        let (label, kind, size) = match prop {
+            StudioProp::Cube => ("Cube", 0, Vec3::ONE),
+            StudioProp::Wall => ("Wall", 1, Vec3::new(1.8, 1.4, 0.3)),
+            StudioProp::Pillar => ("Pillar", 2, Vec3::new(0.55, 2.1, 0.55)),
         };
+        self.place(world, label, kind, size, false)
+    }
+
+    pub(super) fn add_sphere(
+        &mut self,
+        world: &mut World,
+    ) -> Result<(Entity, String), Box<dyn Error>> {
+        if world
+            .resources()
+            .get::<super::sphere_demo::SphereDemo>()
+            .is_some()
+        {
+            return Err(io::Error::other("the sphere demo uses a fixed fixture").into());
+        }
+        self.place(world, "Sphere", 3, Vec3::ONE, true)
+    }
+
+    fn place(
+        &mut self,
+        world: &mut World,
+        label: &str,
+        kind: usize,
+        size: Vec3,
+        sphere: bool,
+    ) -> Result<(Entity, String), Box<dyn Error>> {
+        let suffix = self.next[kind];
         let next = suffix
             .checked_add(1)
             .ok_or_else(|| io::Error::other("studio object names exhausted"))?;
@@ -139,20 +169,32 @@ impl StudioProps {
             3.3 + 2.2 * (self.placed / 4) as f32,
         );
         let name = format!("{label} {suffix}");
-        let entity = block(world, &self.assets.cube, &self.assets.material, base, size)?;
+
+        let mesh = if sphere {
+            &self.assets.sphere
+        } else {
+            &self.assets.cube
+        };
+        let entity = block(world, mesh, &self.assets.material, base, size)?;
         // The next unused ID exceeds the number of objects in any loaded document.
         let id = StudioId {
             local: self.next_id,
             order: self.next_id,
         };
-        if let Err(error) = world
-            .insert(entity, StudioName(name.clone()))
-            .and_then(|_| world.insert(entity, id))
-        {
+        let insert = (|| {
+            world.insert(entity, StudioName(name.clone()))?;
+            world.insert(entity, id)?;
+            if sphere {
+                world.insert(entity, crate::StudioSphere)?;
+                world.insert(entity, ScenePhysicsRole::Dynamic)?;
+            }
+            Ok::<_, mythraan_ecs::WorldInsertError>(())
+        })();
+        if let Err(error) = insert {
             world.despawn(entity);
             return Err(error.into());
         }
-        *suffix = next;
+        self.next[kind] = next;
         self.placed = placed;
         self.next_id = next_id;
         Ok((entity, name))

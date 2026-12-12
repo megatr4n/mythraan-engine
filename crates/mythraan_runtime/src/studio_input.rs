@@ -206,6 +206,11 @@ pub trait StudioOverlay {
         self.prop_added(entity);
     }
 
+    /// Takes a request from the current editor frame to add a sphere.
+    fn take_add_sphere(&mut self) -> bool {
+        false
+    }
+
     /// Requests a rebuild of the runtime outliner after a structural edit.
     fn take_outliner_refresh(&mut self) -> bool {
         false
